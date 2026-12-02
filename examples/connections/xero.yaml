@@ -7,7 +7,7 @@
 # call names the organisation in xero-tenant-id. A paid shop order becomes an
 # authorised sales invoice; writes carry Xero's Idempotency-Key, so a retried
 # create is answered with the first one's invoice. A saga's undo voids the
-# invoice. Changed invoices are read with If-Modified-Since.
+# invoice. Changed and voided invoices are read with If-Modified-Since.
 apiVersion: turgon.dev/v1alpha1
 kind: Connection
 metadata:
@@ -21,6 +21,7 @@ spec:
   limits: { maxConcurrentCalls: 4, requestsPerSecond: 1 }
   events:
     - { name: Invoice.Changed, entity: SalesOrder, interface: polling }
+    - { name: Invoice.Voided, entity: SalesOrder, interface: polling }
   operations:
     - { name: create-invoice, entity: SalesOrder, direction: write, interface: rest-api, risk: high, compensation: void-invoice }
     - { name: void-invoice, entity: SalesOrder, direction: write, interface: rest-api, risk: high }
@@ -43,6 +44,20 @@ spec:
         id: InvoiceID
         position: UpdatedDateUTC
         positionFormat: msjson
+      # Xero never deletes an authorised invoice: a person voids it, and it
+      # stays, in Status VOIDED. Voided invoices are read as changed ones
+      # are, narrowed by where. An invoice is voided once: its ID alone
+      # names the event. Voided invoices stay readable, and If-Modified-Since
+      # reaches any time back, so this event needs no sweep.
+      Invoice.Voided:
+        path: /Invoices
+        params: { where: 'Type=="ACCREC" AND Status=="VOIDED"', order: "UpdatedDateUTC ASC" }
+        headers: { If-Modified-Since: "{{positionTime}}" }
+        items: Invoices
+        id: InvoiceID
+        position: UpdatedDateUTC
+        positionFormat: msjson
+        versioned: false
     operations:
       create-invoice:
         method: POST

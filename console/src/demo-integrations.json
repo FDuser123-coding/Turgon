@@ -366,7 +366,8 @@
         "shopify-store-orders-to-odoo",
         "shopify-store-orders-to-quickbooks",
         "shopify-store-orders-to-s4",
-        "shopify-store-orders-to-xero"
+        "shopify-store-orders-to-xero",
+        "xero-voided-invoices-to-shopify-note"
       ]
     },
     {
@@ -413,13 +414,20 @@
       "description": "Xero, through the Accounting API (OAuth 2.0, rotating refresh token).",
       "connector": "rest",
       "product": "HTTP JSON APIs",
-      "role": "target",
-      "events": [],
+      "role": "both",
+      "events": [
+        {
+          "name": "Invoice.Voided",
+          "entity": "SalesOrder",
+          "delivery": "polling"
+        }
+      ],
       "operations": [
         "create-invoice"
       ],
       "flows": [
-        "shopify-store-orders-to-xero"
+        "shopify-store-orders-to-xero",
+        "xero-voided-invoices-to-shopify-note"
       ]
     }
   ],
@@ -1968,6 +1976,53 @@
       "targets": [
         "erp-db",
         "stripe-billing"
+      ],
+      "slo": "p95 10s"
+    },
+    {
+      "name": "xero-voided-invoices-to-shopify-note",
+      "version": "1.0.0",
+      "description": "A Xero sales invoice made for a Shopify order is voided; the Shopify order's note says so.",
+      "level": "L1",
+      "deployable": true,
+      "trigger": {
+        "system": "xero",
+        "event": "Invoice.Voided",
+        "delivery": "polling"
+      },
+      "steps": [
+        {
+          "kind": "map",
+          "mapping": "xero-voided-invoice-to-sales-order@1.0.0",
+          "from": "xero.SalesOrder",
+          "to": "model.SalesOrder",
+          "fields": 4
+        },
+        {
+          "kind": "resolve",
+          "entity": "model.SalesOrder",
+          "strategy": "exact"
+        },
+        {
+          "kind": "map",
+          "mapping": "voided-sales-order-to-shopify-note@1.0.0",
+          "from": "model.SalesOrder",
+          "to": "model.Order",
+          "fields": 2
+        },
+        {
+          "kind": "write",
+          "entity": "Order",
+          "system": "shopify-store",
+          "operation": "update-order",
+          "risk": "low",
+          "approval": "policy",
+          "simulation": "preview",
+          "compensation": "restore-order"
+        }
+      ],
+      "targets": [
+        "shopify-store"
       ],
       "slo": "p95 10s"
     }
