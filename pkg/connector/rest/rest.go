@@ -705,9 +705,29 @@ func (c *Conn) Poll(ctx context.Context, event string, after int64, limit int) (
 			if err != nil {
 				return nil, err
 			}
-			// The cursor passes the window that cannot be read.
+			// The cursor passes the window that cannot be read. What the
+			// full answer holds of that window is read all the same (the
+			// deletions it lists after the active items, say); the
+			// narrowed answer has the rest, after from.
 			events = append(events, connector.Event{Position: from, Name: event, Skip: true})
-			after, list = from, complete
+			held := make([]any, 0, len(list)+len(complete))
+			for _, it := range list {
+				if item, ok := it.(map[string]any); ok {
+					if pos, err := parsePosition(lookup(item, posField), e.PositionFormat); err == nil && pos > from {
+						continue // in the narrowed answer
+					}
+				}
+				held = append(held, it)
+			}
+			for _, it := range complete {
+				if item, ok := it.(map[string]any); ok {
+					if pos, err := parsePosition(lookup(item, posField), e.PositionFormat); err == nil && pos <= from {
+						continue // its second starts before from: held above if at all
+					}
+				}
+				held = append(held, it)
+			}
+			list = held
 		}
 		reached, last, err := take(list, after)
 		if err != nil {
@@ -790,6 +810,11 @@ func (c *Conn) narrow(ctx context.Context, e Event, event string, after int64, l
 	if e.Settle != "" {
 		d, _ := time.ParseDuration(e.Settle)
 		hi = c.now().Add(-d).UnixMilli()
+	}
+	if hi <= lo {
+		// The cursor is already as late as settle allows: no later window
+		// can be read yet.
+		return 0, nil, fmt.Errorf("rest: %s: %d or more items changed since the cursor (%s), which settle (%s) does not yet let it pass; the answer cannot be read whole", e.Path, e.MaxItems, formatPosition(after, e.PositionFormat), e.Settle)
 	}
 	var complete []any
 	found := false
