@@ -333,7 +333,8 @@ func (s *Store) DeleteXref(ctx context.Context, entity, system, sourceID, master
 }
 
 // MoveXref moves a source record's link, with its attributes, from one
-// system name to another. A link the other name already has is kept.
+// system name to another. A link the other name already has is kept, and
+// gains the attributes it lacks, so matching keeps what was known.
 func (s *Store) MoveXref(ctx context.Context, entity, from, to, sourceID string) error {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -344,7 +345,7 @@ func (s *Store) MoveXref(ctx context.Context, entity, from, to, sourceID string)
 		INSERT INTO turgon_xref (entity, system, source_id, master_id, attributes)
 		SELECT entity, $3, source_id, master_id, attributes FROM turgon_xref
 		WHERE entity = $1 AND system = $2 AND source_id = $4
-		ON CONFLICT (entity, system, source_id) DO NOTHING`, entity, from, to, sourceID); err != nil {
+		ON CONFLICT (entity, system, source_id) DO UPDATE SET attributes = excluded.attributes || turgon_xref.attributes`, entity, from, to, sourceID); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(ctx, `DELETE FROM turgon_xref WHERE entity = $1 AND system = $2 AND source_id = $3`, entity, from, sourceID); err != nil {

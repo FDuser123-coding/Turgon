@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -363,6 +364,7 @@ func TestQuickBooksDeletionsBeyondAFullAnswer(t *testing.T) {
 			var logs bytes.Buffer
 			prev := slog.Default()
 			slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+			t.Cleanup(func() { slog.SetDefault(prev) })
 			found := map[string]bool{}
 			after := start.UnixMilli()
 			for i := 0; i < 5; i++ {
@@ -391,5 +393,92 @@ func TestQuickBooksDeletionsBeyondAFullAnswer(t *testing.T) {
 				t.Errorf("%s: %d change data capture requests", name, q.Requests["GET cdc"])
 			}
 		}
+	}
+}
+
+// A full answer can hold deletions that the narrowed window starts after:
+// with fewer than 1000 active receipts, QuickBooks lists the oldest
+// deletions after them. Those deletions were in hand and are read; only
+// the ones the full answer left out are beyond reach.
+func TestQuickBooksFullAnswerKeepsTheDeletionsItHolds(t *testing.T) {
+	q, seed := qbotest.New("qb-app", "s3cret")
+	t.Cleanup(q.Close)
+	start := time.Now().Add(-2 * time.Hour).Truncate(time.Second)
+	clock := start
+	q.StartAt(1001, func() time.Time { clock = clock.Add(time.Second); return clock })
+	cfg := exampleConfig(t, "quickbooks", func(s string) string {
+		s = strings.ReplaceAll(s, "https://oauth.platform.intuit.com", q.URL())
+		return strings.ReplaceAll(s, "https://quickbooks.api.intuit.com", q.URL())
+	})
+	c, err := rest.New(cfg, qboSecret(seed), http.DefaultClient)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.UseTokens(&connector.MemoryTokens{})
+
+	early := q.AddReceipts(40)
+	for _, id := range early[:30] {
+		q.Delete(id) // the 30 oldest deletions; the full answer holds the first 10
+	}
+	q.AddReceipts(980) // 990 active receipts and 30 deleted: 1020 objects
+	c.SetClock(func() time.Time { return clock.Add(time.Hour) })
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(io.Discard, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+
+	found := map[string]bool{}
+	after := start.UnixMilli()
+	for i := 0; i < 5; i++ {
+		evs, err := c.Poll(context.Background(), "SalesReceipt.Deleted", after, 1000)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(evs) == 0 {
+			break
+		}
+		for _, ev := range evs {
+			if !ev.Skip {
+				if found[ev.ID] {
+					t.Fatalf("deletion %s read twice", ev.ID)
+				}
+				found[ev.ID] = true
+			}
+			after = ev.Position
+		}
+	}
+	for _, id := range early[:10] {
+		if !found[id] {
+			t.Errorf("deletion %s was in the full answer but not read (found %d)", id, len(found))
+		}
+	}
+}
+
+// With the cursor already as late as settle allows, a full answer cannot
+// be narrowed: the poll says so, naming the cursor, instead of asking from
+// before it.
+func TestNarrowingStopsAtTheCursorUnderSettle(t *testing.T) {
+	q, seed := qbotest.New("qb-app", "s3cret")
+	t.Cleanup(q.Close)
+	second := time.Now().Add(-time.Hour).Truncate(time.Second)
+	q.StartAt(1001, func() time.Time { return second })
+	cfg := exampleConfig(t, "quickbooks", func(s string) string {
+		s = strings.ReplaceAll(s, "https://oauth.platform.intuit.com", q.URL())
+		return strings.ReplaceAll(s, "https://quickbooks.api.intuit.com", q.URL())
+	})
+	c, err := rest.New(cfg, qboSecret(seed), http.DefaultClient)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.UseTokens(&connector.MemoryTokens{})
+	q.AddReceipts(1000)
+	c.SetClock(func() time.Time { return second.Add(30 * time.Second) }) // settle is 60s
+	before := q.Requests["GET cdc"]
+	cursor := second.Add(-time.Second).UnixMilli()
+	_, err = c.Poll(context.Background(), "SalesReceipt.Deleted", cursor, 1000)
+	if err == nil || !strings.Contains(err.Error(), "settle") || !strings.Contains(err.Error(), time.UnixMilli(cursor).UTC().Format("2006-01-02T15:04:05")) {
+		t.Fatalf("err = %v", err)
+	}
+	if n := q.Requests["GET cdc"] - before; n != 1 {
+		t.Fatalf("%d change data capture requests, want only the full one", n)
 	}
 }

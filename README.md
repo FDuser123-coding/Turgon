@@ -692,8 +692,12 @@ which is not a deletion.
     - A full answer is not used.
     - The poll asks again from later positions, halving the window, until an answer is
       complete. That is at most 24 more requests, and the window then ends within a second.
-    - Every deletion in that newest window is read.
+    - Every deletion in that newest window is read, and so is every deletion the full answer
+      did list before it.
     - The worker's log names the window before it (`unread_from`, `unread_to`).
+    - When the cursor is already as late as `settle` allows, no later window can be read yet.
+      The poll then fails, naming the cursor, until fewer than 1000 objects have changed
+      since it.
   - **What still cannot be read:** a deletion followed by more than 999 other changes before
     the next poll. Change data capture shows it only with an earlier `changedSince`, and that
     answer is always full. Polling every few seconds, as the worker does, keeps the window
@@ -2764,7 +2768,8 @@ Postgres, envtest and the race detector, `govulncheck`, and a restore drill.
     lacks the ID or the document lacks the master, or either is not a string or a number (an
     object at the path is a wrong path). Each saga's engine test checks its link.
   - **An undone write loses its link.** When a saga compensates a linked write, it also removes
-    the link, if it still leads to the same record. The target's event about the undo (the order
+    the link, if it still leads to the same record. That includes a link the store took even
+    though its activity then failed. The target's event about the undo (the order
     deleted or cancelled) then finds no link, and its run ends without writing.
   - **Links are kept by connection name.** In a stack, a write through the `erp` slot links
     its order under the slot's Connection (`quickbooks`), not under `erp`. A recipe that names
@@ -2776,9 +2781,12 @@ Postgres, envtest and the race detector, `govulncheck`, and a restore drill.
     - Links that earlier releases kept under a slot's name are still found. A resolve that
       misses under the connection's name reads the slot's, and moves the link, with the
       attributes kept for matching, to the connection's name. If the connection already has a
-      link for that record, that link is kept.
+      link for that record, that link is kept, and it gains the attributes it lacked.
     - Runs started before the upgrade finish on the names they started with, because their
       spec travels with them.
+    - **Upgrade workers first.** A worker reads specs strictly, so one from before this release
+      refuses a blueprint spec that names a `system`. Upgrade the workers, then recompile and
+      roll out the blueprints.
 - **Unknown references can end a run.** A resolve step with `ifUnknown: skip` (exact strategy)
   ends the run without writing when the reference has no cross-reference, instead of asking a
   data steward. Use it for events about records Turgon never linked.

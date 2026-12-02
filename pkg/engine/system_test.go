@@ -7,6 +7,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/mock"
+	"go.temporal.io/sdk/temporal"
+	"go.temporal.io/sdk/testsuite"
+
 	"github.com/fduser123-coding/turgon/pkg/compiler"
 	"github.com/fduser123-coding/turgon/pkg/writeguard"
 )
@@ -106,4 +110,31 @@ func TestEndpointLinksMoveToTheConnection(t *testing.T) {
 	if err := f.pool.QueryRow(ctx, `SELECT attributes->>'exact:doc' FROM turgon_xref WHERE entity = 'SalesOrder' AND system = 'quickbooks'`).Scan(&attrs); err != nil || attrs != "x" {
 		t.Fatalf("moved link's attributes: %q, %v", attrs, err)
 	}
+}
+
+// A link the store took, though its activity then failed (its answer
+// lost), is removed when the saga undoes the write, so a later event about
+// the undone record does not resolve back.
+func TestUndoRemovesALinkWhoseActivityFailed(t *testing.T) {
+	f, shop, q, _, _ := newQuickBooksFixturesRW(t)
+	f.mock = func(env *testsuite.TestWorkflowEnvironment) {
+		env.OnActivity(f.rt.Activities.LinkWrite, mock.Anything, mock.Anything).Return(func(ctx context.Context, in LinkInput) error {
+			if err := f.rt.Activities.LinkWrite(ctx, in); err != nil {
+				return err
+			}
+			return temporal.NewNonRetryableApplicationError("the link's answer was lost", ErrTypeInvalid, nil)
+		})
+	}
+	id := shop.AddOrder(map[string]any{
+		"name": "#1001", "email": "Ada@Example.com", "created_at": "2026-11-05T09:30:00-04:00",
+		"subtotal_price": "235.00", "currency": "usd", "line_items": []any{map[string]any{"sku": "M-2", "quantity": 1, "price": "235.00"}},
+	})
+	_, err, _ := f.run(f.dispatch()[0], approve("04-write"))
+	if errType(err) != ErrTypeInvalid {
+		t.Fatalf("err = %v (%s)", err, errType(err))
+	}
+	if r := q.ReceiptByDocNumber(fmt.Sprintf("SHOP%d", id)); r == nil || r["PrivateNote"] != "Voided" {
+		t.Fatalf("the receipt was not voided: %v", r)
+	}
+	f.unlinked("quickbooks")
 }

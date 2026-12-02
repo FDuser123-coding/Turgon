@@ -59,6 +59,11 @@ const skippedMemoVersion = "skipped-memo"
 // write, which runs that compensated before it replay without.
 const unlinkVersion = "unlink-on-undo"
 
+// failedLinkVersion gates removing, on undo, a link whose activity failed
+// (it may have stored the link before failing), which runs that failed
+// that way before it replay without.
+const failedLinkVersion = "unlink-failed-link"
+
 // MemoSkipped is the memo field holding why a run was skipped, so a list
 // of runs shows it without reading each run's result.
 const MemoSkipped = "turgon.skipped"
@@ -368,6 +373,11 @@ func IntegrationWorkflow(ctx workflow.Context, in RunInput) (res RunResult, err 
 			doc = withOutput(doc, st.Write.Output, out.Result)
 			lin, err := link(st.Write, out.Result)
 			if err != nil {
+				// The link may be stored though the activity failed (its
+				// answer lost): the undo removes it too, if there.
+				if workflow.GetVersion(ctx, failedLinkVersion, workflow.DefaultVersion, 1) == 1 {
+					done[len(done)-1].link = lin
+				}
 				return fail(err)
 			}
 			done[len(done)-1].link = lin

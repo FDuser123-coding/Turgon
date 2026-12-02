@@ -233,8 +233,8 @@ func TestMoveXrefKeepsAttributesAndAnExistingLink(t *testing.T) {
 		t.Fatalf("attributes after the move: %+v", got)
 	}
 
-	_ = s.PutXref(ctx, "SalesOrder", "erp", "131", "1002")
-	_ = s.PutXref(ctx, "SalesOrder", "quickbooks", "131", "1003")
+	_ = s.Link(ctx, "SalesOrder", "erp", "131", "1002", identity.Attributes{"email": "old@example.com", "name": "kept"})
+	_ = s.Link(ctx, "SalesOrder", "quickbooks", "131", "1003", identity.Attributes{"email": "new@example.com"})
 	if err := s.MoveXref(ctx, "SalesOrder", "erp", "quickbooks", "131"); err != nil {
 		t.Fatal(err)
 	}
@@ -243,6 +243,11 @@ func TestMoveXrefKeepsAttributesAndAnExistingLink(t *testing.T) {
 	}
 	if _, ok, _ := s.Xref(ctx, "SalesOrder", "erp", "131"); ok {
 		t.Fatal("the old name kept its link")
+	}
+	// The kept link gains the attributes it lacked; its own win.
+	got, _ := s.Candidates(ctx, "SalesOrder", identity.Attributes{"name": "kept"})
+	if len(got) != 1 || got[0].Master != "1003" || got[0].Attributes["email"] != "new@example.com" {
+		t.Fatalf("merged attributes: %+v", got)
 	}
 }
 

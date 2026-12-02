@@ -62,6 +62,8 @@ type fixture struct {
 	tokens   *connector.MemoryTokens
 	// edit changes the compiled spec before the runtime starts.
 	edit func(*compiler.RuntimeSpec)
+	// mock stands in for activities in run's test environment.
+	mock func(*testsuite.TestWorkflowEnvironment)
 }
 
 // linked checks that the saga linked its ERP order to the Shopify order,
@@ -142,7 +144,8 @@ func newFixtureReg(t *testing.T, recipe string, extra connector.StaticSecrets, w
 // and tokens.
 func (f *fixture) also(recipe string, extra connector.StaticSecrets, rewrites ...func(string) string) *fixture {
 	g := *f
-	g.rt, g.auditLog = f.runtime(recipe, extra, false, nil, rewrites...)
+	g.edit = nil // the other recipe is compiled as it is
+	g.rt, g.auditLog = g.runtime(recipe, extra, false, nil, rewrites...)
 	return &g
 }
 
@@ -272,6 +275,9 @@ func (f *fixture) run(in RunInput, signals ...ApprovalSignal) (RunResult, error,
 	s.SetMetricsHandler(metrics.Temporal())
 	env := s.NewTestWorkflowEnvironment()
 	Register(env, f.rt.Activities)
+	if f.mock != nil {
+		f.mock(env)
+	}
 	var seen []PendingApproval
 	for i, sig := range signals {
 		sig := sig
