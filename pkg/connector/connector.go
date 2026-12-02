@@ -65,6 +65,21 @@ type WebhookSource interface {
 	Webhook(event string) (Webhook, error)
 }
 
+// Sweeper is implemented by sources that can check which linked records
+// still exist, for events that report deletions but cannot always (a
+// change feed that keeps 30 days, or answers 1000 changes at most). The
+// engine lists the IDs Turgon linked; the source makes the event for each
+// record it no longer has, with the record's ID, as the event would.
+type Sweeper interface {
+	// Sweeps reports how event sweeps: the entity whose links name its
+	// records, and how often. ok is false when it does not sweep.
+	Sweeps(event string) (entity string, every time.Duration, ok bool)
+	// SweepBatch is the most IDs Missing takes at once.
+	SweepBatch(event string) int
+	// Missing returns an event for each of ids the system no longer has.
+	Missing(ctx context.Context, event string, ids []string) ([]Event, error)
+}
+
 // Streamer is implemented by sources that push some events over a
 // subscription the source system keeps open (Salesforce's Pub/Sub API),
 // resuming from an opaque position of the system's own rather than an

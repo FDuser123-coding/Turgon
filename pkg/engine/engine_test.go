@@ -64,6 +64,10 @@ type fixture struct {
 	edit func(*compiler.RuntimeSpec)
 	// mock stands in for activities in run's test environment.
 	mock func(*testsuite.TestWorkflowEnvironment)
+	// sweeps makes dispatch sweep linked records, by the clock now (nil:
+	// time.Now).
+	sweeps bool
+	now    func() time.Time
 }
 
 // linked checks that the saga linked its ERP order to the Shopify order,
@@ -256,7 +260,10 @@ func (r *recorder) Start(_ context.Context, id string, in RunInput) error {
 func (f *fixture) dispatch() []RunInput {
 	f.t.Helper()
 	rec := &recorder{}
-	d := &Dispatcher{Runtime: f.rt, Cursors: f.store, Starter: rec}
+	d := &Dispatcher{Runtime: f.rt, Cursors: f.store, Starter: rec, Now: f.now}
+	if f.sweeps {
+		d.Links = f.store
+	}
 	if _, err := d.Poll(context.Background()); err != nil {
 		f.t.Fatal(err)
 	}

@@ -357,7 +357,7 @@ func runCmd() *cobra.Command {
 					return nil, err
 				}
 				g.d = &engine.Dispatcher{Runtime: rt, Cursors: store, Starter: engine.TemporalStarter{Client: c, TaskQueue: tf.taskQueue},
-					ApprovalTimeout: approvalTimeout, Inbox: store, Reconcile: reconcile}
+					ApprovalTimeout: approvalTimeout, Inbox: store, Reconcile: reconcile, Links: store}
 				if webhookAddr != "" {
 					h := engine.WebhookHandler(rt, store, woken)
 					hooks.Store(&h)

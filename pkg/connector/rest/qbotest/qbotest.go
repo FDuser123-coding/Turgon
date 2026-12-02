@@ -439,6 +439,14 @@ func (q *QBO) AddReceipts(n int) []string {
 	return ids
 }
 
+// Forget drops a deleted receipt from change data capture, as QuickBooks
+// does once the deletion is older than 30 days.
+func (q *QBO) Forget(id string) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	delete(q.deleted, id)
+}
+
 func (q *QBO) remove(id string) {
 	delete(q.receipts, id)
 	q.deleted[id] = map[string]any{"domain": "QBO", "status": "Deleted", "Id": id, "MetaData": map[string]any{"LastUpdatedTime": q.stamp()}}
@@ -503,7 +511,31 @@ func (q *QBO) cdc(w http.ResponseWriter, params url.Values) {
 
 var queryRE = regexp.MustCompile(`(?i)^select \* from SalesReceipt where MetaData\.LastUpdatedTime > '([^']+)' orderby MetaData\.LastUpdatedTime(?: maxresults (\d+))?$`)
 
+// idsRE is the query that asks which receipts still exist among some IDs;
+// as QuickBooks does, it answers at most maxresults (default 100) of them.
+var idsRE = regexp.MustCompile(`(?i)^select (?:\*|Id) from SalesReceipt where Id in \(([^)]*)\)(?: maxresults (\d+))?$`)
+
 func (q *QBO) query(w http.ResponseWriter, query string) {
+	if m := idsRE.FindStringSubmatch(strings.TrimSpace(query)); m != nil {
+		q.Requests["GET query ids"]++
+		max := 100
+		if n, err := strconv.Atoi(m[2]); err == nil {
+			max = n
+		}
+		var out []any
+		for _, quoted := range strings.Split(m[1], ",") {
+			id := strings.Trim(strings.TrimSpace(quoted), "'")
+			if rec := q.receipts[id]; rec != nil && len(out) < max {
+				out = append(out, map[string]any{"Id": id, "MetaData": rec["MetaData"]})
+			}
+		}
+		resp := map[string]any{"startPosition": 1, "maxResults": len(out)}
+		if len(out) > 0 {
+			resp["SalesReceipt"] = out
+		}
+		reply(w, http.StatusOK, map[string]any{"QueryResponse": resp, "time": q.now().Format("2006-01-02T15:04:05.000-07:00")})
+		return
+	}
 	m := queryRE.FindStringSubmatch(strings.TrimSpace(query))
 	if m == nil {
 		q.fault(w, http.StatusBadRequest, "ValidationFault", "4000", "Error parsing query", "QueryParserError: the fake supports no query "+url.QueryEscape(query))

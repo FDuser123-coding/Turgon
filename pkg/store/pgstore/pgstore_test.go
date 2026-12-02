@@ -318,3 +318,32 @@ func TestConcurrentDeliveriesCommitInOrder(t *testing.T) {
 		t.Fatalf("stored %d", len(all))
 	}
 }
+
+// A sweep lists the records linked under one entity and system, in order
+// and in pages, without those it found gone.
+func TestSweepLinksSkipsWhatWasFoundGone(t *testing.T) {
+	ctx := context.Background()
+	s := newStore(t)
+	for _, id := range []string{"130", "131", "132"} {
+		_ = s.PutXref(ctx, "SalesOrder", "quickbooks", id, "1"+id)
+	}
+	_ = s.PutXref(ctx, "SalesOrder", "xero", "130", "x")
+	_ = s.PutXref(ctx, "Customer", "quickbooks", "1", "c")
+	if err := s.MarkSwept(ctx, "w#sweep", []string{"131"}); err != nil {
+		t.Fatal(err)
+	}
+	page, err := s.SweepLinks(ctx, "w#sweep", "SalesOrder", "quickbooks", "", 1)
+	if err != nil || len(page) != 1 || page[0] != "130" {
+		t.Fatalf("first page %v %v", page, err)
+	}
+	page, _ = s.SweepLinks(ctx, "w#sweep", "SalesOrder", "quickbooks", "130", 10)
+	if len(page) != 1 || page[0] != "132" {
+		t.Fatalf("second page %v", page)
+	}
+	if page, _ := s.SweepLinks(ctx, "other#sweep", "SalesOrder", "quickbooks", "", 10); len(page) != 3 {
+		t.Fatalf("another sweep: %v", page)
+	}
+	if err := s.MarkSwept(ctx, "w#sweep", nil); err != nil {
+		t.Fatalf("marking none: %v", err)
+	}
+}

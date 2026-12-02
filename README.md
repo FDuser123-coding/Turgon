@@ -698,10 +698,10 @@ which is not a deletion.
     - When the cursor is already as late as `settle` allows, no later window can be read yet.
       The poll then fails, naming the cursor, until fewer than 1000 objects have changed
       since it.
-  - **What still cannot be read:** a deletion followed by more than 999 other changes before
-    the next poll. Change data capture shows it only with an earlier `changedSince`, and that
-    answer is always full. Polling every few seconds, as the worker does, keeps the window
-    small.
+  - **What change data capture cannot show:** a deletion followed by more than 999 other
+    changes before the next poll, or one more than 30 days old. Change data capture shows the
+    first only with an earlier `changedSince`, and that answer is always full. The sweep below
+    finds both.
   - **Measured live:** `bulk 1200` on `fakeqbo` made 1200 receipts. The saga's receipt was
     deleted 3 seconds later, and the Shopify note came 65 seconds after that: the minute of
     `settle`, plus the poll.
@@ -713,11 +713,31 @@ which is not a deletion.
   - The cost is a minute's delay. Measured live, the deletion note came 62 seconds after
     `delete`.
   - `settle` works with any event that has a time position.
+- **The sweep (`sweep`, a new `rest` event setting):** every 6 hours the worker looks up the
+  receipts Turgon linked, 100 at a time
+  (`select Id from SalesReceipt where Id in (…)`).
+  - **A receipt that is gone** starts `SalesReceipt.Deleted` as change data capture would have
+    reported it. It carries the time it was found gone, so the note gives that day.
+  - **Only once:** the event's ID is the receipt's, so a deletion both read and swept starts one
+    run. A receipt found gone is not asked about again (`turgon_swept`).
+  - **What a sweep needs:**
+    - an `entity` whose links name the records;
+    - `every` (a minute or more);
+    - a GET `path` with `params`, where `{{ids}}` renders the IDs quoted and comma-separated and
+      `{{limit}}` their number;
+    - the answer's `items`;
+    - the `missing` fields of the event made for a gone record, where `{{now}}` is the time it
+      was found gone.
+    - The event must not be versioned.
+  - **Where it runs:** the dispatcher sweeps after it reads events, so a deletion the source
+    still reports starts with the time it happened. The last sweep's time is kept with the
+    cursors, so a restarted worker does not sweep again before its period.
 - **The shared note mapping:** `deleted-sales-order-to-shopify-note` (1.1) names the ERP from the
   document's `erpSystem`. It falls back to Exact Online, whose mapping (1.1) now sets it too.
 
 `delete <document number>` on `fakeqbo`'s standard input deletes a receipt, as a person in
-QuickBooks would. `bulk <n>` makes n receipts at once, as another app might.
+QuickBooks would. `bulk <n>` makes n receipts at once, as another app might. `forget <id>`
+drops a deleted receipt from change data capture, as QuickBooks does after 30 days.
 
 Measured against a Temporal 1.28 dev server, Postgres, `fakeshop` and `fakeqbo`, with both
 recipes running:

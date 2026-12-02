@@ -99,6 +99,15 @@ CREATE TABLE IF NOT EXISTS turgon_mapping_reviews (
 	PRIMARY KEY (mapping, target, expr_sha256)
 );
 
+-- Linked records a sweep found gone, so later sweeps do not ask about
+-- them again (pkg/engine Dispatcher, connector.Sweeper).
+CREATE TABLE IF NOT EXISTS turgon_swept (
+	sweep     text NOT NULL,
+	source_id text NOT NULL,
+	found_at  timestamptz NOT NULL DEFAULT now(),
+	PRIMARY KEY (sweep, source_id)
+);
+
 -- Identity matching models trained on the deployment's own links.
 CREATE TABLE IF NOT EXISTS turgon_match_models (
 	entity     text PRIMARY KEY,
@@ -329,6 +338,27 @@ func (s *Store) PutXref(ctx context.Context, entity, system, sourceID, masterID 
 func (s *Store) DeleteXref(ctx context.Context, entity, system, sourceID, masterID string) error {
 	_, err := s.pool.Exec(ctx, `DELETE FROM turgon_xref WHERE entity = $1 AND system = $2 AND source_id = $3 AND master_id = $4`,
 		entity, system, sourceID, masterID)
+	return err
+}
+
+// SweepLinks lists, in order after the source ID after, up to limit IDs
+// of the records linked under (entity, system) that the sweep has not
+// found gone yet.
+func (s *Store) SweepLinks(ctx context.Context, sweep, entity, system, after string, limit int) ([]string, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT x.source_id FROM turgon_xref x
+		WHERE x.entity = $1 AND x.system = $2 AND x.source_id > $3
+		  AND NOT EXISTS (SELECT 1 FROM turgon_swept w WHERE w.sweep = $4 AND w.source_id = x.source_id)
+		ORDER BY x.source_id LIMIT $5`, entity, system, after, sweep, limit)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
+}
+
+// MarkSwept records that the sweep found these linked records gone.
+func (s *Store) MarkSwept(ctx context.Context, sweep string, ids []string) error {
+	_, err := s.pool.Exec(ctx, `INSERT INTO turgon_swept (sweep, source_id) SELECT $1, unnest($2::text[]) ON CONFLICT DO NOTHING`, sweep, ids)
 	return err
 }
 
