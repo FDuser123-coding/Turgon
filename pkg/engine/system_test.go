@@ -138,3 +138,67 @@ func TestUndoRemovesALinkWhoseActivityFailed(t *testing.T) {
 	}
 	f.unlinked("quickbooks")
 }
+
+// A receipt deleted where change data capture no longer shows it (more
+// than 30 days back, or behind 1000 later changes) is found by the sweep:
+// the receipts Turgon linked are looked up, and one that is gone starts
+// the deletion recipe as change data capture would have. A deletion both
+// read and swept starts one run, and a receipt found gone is not asked
+// about again.
+func TestSweepFindsDeletionsChangeDataCaptureCannotShow(t *testing.T) {
+	f, shop, q, deleted, _ := newQuickBooksFixturesRW(t)
+	clock := time.Now().Add(-time.Hour).Truncate(time.Second)
+	q.StartAt(1001, func() time.Time { clock = clock.Add(time.Second); return clock })
+	var orders []int64
+	for _, name := range []string{"#1001", "#1002"} {
+		id := shop.AddOrder(map[string]any{
+			"name": name, "email": "Ada@Example.com", "created_at": "2026-11-05T09:30:00-04:00",
+			"subtotal_price": "420.00", "currency": "usd", "line_items": []any{map[string]any{"sku": "M-1", "quantity": 2, "price": "210.00"}},
+		})
+		if _, err, _ := f.run(f.dispatch()[0], approve("04-write")); err != nil {
+			t.Fatal(err)
+		}
+		orders = append(orders, id)
+	}
+	receipt := func(order int64) string { return q.ReceiptByDocNumber(fmt.Sprintf("SHOP%d", order))["Id"].(string) }
+	old, recent := receipt(orders[0]), receipt(orders[1])
+
+	g := deleted()
+	g.sweeps = true
+	at := time.Now()
+	g.now = func() time.Time { return at }
+	q.Delete(old)
+	q.Forget(old) // its deletion is beyond change data capture
+	runs := g.dispatch()
+	if len(runs) != 1 || runs[0].Event.ID != old {
+		t.Fatalf("runs = %+v", runs)
+	}
+	if res, err, _ := g.run(runs[0]); err != nil || len(res.Writes) != 1 {
+		t.Fatalf("swept deletion: %+v, %v", res, err)
+	}
+	want := "ERP order deleted in QuickBooks Online on " + time.Now().UTC().Format("2006-01-02")
+	if got := shop.Order(orders[0])["note"]; got != want {
+		t.Fatalf("Shopify note = %v, want %q", got, want)
+	}
+	if again := g.dispatch(); len(again) != 0 {
+		t.Fatalf("swept again before its period: %d runs", len(again))
+	}
+
+	// Both ways at once: one run.
+	q.Delete(recent)
+	at = at.Add(7 * time.Hour)
+	asked := q.Requests["GET query ids"]
+	runs = g.dispatch()
+	if len(runs) != 1 || runs[0].Event.ID != recent {
+		t.Fatalf("a deletion read and swept: %+v", runs)
+	}
+	if n := q.Requests["GET query ids"] - asked; n != 1 {
+		t.Fatalf("%d sweep queries, want 1 (the receipt found gone is not asked about again)", n)
+	}
+	// Both receipts are found gone now: the next sweep asks nothing.
+	at = at.Add(7 * time.Hour)
+	asked = q.Requests["GET query ids"]
+	if runs := g.dispatch(); len(runs) != 0 || q.Requests["GET query ids"] != asked {
+		t.Fatalf("third sweep: %d runs, %d queries", len(runs), q.Requests["GET query ids"]-asked)
+	}
+}

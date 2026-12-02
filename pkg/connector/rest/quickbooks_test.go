@@ -482,3 +482,57 @@ func TestNarrowingStopsAtTheCursorUnderSettle(t *testing.T) {
 		t.Fatalf("%d change data capture requests, want only the full one", n)
 	}
 }
+
+// Missing asks QuickBooks which of the linked receipts it still has: a
+// deleted one is reported as change data capture would, a voided one still
+// exists, and an ID that cannot go in the query is left out.
+func TestQuickBooksSweepReportsGoneReceipts(t *testing.T) {
+	q, seed := qbotest.New("qb-app", "s3cret")
+	t.Cleanup(q.Close)
+	c := newQuickBooksConn(t, q, qboSecret(seed), &connector.MemoryTokens{})
+	ids := q.AddReceipts(3)
+	q.Delete(ids[1])
+	found := time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC)
+	c.SetClock(func() time.Time { return found })
+	if entity, every, ok := c.Sweeps("SalesReceipt.Deleted"); !ok || entity != "SalesOrder" || every != 6*time.Hour {
+		t.Fatalf("sweeps: %q %v %v", entity, every, ok)
+	}
+	if _, _, ok := c.Sweeps("SalesReceipt.Changed"); ok {
+		t.Fatal("SalesReceipt.Changed sweeps")
+	}
+	evs, err := c.Missing(context.Background(), "SalesReceipt.Deleted", append(ids, "x'y"))
+	if err != nil || len(evs) != 1 || evs[0].ID != ids[1] {
+		t.Fatalf("missing: %+v, %v", evs, err)
+	}
+	var rec struct {
+		Id, Status string
+		MetaData   struct{ LastUpdatedTime string }
+	}
+	if err := json.Unmarshal(evs[0].Payload, &rec); err != nil || rec.Id != ids[1] || rec.Status != "Deleted" || rec.MetaData.LastUpdatedTime != "2026-12-02T10:00:00Z" {
+		t.Fatalf("payload %s", evs[0].Payload)
+	}
+	if q.Requests["GET query ids"] != 1 {
+		t.Fatalf("%d queries", q.Requests["GET query ids"])
+	}
+}
+
+func TestSweepValidation(t *testing.T) {
+	sweep := func(every string) *rest.Sweep {
+		return &rest.Sweep{Entity: "SalesOrder", Every: every, Path: "/query", Items: "items"}
+	}
+	no := false
+	for name, c := range map[string]struct {
+		e    rest.Event
+		want string
+	}{
+		"too often":     {rest.Event{Path: "/things", Versioned: &no, Sweep: sweep("30s")}, "a minute or more"},
+		"versioned":     {rest.Event{Path: "/things", Position: "updated", PositionFormat: "rfc3339", Sweep: sweep("6h")}, "versioned: false"},
+		"no entity":     {rest.Event{Path: "/things", Versioned: &no, Sweep: &rest.Sweep{Every: "6h", Path: "/q", Items: "i"}}, "needs entity"},
+		"missing field": {rest.Event{Path: "/things", Versioned: &no, Sweep: &rest.Sweep{Entity: "E", Every: "6h", Path: "/q", Items: "i", Missing: map[string]string{"a b": "x"}}}, "invalid missing field"},
+	} {
+		cfg := rest.Config{BaseURL: "https://api.example.com", Auth: rest.Auth{Type: "header", Header: "X-Key"}, Events: map[string]rest.Event{"Thing.Deleted": c.e}}
+		if _, err := rest.New(cfg, "k", http.DefaultClient); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}

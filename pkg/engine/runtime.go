@@ -215,8 +215,20 @@ type Dispatcher struct {
 	Reconcile time.Duration
 	// Now is the clock (default time.Now).
 	Now func() time.Time
+	// Links lists linked records for sources that sweep (connector.Sweeper);
+	// without it, nothing sweeps.
+	Links SweepStore
 
 	lastPolled map[string]time.Time
+}
+
+// SweepStore lists the records Turgon linked, for sweeps (pgstore.Store).
+type SweepStore interface {
+	// SweepLinks lists up to limit IDs after after, in order, of records
+	// linked under (entity, system) that the sweep has not found gone.
+	SweepLinks(ctx context.Context, sweep, entity, system, after string, limit int) ([]string, error)
+	// MarkSwept records that the sweep found these records gone.
+	MarkSwept(ctx context.Context, sweep string, ids []string) error
 }
 
 // RunID is the workflow ID for an event.
@@ -290,7 +302,71 @@ func (d *Dispatcher) Poll(ctx context.Context) (int, error) {
 		started += n
 		errs = append(errs, err)
 	}
+	// Sweeps come after the events: a deletion the source still reports
+	// starts its run with the time it happened.
+	for _, wf := range wfs {
+		n, err := d.sweep(ctx, wf, now())
+		metrics.Events.WithLabelValues(wf.Name, "sweep").Add(float64(n))
+		started += n
+		errs = append(errs, err)
+	}
 	return started, errors.Join(errs...)
+}
+
+// sweep asks, once every period the source sets, which of the records
+// Turgon linked for a workflow's trigger the source no longer has, and
+// starts the workflow for each one gone, as its event would have. The
+// run ID is the event's, so a deletion both read and swept starts one
+// run. Records found gone are not asked about again.
+func (d *Dispatcher) sweep(ctx context.Context, wf compiler.Workflow, now time.Time) (int, error) {
+	sw, ok := d.Runtime.Sources[wf.Trigger.Endpoint].(connector.Sweeper)
+	if !ok || d.Links == nil {
+		return 0, nil
+	}
+	entity, every, ok := sw.Sweeps(wf.Trigger.Event)
+	if !ok {
+		return 0, nil
+	}
+	name := wf.Name + "@" + wf.Trigger.Endpoint + "/" + wf.Trigger.Event + "#sweep"
+	last, err := d.Cursors.Cursor(ctx, name)
+	if err != nil {
+		return 0, err
+	}
+	if last > 0 && now.Sub(time.UnixMilli(last)) < every {
+		return 0, nil
+	}
+	system := compiler.SystemOf(wf.Trigger.System, wf.Trigger.Endpoint)
+	batch := sw.SweepBatch(wf.Trigger.Event)
+	started, after := 0, ""
+	for {
+		ids, err := d.Links.SweepLinks(ctx, name, entity, system, after, batch)
+		if err != nil {
+			return started, fmt.Errorf("%s: %w", name, err)
+		}
+		if len(ids) == 0 {
+			break
+		}
+		gone, err := sw.Missing(ctx, wf.Trigger.Event, ids)
+		if err != nil {
+			return started, fmt.Errorf("%s: %w", name, err)
+		}
+		var swept []string
+		for _, ev := range gone {
+			in := RunInput{SpecDigest: d.Runtime.Spec.Metadata.Digest, Workflow: wf, Event: ev, ApprovalTimeout: d.ApprovalTimeout}
+			if err := d.Starter.Start(ctx, RunID(wf.Name, ev), in); err != nil {
+				_ = d.Links.MarkSwept(ctx, name, swept)
+				return started, fmt.Errorf("%s: start %s: %w", name, ev.ID, err)
+			}
+			started++
+			swept = append(swept, ev.ID)
+		}
+		if err := d.Links.MarkSwept(ctx, name, swept); err != nil {
+			return started, fmt.Errorf("%s: %w", name, err)
+		}
+		after = ids[len(ids)-1]
+	}
+	// The next sweep is due a period after this one finished.
+	return started, d.Cursors.SetCursor(ctx, name, now.UnixMilli())
 }
 
 // polled records a poll of a workflow's source.

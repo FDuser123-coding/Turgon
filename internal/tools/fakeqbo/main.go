@@ -6,7 +6,8 @@
 // "delete <document number>" on stdin deletes a receipt, as a person in
 // QuickBooks would; change data capture then reports it. "bulk <n>" makes n
 // receipts at once, as another app might, to fill change data capture's
-// 1000 objects.
+// 1000 objects. "forget <id>" drops a deleted receipt from change data
+// capture, as QuickBooks does after 30 days.
 package main
 
 import (
@@ -41,8 +42,13 @@ func main() {
 				fmt.Fprintf(os.Stderr, "%d sales receipts made (ids %s to %s)\n", n, ids[0], ids[len(ids)-1])
 				continue
 			}
+			if cmd == "forget" && doc != "" {
+				q.Forget(doc)
+				fmt.Fprintf(os.Stderr, "deleted sales receipt id %s forgotten by change data capture\n", doc)
+				continue
+			}
 			if cmd != "delete" || doc == "" {
-				fmt.Fprintln(os.Stderr, "usage: delete <document number> | bulk <n>")
+				fmt.Fprintln(os.Stderr, "usage: delete <document number> | bulk <n> | forget <id>")
 				continue
 			}
 			r := q.ReceiptByDocNumber(doc)

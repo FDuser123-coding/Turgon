@@ -72,6 +72,23 @@ spec:
         # window that fits.
         maxItems: 1000
         unordered: true
+        # Change data capture cannot show a deletion followed by 1000
+        # changes, or one older than 30 days. Every 6 hours the receipts
+        # Turgon linked are looked up, 100 at a time; one that is gone
+        # starts this event as if change data capture had reported it,
+        # with the time it was found gone. A deletion read both ways
+        # starts one run (the event's ID is the receipt's).
+        sweep:
+          entity: SalesOrder
+          every: 6h
+          path: /query
+          params:
+            query: "select Id from SalesReceipt where Id in ({{ids}}) maxresults {{limit}}"
+            minorversion: "75"
+          items: QueryResponse.SalesReceipt
+          missing:
+            status: Deleted
+            MetaData.LastUpdatedTime: "{{now}}"
     operations:
       create-sales-receipt:
         method: POST

@@ -141,6 +141,9 @@ type Event struct {
 	// that listens for webhooks; the list request then reconciles what was
 	// not delivered.
 	Webhook *WebhookConfig `json:"webhook,omitempty"`
+	// Sweep checks now and then which linked records still exist, and
+	// makes this event for those gone (see Sweep).
+	Sweep *Sweep `json:"sweep,omitempty"`
 }
 
 // versioned reports whether the event's IDs name the item's version.
@@ -290,6 +293,11 @@ func (c Config) validate() error {
 		}
 		if e.Unordered && (e.MaxItems <= 0 || (e.PositionFormat == "" || e.PositionFormat == "number") || e.Order == "desc") {
 			return fmt.Errorf("event %s: unordered needs maxItems and a time positionFormat (rfc3339, unix or msjson), and an ascending list", name)
+		}
+		if e.Sweep != nil {
+			if err := e.Sweep.validate(name, e); err != nil {
+				return err
+			}
 		}
 		if e.MaxItems < 0 {
 			return fmt.Errorf("event %s: maxItems must not be negative", name)
