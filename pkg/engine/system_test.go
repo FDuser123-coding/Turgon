@@ -202,3 +202,75 @@ func TestSweepFindsDeletionsChangeDataCaptureCannotShow(t *testing.T) {
 		t.Fatalf("third sweep: %d runs, %d queries", len(runs), q.Requests["GET query ids"]-asked)
 	}
 }
+
+// An Exact order deleted where the sync API no longer lists the deletion
+// is found by the sweep, and its Shopify order says so.
+func TestSweepFindsExactDeletionsTheSyncAPINoLongerLists(t *testing.T) {
+	f, shop, x, deleted := newExactFixtures(t)
+	id := shop.AddOrder(map[string]any{
+		"name": "#1001", "email": "Ada@Example.com", "created_at": "2026-11-09T09:30:00+01:00",
+		"subtotal_price": "420.00", "currency": "eur", "line_items": []any{map[string]any{"sku": "M-1", "quantity": 2, "price": "210.00"}},
+	})
+	if _, err, _ := f.run(f.dispatch()[0], approve("04-write")); err != nil {
+		t.Fatal(err)
+	}
+	order := x.OrderByRef(fmt.Sprintf("SHOPIFY-%d", id))["OrderID"].(string)
+	g := deleted()
+	g.sweeps = true
+	if runs := g.dispatch(); len(runs) != 0 {
+		t.Fatalf("an order that exists started %d run(s)", len(runs))
+	}
+	x.Remove(order)
+	x.Purge(order)
+	at := time.Now().Add(7 * time.Hour)
+	g.now = func() time.Time { return at }
+	runs := g.dispatch()
+	if len(runs) != 1 || runs[0].Event.ID != order {
+		t.Fatalf("runs = %+v", runs)
+	}
+	if res, err, _ := g.run(runs[0]); err != nil || len(res.Writes) != 1 {
+		t.Fatalf("swept deletion: %+v, %v", res, err)
+	}
+	want := "ERP order deleted in Exact Online on " + time.Now().UTC().Format("2006-01-02")
+	if got := shop.Order(id)["note"]; got != want {
+		t.Fatalf("Shopify note = %v, want %q", got, want)
+	}
+}
+
+// An Odoo order deleted before the cancellation search read it is found
+// by the sweep; its note has no number left to give.
+func TestSweepFindsOdooOrdersDeletedUnseen(t *testing.T) {
+	f, shop, od, cancelled := newOdooFixtures(t)
+	clock := time.Now().Add(-10 * time.Minute)
+	od.StartAt(1, func() time.Time { return clock })
+	id := shop.AddOrder(map[string]any{
+		"name": "#1001", "email": "Ada@Example.com", "created_at": "2026-11-05T09:30:00-04:00",
+		"subtotal_price": "420.00", "currency": "eur", "line_items": []any{map[string]any{"sku": "M-1", "quantity": 2, "price": "210.00"}},
+	})
+	if _, err, _ := f.run(f.dispatch()[0], approve("04-write")); err != nil {
+		t.Fatal(err)
+	}
+	order := int64(od.OrderByRef(fmt.Sprintf("SHOPIFY-%d", id))["id"].(float64))
+	g := cancelled()
+	g.sweeps = true
+	if runs := g.dispatch(); len(runs) != 0 {
+		t.Fatalf("an open order started %d run(s)", len(runs))
+	}
+	od.SetState(order, "cancel")
+	if !od.Unlink(order) {
+		t.Fatal("unlink")
+	}
+	at := time.Now().Add(7 * time.Hour)
+	g.now = func() time.Time { return at }
+	runs := g.dispatch()
+	if len(runs) != 1 || runs[0].Event.ID != fmt.Sprint(order) {
+		t.Fatalf("runs = %+v", runs)
+	}
+	if res, err, _ := g.run(runs[0]); err != nil || len(res.Writes) != 1 {
+		t.Fatalf("swept deletion: %+v, %v", res, err)
+	}
+	want := "ERP order cancelled in Odoo on " + time.Now().UTC().Format("2006-01-02")
+	if got := shop.Order(id)["note"]; got != want {
+		t.Fatalf("Shopify note = %v, want %q", got, want)
+	}
+}

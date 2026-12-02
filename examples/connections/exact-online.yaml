@@ -67,6 +67,26 @@ spec:
         versioned: false
         filter: { EntityType: "32" }
         maxItems: 1000
+        # A deletion the sync API no longer lists (its record of deletions
+        # is not kept for ever, and a cursor can be reset) is found by
+        # looking up the orders Turgon linked, 20 at a time: one gone
+        # starts this event with the time it was found gone. A deletion
+        # read both ways starts one run.
+        sweep:
+          entity: SalesOrder
+          every: 6h
+          path: /salesorder/SalesOrders
+          params:
+            $filter: "{{ids}}"
+            $select: OrderID
+          each: "OrderID eq guid'{{id}}'"
+          join: " or "
+          batch: 20
+          items: d.results
+          id: OrderID
+          missing:
+            EntityType: "32"
+            DeletedDate: "/Date({{nowMillis}})/"
     operations:
       create-sales-order:
         method: POST

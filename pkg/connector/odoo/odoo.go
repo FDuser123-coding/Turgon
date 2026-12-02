@@ -71,6 +71,23 @@ type Event struct {
 	// 60): Odoo stamps write_date with its transaction's start, so a long
 	// transaction commits records stamped before others already read.
 	SettleSeconds *int `json:"settleSeconds,omitempty"`
+	// Sweep looks up now and then the records Turgon linked, and makes
+	// this event for each one deleted (unlinked) in Odoo, which the event's
+	// own search can no longer find (see Sweep).
+	Sweep *Sweep `json:"sweep,omitempty"`
+}
+
+// Sweep checks which linked records of the event's model still exist.
+type Sweep struct {
+	// Entity is the linked entity whose records are checked (SalesOrder).
+	Entity string `json:"entity"`
+	// Every is how often, as a Go duration ("6h").
+	Every string `json:"every"`
+	// Batch is the most IDs asked about at once (default 100).
+	Batch int `json:"batch,omitempty"`
+	// Missing are the fields of the event made for a deleted record, beside
+	// its id and write_date (the time it was found gone).
+	Missing map[string]any `json:"missing,omitempty"`
 }
 
 // Operation binds a manifest operation to a model.
@@ -139,6 +156,11 @@ func (c Config) validate() error {
 		}
 		if err := checkDomain(e.Domain); err != nil {
 			return fmt.Errorf("event %s: %w", name, err)
+		}
+		if sw := e.Sweep; sw != nil {
+			if d, err := time.ParseDuration(sw.Every); err != nil || d < time.Minute || sw.Entity == "" || sw.Batch < 0 || sw.Batch > 1000 {
+				return fmt.Errorf("event %s: sweep needs an entity, every of a minute or more (6h) and a batch of at most 1000", name)
+			}
 		}
 	}
 	for name, op := range c.Operations {
@@ -978,4 +1000,71 @@ func (c *Conn) Read(ctx context.Context, name, id string) (json.RawMessage, erro
 		out[as] = v
 	}
 	return json.Marshal(out)
+}
+
+// Sweeps reports how event sweeps: the entity whose links name its
+// records, and how often.
+func (c *Conn) Sweeps(event string) (entity string, every time.Duration, ok bool) {
+	e, found := c.cfg.Events[event]
+	if !found || e.Sweep == nil {
+		return "", 0, false
+	}
+	d, _ := time.ParseDuration(e.Sweep.Every) // validated
+	return e.Sweep.Entity, d, true
+}
+
+// SweepBatch is the most IDs Missing takes at once.
+func (c *Conn) SweepBatch(event string) int {
+	if e, ok := c.cfg.Events[event]; ok && e.Sweep != nil && e.Sweep.Batch > 0 {
+		return e.Sweep.Batch
+	}
+	return 100
+}
+
+// Missing returns the event for each of ids the model no longer has. Its
+// ID is the record's (the event's own IDs name a version), so the recipe's
+// idempotency key, not the run ID, keeps a record read both ways to one
+// write. An ID that is not a number is left out.
+func (c *Conn) Missing(ctx context.Context, event string, ids []string) ([]connector.Event, error) {
+	e, ok := c.cfg.Events[event]
+	if !ok || e.Sweep == nil {
+		return nil, fmt.Errorf("odoo: event %q does not sweep", event)
+	}
+	var asked []int64
+	for _, id := range ids {
+		if n, err := strconv.ParseInt(id, 10, 64); err == nil && n > 0 {
+			asked = append(asked, n)
+		}
+	}
+	if len(asked) == 0 {
+		return nil, nil
+	}
+	var recs []map[string]any
+	if err := c.call(ctx, e.Model, "search_read", map[string]any{
+		"domain": []any{[]any{"id", "in", asked}}, "fields": []string{"id"}, "limit": len(asked),
+	}, &recs); err != nil {
+		return nil, err
+	}
+	present := map[int64]bool{}
+	for _, rec := range recs {
+		present[id64(rec["id"])] = true
+	}
+	now := c.now().UTC()
+	var out []connector.Event
+	for _, id := range asked {
+		if present[id] {
+			continue
+		}
+		rec := map[string]any{}
+		for k, v := range e.Sweep.Missing {
+			rec[k] = v
+		}
+		rec["id"], rec["write_date"] = id, now.Format("2006-01-02 15:04:05")
+		payload, err := json.Marshal(rec)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, connector.Event{ID: strconv.FormatInt(id, 10), Position: now.UnixMilli(), Name: event, Payload: payload})
+	}
+	return out, nil
 }

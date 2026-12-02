@@ -399,3 +399,45 @@ func TestOdooEventIDsNameTheChange(t *testing.T) {
 		t.Fatalf("after the change: %+v, %v", changed, err)
 	}
 }
+
+// Missing looks the linked orders up by ID: one deleted is reported as a
+// cancellation, with its id, and an ID that is not a number is left out.
+func TestOdooSweepReportsDeletedOrders(t *testing.T) {
+	fake, c := newOdoo(t)
+	ctx := context.Background()
+	var ids []string
+	for _, key := range []string{"SHOPIFY-1", "SHOPIFY-2"} {
+		res, err := c.Commit(ctx, "create-sales-order", key, json.RawMessage(strings.Replace(order, "SHOPIFY-1", key, 1)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var r struct{ ID json.Number }
+		_ = json.Unmarshal(res, &r)
+		ids = append(ids, r.ID.String())
+	}
+	if entity, every, ok := c.Sweeps("SalesOrder.Cancelled"); !ok || entity != "SalesOrder" || every != 6*time.Hour {
+		t.Fatalf("sweeps: %q %v %v", entity, every, ok)
+	}
+	var gone int64
+	fmt.Sscan(ids[0], &gone)
+	if !fake.Unlink(gone) {
+		t.Fatal("unlink")
+	}
+	evs, err := c.Missing(ctx, "SalesOrder.Cancelled", append(ids, "x"))
+	if err != nil || len(evs) != 1 || evs[0].ID != ids[0] {
+		t.Fatalf("missing: %+v, %v (ids %v)", evs, err, ids)
+	}
+	var rec map[string]any
+	_ = json.Unmarshal(evs[0].Payload, &rec)
+	if fmt.Sprint(rec["id"]) != ids[0] || rec["state"] != "cancel" || rec["write_date"] == nil || rec["name"] != nil {
+		t.Fatalf("payload %s", evs[0].Payload)
+	}
+
+	cfg := exampleConfig(t, fake.URL())
+	e := cfg.Events["SalesOrder.Cancelled"]
+	e.Sweep = &odoo.Sweep{Entity: "SalesOrder", Every: "10s"}
+	cfg.Events["SalesOrder.Cancelled"] = e
+	if _, err := odoo.New(cfg, "key-123", http.DefaultClient); err == nil || !strings.Contains(err.Error(), "sweep") {
+		t.Fatalf("a sweep every 10s: %v", err)
+	}
+}

@@ -37,6 +37,15 @@ spec:
         model: sale.order
         domain: [[state, "=", cancel]]
         fields: [name, client_order_ref, state]
+        # An order deleted in Odoo (cancelled and deleted before a poll
+        # read it, or deleted as a quotation) is gone from the search above.
+        # Every 6 hours the orders Turgon linked are looked up; one gone
+        # starts this event as a cancellation, dated when it was found
+        # gone. The recipe's idempotency key keeps one note per order.
+        sweep:
+          entity: SalesOrder
+          every: 6h
+          missing: { state: cancel }
     operations:
       create-sales-order:
         action: create

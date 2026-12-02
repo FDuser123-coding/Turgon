@@ -27,18 +27,25 @@ type Sweep struct {
 	// Every is how often, as a Go duration ("24h").
 	Every string `json:"every"`
 	// Path and Params ask for the records that still exist among some IDs:
-	// {{ids}} renders them quoted and comma-separated ('130','131'), and
-	// {{limit}} their number. Only GET.
+	// {{ids}} renders each ID by Each, joined by Join ('130','131' by
+	// default), and {{limit}} their number. Only GET.
 	Path   string            `json:"path"`
 	Params map[string]string `json:"params,omitempty"`
-	// Items is the dotted path of the array of records in the answer; each
-	// names its ID at the event's id field.
+	// Each renders one ID in {{ids}}, where {{id}} is the ID (default
+	// '{{id}}'); Join separates them (default ","). Exact Online's OData
+	// takes "OrderID eq guid'{{id}}'" joined by " or ".
+	Each string `json:"each,omitempty"`
+	Join string `json:"join,omitempty"`
+	// Items is the dotted path of the array of records in the answer; ID
+	// is the field naming each one's ID (default: the event's id field).
 	Items string `json:"items"`
+	ID    string `json:"id,omitempty"`
 	// Batch is the most IDs asked about at once (default 100).
 	Batch int `json:"batch,omitempty"`
 	// Missing are the fields of the event made for a record that is gone,
 	// beside its ID: dotted field -> value, where {{now}} renders the time
-	// it was found gone (RFC 3339, UTC).
+	// it was found gone (RFC 3339, UTC) and {{nowMillis}} the same time in
+	// Unix milliseconds ("/Date({{nowMillis}})/" for a Microsoft JSON date).
 	Missing map[string]string `json:"missing,omitempty"`
 }
 
@@ -48,6 +55,12 @@ func (s *Sweep) validate(name string, e Event) error {
 	}
 	if d, err := time.ParseDuration(s.Every); err != nil || d < time.Minute {
 		return fmt.Errorf("event %s: sweep.every must be a duration of a minute or more, such as 24h, not %q", name, s.Every)
+	}
+	if s.ID != "" && !fieldRE.MatchString(s.ID) {
+		return fmt.Errorf("event %s: sweep: invalid id field %q", name, s.ID)
+	}
+	if s.Each != "" && !strings.Contains(s.Each, "{{id}}") {
+		return fmt.Errorf("event %s: sweep.each must contain {{id}}", name)
 	}
 	if s.Batch < 0 || s.Batch > 1000 {
 		return fmt.Errorf("event %s: sweep.batch must be between 1 and 1000", name)
@@ -93,6 +106,10 @@ func (c *Conn) Missing(ctx context.Context, event string, ids []string) ([]conne
 	}
 	s := e.Sweep
 	idField := or(e.ID, "id")
+	each, join := or(s.Each, "'{{id}}'"), s.Join
+	if join == "" {
+		join = ","
+	}
 	var asked []string
 	quoted := make([]string, 0, len(ids))
 	for _, id := range ids {
@@ -100,7 +117,7 @@ func (c *Conn) Missing(ctx context.Context, event string, ids []string) ([]conne
 			continue
 		}
 		asked = append(asked, id)
-		quoted = append(quoted, "'"+id+"'")
+		quoted = append(quoted, strings.ReplaceAll(each, "{{id}}", id))
 	}
 	if len(asked) == 0 {
 		return nil, nil
@@ -109,7 +126,7 @@ func (c *Conn) Missing(ctx context.Context, event string, ids []string) ([]conne
 		return varRE.ReplaceAllStringFunc(v, func(m string) string {
 			switch varRE.FindStringSubmatch(m)[1] {
 			case "ids":
-				return strings.Join(quoted, ",")
+				return strings.Join(quoted, join)
 			case "limit":
 				return strconv.Itoa(len(asked))
 			}
@@ -131,18 +148,19 @@ func (c *Conn) Missing(ctx context.Context, event string, ids []string) ([]conne
 	present := map[string]bool{}
 	for _, it := range list {
 		if item, ok := it.(map[string]any); ok {
-			present[scalar(lookup(item, idField))] = true
+			present[strings.ToLower(scalar(lookup(item, or(s.ID, idField))))] = true
 		}
 	}
 	now := c.now().UTC()
 	var out []connector.Event
 	for _, id := range asked {
-		if present[id] {
+		if present[strings.ToLower(id)] {
 			continue
 		}
 		rec := map[string]any{}
 		setDotted(rec, idField, id)
 		for k, v := range s.Missing {
+			v = strings.ReplaceAll(v, "{{nowMillis}}", strconv.FormatInt(now.UnixMilli(), 10))
 			setDotted(rec, k, strings.ReplaceAll(v, "{{now}}", now.Format(time.RFC3339)))
 		}
 		payload, err := json.Marshal(rec)
