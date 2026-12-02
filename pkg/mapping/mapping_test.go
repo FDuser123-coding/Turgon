@@ -103,3 +103,19 @@ func TestFunctionApplicationPerElementAndConcurrently(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+// Xero's voided-invoice mapping reads the day from a Microsoft JSON date,
+// with or without an offset.
+func TestXeroVoidedOnReadsMicrosoftDates(t *testing.T) {
+	expr := `$substring($fromMillis($number($match(UpdatedDateUTC, /\d+/)[0].match)), 0, 10)`
+	m, err := Compile(map[string]string{"voidedOn": expr})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, date := range []string{"/Date(1796251165000+0000)/", "/Date(1796251165000)/", "/Date(1796251165000-0500)/"} {
+		out, err := m.Apply(map[string]any{"UpdatedDateUTC": date})
+		if err != nil || out["voidedOn"] != "2026-12-02" {
+			t.Errorf("%s: %v %v", date, out, err)
+		}
+	}
+}

@@ -536,3 +536,18 @@ func TestSweepValidation(t *testing.T) {
 		}
 	}
 }
+
+// A sweep's missing fields cannot overwrite the event's id field, which
+// holds the record's ID.
+func TestSweepMissingCannotOverwriteTheID(t *testing.T) {
+	no := false
+	for _, k := range []string{"Id", "Id.x"} {
+		cfg := rest.Config{BaseURL: "https://api.example.com", Auth: rest.Auth{Type: "header", Header: "X-Key"}, Events: map[string]rest.Event{"Thing.Deleted": {
+			Path: "/things", ID: "Id", Versioned: &no,
+			Sweep: &rest.Sweep{Entity: "E", Every: "6h", Path: "/q", Items: "i", Missing: map[string]string{k: "x"}},
+		}}}
+		if _, err := rest.New(cfg, "k", http.DefaultClient); err == nil || !strings.Contains(err.Error(), "overwrite") {
+			t.Errorf("%s: %v", k, err)
+		}
+	}
+}

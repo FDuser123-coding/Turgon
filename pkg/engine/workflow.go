@@ -59,6 +59,10 @@ const skippedMemoVersion = "skipped-memo"
 // write, which runs that compensated before it replay without.
 const unlinkVersion = "unlink-on-undo"
 
+// unlinkFirstVersion gates removing a write's link before its undo rather
+// than after, which runs that compensated before it replay without.
+const unlinkFirstVersion = "unlink-before-undo"
+
 // failedLinkVersion gates removing, on undo, a link whose activity failed
 // (it may have stored the link before failing), which runs that failed
 // that way before it replay without.
@@ -184,16 +188,29 @@ func IntegrationWorkflow(ctx workflow.Context, in RunInput) (res RunResult, err 
 		var causes []string
 		for i := len(done) - 1; i >= 0; i-- {
 			w := done[i]
+			// The link goes before the undo, so that nothing (a sweep
+			// finding the record gone) sees the record gone while its link
+			// still leads back to the source. If the undo then fails, the
+			// write stands, and so does its link again.
+			unlinkFirst := w.link != nil && workflow.GetVersion(ctx, unlinkFirstVersion, workflow.DefaultVersion, 1) == 1
+			if unlinkFirst {
+				if uerr := workflow.ExecuteActivity(ctx, a.UnlinkWrite, *w.link).Get(ctx, nil); uerr != nil {
+					logger.Warn("removing the link of a write to undo", "step", w.step, "error", uerr)
+				}
+			}
 			cerr := workflow.ExecuteActivity(ctx, a.Compensate, CompensateInput{Request: w.request, Result: w.result}).Get(ctx, nil)
 			if cerr != nil {
+				if unlinkFirst {
+					if lerr := workflow.ExecuteActivity(ctx, a.LinkWrite, *w.link).Get(ctx, nil); lerr != nil {
+						logger.Warn("linking again a write that could not be undone", "step", w.step, "error", lerr)
+					}
+				}
 				errs = append(errs, fmt.Errorf("compensate %s: %w", w.step, cerr))
 				causes = append(causes, fmt.Sprintf("undo %s: %s", w.step, cause(cerr)))
 				continue
 			}
-			// The record the write made is gone or cancelled: its link
-			// would lead the target's event about the undo back to the
-			// source, which the run just failed to update.
-			if w.link != nil && workflow.GetVersion(ctx, unlinkVersion, workflow.DefaultVersion, 1) == 1 {
+			// Runs from before unlinkFirstVersion remove the link after.
+			if w.link != nil && !unlinkFirst && workflow.GetVersion(ctx, unlinkVersion, workflow.DefaultVersion, 1) == 1 {
 				if uerr := workflow.ExecuteActivity(ctx, a.UnlinkWrite, *w.link).Get(ctx, nil); uerr != nil {
 					logger.Warn("removing the link of an undone write", "step", w.step, "error", uerr)
 				}

@@ -63,16 +63,21 @@ func (s *Sweep) validate(name string, e Event) error {
 		return fmt.Errorf("event %s: sweep.each must contain {{id}}", name)
 	}
 	if s.Batch < 0 || s.Batch > 1000 {
-		return fmt.Errorf("event %s: sweep.batch must be between 1 and 1000", name)
+		return fmt.Errorf("event %s: sweep.batch must be between 1 and 1000 (0 or none: 100)", name)
 	}
 	if e.versioned() {
 		// The made event's ID is the record's: a versioned event's IDs
 		// name a change, and the sweep's would start a second run.
 		return fmt.Errorf("event %s: sweep needs versioned: false, so a deletion read both ways starts one run", name)
 	}
+	idField := or(e.ID, "id")
 	for k := range s.Missing {
 		if !fieldRE.MatchString(k) {
 			return fmt.Errorf("event %s: sweep: invalid missing field %q", name, k)
+		}
+		// The made event's ID field holds the record's ID.
+		if k == idField || strings.HasPrefix(idField, k+".") || strings.HasPrefix(k, idField+".") {
+			return fmt.Errorf("event %s: sweep: missing field %q would overwrite the event's id field %q", name, k, idField)
 		}
 	}
 	return nil

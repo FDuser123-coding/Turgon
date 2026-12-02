@@ -78,6 +78,9 @@ type QBO struct {
 	// CDCNewestFirst orders each group newest first.
 	CDCMax         int
 	CDCNewestFirst bool
+	// failIDs is how many more "Id in" queries are answered before they
+	// fail; negative: never (FailQueriesAfter).
+	failIDs int
 }
 
 // New returns a company served by an httptest server, and the refresh token
@@ -92,7 +95,7 @@ func New(clientID, clientSecret string) (*QBO, string) {
 func NewQBO(clientID, clientSecret string) (*QBO, string) {
 	q := &QBO{ClientID: clientID, ClientSecret: clientSecret, refresh: map[string]bool{}, access: map[string]time.Time{},
 		customers: map[string]map[string]any{}, items: map[string]map[string]any{}, receipts: map[string]map[string]any{}, deleted: map[string]map[string]any{},
-		requests: map[string]map[string]any{}, next: 1001, now: time.Now, Requests: map[string]int{}}
+		requests: map[string]map[string]any{}, next: 1001, now: time.Now, Requests: map[string]int{}, failIDs: -1}
 	q.customers[Amy] = map[string]any{"Id": Amy, "DisplayName": "Amy's Bird Sanctuary", "PrimaryEmailAddr": map[string]any{"Address": "ada@example.com"}, "Active": true, "SyncToken": "0"}
 	q.customers[Bill] = map[string]any{"Id": Bill, "DisplayName": "Bill's Windsurf Shop", "PrimaryEmailAddr": map[string]any{"Address": "grace@example.com"}, "Active": true, "SyncToken": "0"}
 	q.items[Garden] = map[string]any{"Id": Garden, "Name": "Garden Supplies", "Sku": "M-1", "UnitPrice": 100.0}
@@ -447,6 +450,16 @@ func (q *QBO) Forget(id string) {
 	delete(q.deleted, id)
 }
 
+// Restamp dates a deleted receipt's deletion at t, as if it had happened
+// then: change data capture reports it with that time.
+func (q *QBO) Restamp(id string, t time.Time) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if rec := q.deleted[id]; rec != nil {
+		rec["MetaData"] = map[string]any{"LastUpdatedTime": t.UTC().Format("2006-01-02T15:04:05-07:00")}
+	}
+}
+
 func (q *QBO) remove(id string) {
 	delete(q.receipts, id)
 	q.deleted[id] = map[string]any{"domain": "QBO", "status": "Deleted", "Id": id, "MetaData": map[string]any{"LastUpdatedTime": q.stamp()}}
@@ -515,9 +528,24 @@ var queryRE = regexp.MustCompile(`(?i)^select \* from SalesReceipt where MetaDat
 // as QuickBooks does, it answers at most maxresults (default 100) of them.
 var idsRE = regexp.MustCompile(`(?i)^select (?:\*|Id) from SalesReceipt where Id in \(([^)]*)\)(?: maxresults (\d+))?$`)
 
+// FailQueriesAfter makes queries for receipts by ID fail once n more have
+// been answered, as an outage would; a negative n ends that.
+func (q *QBO) FailQueriesAfter(n int) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.failIDs = n
+}
+
 func (q *QBO) query(w http.ResponseWriter, query string) {
 	if m := idsRE.FindStringSubmatch(strings.TrimSpace(query)); m != nil {
 		q.Requests["GET query ids"]++
+		if q.failIDs == 0 {
+			q.fault(w, http.StatusBadRequest, "ValidationFault", "4000", "Error parsing query", "the fake fails this query, as asked")
+			return
+		}
+		if q.failIDs > 0 {
+			q.failIDs--
+		}
 		max := 100
 		if n, err := strconv.Atoi(m[2]); err == nil {
 			max = n
