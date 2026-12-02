@@ -1493,23 +1493,104 @@ func TestShopifyRejectionVoidsTheQuickBooksReceipt(t *testing.T) {
 // newXeroFixture runs the shopify-store-orders-to-xero recipe against the
 // fake Shopify store and the fake Xero organisation.
 func newXeroFixture(t *testing.T) (*fixture, *shoptest.Shop, *xerotest.Xero) {
+	f, shop, x, _ := newXeroFixtures(t)
+	return f, shop, x
+}
+
+// newXeroFixtures also returns a fixture for the recipe on voided Xero
+// invoices, on the same database and systems.
+func newXeroFixtures(t *testing.T) (*fixture, *shoptest.Shop, *xerotest.Xero, func() *fixture) {
 	t.Helper()
 	shop := shoptest.New("shpat_test")
 	t.Cleanup(shop.Close)
 	x, seed := xerotest.New("xero-app", "s3cret")
 	t.Cleanup(x.Close)
-	f := newFixtureFor(t, "shopify-store-orders-to-xero", connector.StaticSecrets{
+	secrets := connector.StaticSecrets{
 		"openbao://shopify-store/token": "shpat_test",
 		"openbao://xero/oauth":          `{"clientId": "xero-app", "clientSecret": "s3cret", "refreshToken": "` + seed + `"}`,
-	}, func(cfg string) string {
+	}
+	rewrite := func(cfg string) string {
 		cfg = strings.ReplaceAll(cfg, "https://turgon-demo.myshopify.com/admin/api/"+shoptest.Version, shop.URL())
 		cfg = strings.ReplaceAll(cfg, "https://identity.xero.com", x.URL())
 		return strings.ReplaceAll(cfg, "https://api.xero.com", x.URL())
-	})
+	}
+	f := newFixtureFor(t, "shopify-store-orders-to-xero", secrets, rewrite)
 	if err := f.store.PutXref(context.Background(), "Customer", "shopify-store", "ada@example.com", xerotest.Lovelace); err != nil {
 		t.Fatal(err)
 	}
-	return f, shop, x
+	voided := func() *fixture { return f.also("xero-voided-invoices-to-shopify-note", secrets, rewrite) }
+	return f, shop, x, voided
+}
+
+// The saga links each Xero invoice to its Shopify order. When a person
+// voids it in Xero, the Shopify order's note says so. An invoice made in
+// Xero by hand, and one the saga's own undo voided (its link removed), end
+// their runs without writing; invoices only changed start none.
+func TestXeroVoidedInvoiceIsNotedOnShopify(t *testing.T) {
+	f, shop, x, voided := newXeroFixtures(t)
+	order := func(name, total string) int64 {
+		return shop.AddOrder(map[string]any{
+			"name": name, "email": "Ada@Example.com", "created_at": "2026-11-05T09:30:00-04:00",
+			"subtotal_price": total, "currency": "usd", "line_items": []any{map[string]any{"sku": "M-2", "quantity": 1, "price": total}},
+		})
+	}
+	invoice := func(id int64) map[string]any { return x.InvoiceByReference(fmt.Sprintf("Shopify SHOPIFY-%d", id)) }
+	var ids []int64
+	for _, name := range []string{"#1001", "#1002"} {
+		ids = append(ids, order(name, "235.00"))
+		if _, err, _ := f.run(f.dispatch()[0], approve("04-write")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	byHand := invoice(ids[1])["InvoiceID"].(string)
+	if _, err := f.pool.Exec(context.Background(), "DELETE FROM turgon_xref WHERE entity = 'SalesOrder' AND system = 'xero' AND source_id = $1", byHand); err != nil {
+		t.Fatal(err)
+	}
+	undone := order("#1003", "235.00")
+	shop.FailUpdates = true
+	if _, err, _ := f.run(f.dispatch()[0], approve("04-write")); errType(err) != ErrTypeInvalid {
+		t.Fatalf("the saga's undo: %v", err)
+	}
+	shop.FailUpdates = false
+
+	g := voided()
+	runs := g.dispatch()
+	if len(runs) != 1 || runs[0].Event.ID != invoice(undone)["InvoiceID"] {
+		t.Fatalf("before a person voids any: %+v", runs)
+	}
+	if res, err, _ := g.run(runs[0]); err != nil || len(res.Writes) != 0 || !strings.Contains(res.Skipped, "without a cross-reference") {
+		t.Fatalf("the invoice the saga's undo voided: %+v, %v", res, err)
+	}
+	x.Void(byHand)
+	sagaInvoice := invoice(ids[0])
+	if !x.Void(sagaInvoice["InvoiceID"].(string)) {
+		t.Fatal("void")
+	}
+	runs = g.dispatch()
+	if len(runs) != 2 {
+		t.Fatalf("runs = %d", len(runs))
+	}
+	var wrote int
+	for _, in := range runs {
+		res, err, _ := g.run(in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wrote += len(res.Writes)
+		if in.Event.ID == byHand && (len(res.Writes) != 0 || !strings.Contains(res.Skipped, "without a cross-reference")) {
+			t.Fatalf("an invoice made by hand: %+v", res)
+		}
+	}
+	if wrote != 1 {
+		t.Fatalf("%d writes", wrote)
+	}
+	want := "ERP invoice " + sagaInvoice["InvoiceNumber"].(string) + " voided in Xero on " + time.Now().UTC().Format("2006-01-02")
+	if got := shop.Order(ids[0])["note"]; got != want {
+		t.Fatalf("Shopify note = %v, want %q", got, want)
+	}
+	if again := g.dispatch(); len(again) != 0 {
+		t.Fatalf("read again: %d runs", len(again))
+	}
 }
 
 // A paid shop order becomes an authorised Xero invoice, and its invoice

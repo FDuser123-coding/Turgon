@@ -9,7 +9,8 @@
 // ("/Date(1730803200000+0000)/"), answers a write carrying an
 // Idempotency-Key it has seen with the first answer, voids an AUTHORISED
 // invoice when it is posted Status VOIDED, filters invoices by
-// If-Modified-Since, and reports errors as {"ErrorNumber", "Type",
+// If-Modified-Since and by a where clause of Field=="value" terms joined by
+// AND (Type, Status, InvoiceID), and reports errors as {"ErrorNumber", "Type",
 // "Message", "Elements": [{"ValidationErrors": [{"Message"}]}]}.
 package xerotest
 
@@ -418,6 +419,19 @@ func (x *Xero) update(w http.ResponseWriter, r *http.Request, id, key string) {
 	reply(w, http.StatusOK, x.answer(inv, key))
 }
 
+// Void voids an authorised invoice, as a person would in Xero. It reports
+// whether there was one to void.
+func (x *Xero) Void(id string) bool {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	inv := x.invoices[id]
+	if inv == nil || inv["Status"] != "AUTHORISED" {
+		return false
+	}
+	inv["Status"], inv["AmountDue"], inv["UpdatedDateUTC"] = "VOIDED", 0.0, msdate(x.now())
+	return true
+}
+
 var msRE = regexp.MustCompile(`^/Date\((\d+)`)
 
 func millis(v any) int64 {
@@ -430,8 +444,23 @@ func millis(v any) int64 {
 	return n
 }
 
-// list answers invoices modified at or after If-Modified-Since, oldest first.
+// whereRE is one term of a where clause the fake takes: Field=="value".
+var whereRE = regexp.MustCompile(`^\s*(Type|Status|InvoiceID)\s*==\s*"([^"]*)"\s*$`)
+
+// list answers invoices modified at or after If-Modified-Since and
+// matching where, oldest first.
 func (x *Xero) list(w http.ResponseWriter, r *http.Request) {
+	want := map[string]string{}
+	if where := r.URL.Query().Get("where"); where != "" {
+		for _, term := range strings.Split(where, " AND ") {
+			m := whereRE.FindStringSubmatch(term)
+			if m == nil {
+				validation(w, "The fake takes a where clause of Type, Status or InvoiceID ==\"value\" terms joined by AND, not "+where)
+				return
+			}
+			want[m[1]] = m[2]
+		}
+	}
 	var since time.Time
 	if h := r.Header.Get("If-Modified-Since"); h != "" {
 		t, err := time.Parse("2006-01-02T15:04:05", strings.TrimSuffix(strings.TrimSuffix(h, "Z"), ".000"))
@@ -443,7 +472,11 @@ func (x *Xero) list(w http.ResponseWriter, r *http.Request) {
 	}
 	var list []map[string]any
 	for _, inv := range x.invoices {
-		if millis(inv["UpdatedDateUTC"]) >= since.UnixMilli() {
+		keep := millis(inv["UpdatedDateUTC"]) >= since.UnixMilli()
+		for k, v := range want {
+			keep = keep && fmt.Sprint(inv[k]) == v
+		}
+		if keep {
 			list = append(list, inv)
 		}
 	}

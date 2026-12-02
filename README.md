@@ -731,8 +731,8 @@ which is not a deletion.
       was found gone, and `{{nowMillis}}` the same time in Unix milliseconds, for a Microsoft
       JSON date: `/Date({{nowMillis}})/`.
     - The event must not be versioned.
-  - **Exact Online and Odoo sweep too,** in their own sections below. Xero has no deletion
-    recipe to sweep for yet.
+  - **Exact Online and Odoo sweep too,** in their own sections below. Xero's voided invoices
+    need no sweep (see its section).
   - **Where it runs:** the dispatcher sweeps after it reads events, so a deletion the source
     still reports starts with the time it happened. The last sweep's time is kept with the
     cursors, so a restarted worker does not sweep again before its period.
@@ -785,6 +785,35 @@ Measured against a Temporal 1.28 dev server, Postgres, `fakeshop` and `fakexero`
 - **The order:** a 420.00 Shopify order became authorised invoice INV-3761, noted on the Shopify
   order as `ERP order INV-3761`.
 - **The undo:** when Shopify refused the next note, the saga voided its invoice, INV-3762.
+
+#### Invoices voided in Xero: back to the Shopify order
+
+`xero-voided-invoices-to-shopify-note` works as the Exact Online, Odoo and QuickBooks recipes do.
+When a person voids in Xero an invoice the saga made, the Shopify order's note says so: `ERP
+invoice INV-1351 voided in Xero on 2026-12-02`.
+
+- **Voided, not deleted:** Xero never deletes an authorised invoice. A person voids it, and it
+  stays, in `Status` `VOIDED`.
+  - The event `Invoice.Voided` reads voided invoices as `Invoice.Changed` reads changed ones,
+    with `If-Modified-Since` and narrowed by `where: Type=="ACCREC" AND Status=="VOIDED"`.
+  - An invoice is voided once, so its `InvoiceID` alone names the event (`versioned: false`).
+- **No sweep:** voided invoices stay readable, and `If-Modified-Since` reaches any time back, so
+  nothing a sweep could find is lost.
+- **The saga's write link** leads the invoice back to its Shopify order, and `ifUnknown: skip`
+  ends the run without writing for an invoice made in Xero by hand.
+- **The saga's own undo** voids the invoice too, and removes its link, so that voiding writes
+  nothing.
+- **The note:** the mappings `xero-voided-invoice-to-sales-order` and
+  `voided-sales-order-to-shopify-note` give the invoice's number and the day it was voided
+  (`UpdatedDateUTC`, UTC).
+- **The fake:** `xerotest` now filters by a `where` of `Type`, `Status` or `InvoiceID` terms, and
+  `void <invoice number>` on `fakexero`'s standard input voids an invoice, as a person would.
+
+Measured against a Temporal dev server, Postgres, `fakeshop` and `fakexero`, with both recipes
+running:
+- **The link:** a 420.00 Shopify order became invoice INV-1351, which the saga linked.
+- **The void:** after `void INV-1351`, the note `ERP invoice INV-1351 voided in Xero on
+  2026-12-02` came 2 seconds later. There is no settle on this event.
 
 ### Exact Online: OData, rotating refresh tokens and the sync API
 

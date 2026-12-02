@@ -1,0 +1,19 @@
+# A sales invoice voided in Xero (Status VOIDED): its ID, to resolve back to
+# the order it was made for, its number and the day it was voided.
+apiVersion: turgon.dev/v1alpha1
+kind: Mapping
+metadata:
+  name: xero-voided-invoice-to-sales-order
+  version: 1.0.0
+spec:
+  from: xero.SalesOrder
+  to: model.SalesOrder
+  fields:
+    - { target: salesOrderRef, expression: "InvoiceID",     origin: human, confidence: 1.0 }
+    - { target: erpNumber,     expression: "InvoiceNumber", origin: human, confidence: 1.0 }
+    - { target: erpSystem,     expression: "'Xero'",        origin: human, confidence: 1.0 }
+    # UpdatedDateUTC is a Microsoft JSON date ("/Date(1794322945192+0000)/"), UTC.
+    - target: voidedOn
+      expression: "$substring($fromMillis($number($substringBefore($substringAfter(UpdatedDateUTC, '/Date('), '+'))), 0, 10)"
+      origin: human
+      confidence: 1.0
