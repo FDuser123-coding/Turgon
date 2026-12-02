@@ -2,7 +2,7 @@
 // local demos, and prints each quotation as it is created or cancelled.
 // "require <model> <field>" on stdin makes a field required, as a module
 // or Studio would, so the next discovery reports it. "cancel <id>" cancels
-// a sales order, as a person would in Odoo.
+// a sales order, as a person would in Odoo; "unlink <id>" deletes one.
 package main
 
 import (
@@ -46,7 +46,15 @@ func main() {
 				fmt.Fprintf(os.Stderr, "no sales order %s\n", f[1])
 				continue
 			}
-			fmt.Fprintln(os.Stderr, "usage: require <model> <field> | cancel <order id>")
+			if len(f) == 2 && f[0] == "unlink" {
+				if id, err := strconv.ParseInt(f[1], 10, 64); err == nil && od.Unlink(id) {
+					fmt.Fprintf(os.Stderr, "sales order %d deleted\n", id)
+					continue
+				}
+				fmt.Fprintf(os.Stderr, "no sales order %s\n", f[1])
+				continue
+			}
+			fmt.Fprintln(os.Stderr, "usage: require <model> <field> | cancel <order id> | unlink <order id>")
 		}
 	}()
 	seen := map[int64]string{}

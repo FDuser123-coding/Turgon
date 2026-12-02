@@ -18,6 +18,7 @@
 //   - records deletions in sync/Deleted, of every entity (EntityType 32 is a
 //     sales order header), by the same row versions and rules;
 //   - filters lists with OData v2: Modified gt datetime'…', YourRef eq '…',
+//     OrderID eq guid'…' or OrderID eq guid'…' (a sweep),
 //     ID eq guid'…', ordered by $orderby (Modified asc), cut to $top, with
 //     the fields $select names;
 //   - creates a sales order and its lines in one POST (deep insert), each
@@ -159,6 +160,20 @@ func (x *Exact) Remove(id string) {
 		delete(x.orders, id)
 		x.recordDeleted(EntitySalesOrderHeader, id)
 	}
+}
+
+// Purge drops an order's row from sync/Deleted, as Exact does once its
+// record of deletions no longer keeps it.
+func (x *Exact) Purge(id string) {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	kept := x.deleted[:0]
+	for _, row := range x.deleted {
+		if row["EntityKey"] != id {
+			kept = append(kept, row)
+		}
+	}
+	x.deleted = kept
 }
 
 // Touch changes an order, as editing it in Exact would.
@@ -374,6 +389,7 @@ var (
 	modifiedRE = regexp.MustCompile(`^Modified gt datetime'(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?)'$`)
 	refRE      = regexp.MustCompile(`^YourRef eq '((?:[^']|'')*)'$`)
 	idRE       = regexp.MustCompile(`^ID eq guid'([0-9a-f-]{36})'$`)
+	orderIDRE  = regexp.MustCompile(`^OrderID eq guid'([0-9a-f-]{36})'$`)
 )
 
 func millis(v any) int64 {
@@ -402,6 +418,19 @@ func (x *Exact) list(w http.ResponseWriter, r *http.Request, rows map[string]map
 		case idRE.MatchString(f):
 			id := idRE.FindStringSubmatch(f)[1]
 			keep = func(row map[string]any) bool { return row["ID"] == id || row["OrderID"] == id }
+		case orderIDRE.MatchString(strings.Split(f, " or ")[0]):
+			// OrderID eq guid'…' or OrderID eq guid'…': the orders that
+			// still exist among some (a sweep).
+			want := map[string]bool{}
+			for _, term := range strings.Split(f, " or ") {
+				m := orderIDRE.FindStringSubmatch(term)
+				if m == nil {
+					fail(w, http.StatusBadRequest, "The fake does not take the filter "+f)
+					return
+				}
+				want[m[1]] = true
+			}
+			keep = func(row map[string]any) bool { return want[fmt.Sprint(row["OrderID"])] }
 		default:
 			fail(w, http.StatusBadRequest, "The fake does not take the filter "+f)
 			return

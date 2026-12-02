@@ -723,12 +723,16 @@ which is not a deletion.
   - **What a sweep needs:**
     - an `entity` whose links name the records;
     - `every` (a minute or more);
-    - a GET `path` with `params`, where `{{ids}}` renders the IDs quoted and comma-separated and
-      `{{limit}}` their number;
-    - the answer's `items`;
-    - the `missing` fields of the event made for a gone record, where `{{now}}` is the time it
-      was found gone.
+    - a GET `path` with `params`, where `{{ids}}` renders the IDs and `{{limit}}` their number.
+      Each ID renders by `each` (default `'{{id}}'`), and the IDs are joined by `join` (default
+      `,`). Exact Online's OData takes `OrderID eq guid'{{id}}'` joined by ` or `;
+    - the answer's `items`, with `id` naming each record's ID field when it is not the event's;
+    - the `missing` fields of the event made for a gone record. There, `{{now}}` is the time it
+      was found gone, and `{{nowMillis}}` the same time in Unix milliseconds, for a Microsoft
+      JSON date: `/Date({{nowMillis}})/`.
     - The event must not be versioned.
+  - **Exact Online and Odoo sweep too,** in their own sections below. Xero has no deletion
+    recipe to sweep for yet.
   - **Where it runs:** the dispatcher sweeps after it reads events, so a deletion the source
     still reports starts with the time it happened. The last sweep's time is kept with the
     cursors, so a restarted worker does not sweep again before its period.
@@ -875,6 +879,13 @@ connect it to the Shopify order:
   link. An order made in Exact by hand has no link, so its run ends without writing, with a
   reason (`RunResult.Skipped`) and no data steward.
 
+- **The sweep:** Exact does not keep its record of deletions for ever, and a cursor can be reset.
+  Every 6 hours, `SalesOrder.Deleted` looks up the orders Turgon linked, 20 at a time
+  (`$filter=OrderID eq guid'…' or …`, `$select=OrderID`).
+  - An order that is gone starts the event with `EntityType 32`, and `DeletedDate` set to when
+    it was found gone.
+  - A deletion read both ways starts one run (`EntityKey` is the order's ID).
+
 Lines on `fakeexact`'s standard input act as a person in Exact: `delete <order number>` deletes a
 sales order, and `delete-account <ID>` records an account's deletion.
 
@@ -969,7 +980,18 @@ order S54210 cancelled in Odoo on 2026-11-11`. It works as the Exact Online reci
   ends without writing, rather than writing a note to the Shopify order whose refusal caused the
   undo.
 
-`cancel <id>` on `fakeodoo`'s standard input cancels an order, as a person in Odoo would.
+- **Orders deleted in Odoo:** a quotation deleted, or an order cancelled and deleted before a
+  poll read it, is gone from the search. Every 6 hours `SalesOrder.Cancelled` looks the orders
+  Turgon linked up by ID (`search_read` on `[["id", "in", …]]`).
+  - **One that is gone** starts the event as a cancellation (`missing: {state: cancel}`), dated
+    when it was found gone.
+  - **The note:** it has no number left to give, so `cancelled-sales-order-to-shopify-note`
+    (1.1) leaves the number out: `ERP order cancelled in Odoo on 2026-12-02`.
+  - **One note per order:** the event's own IDs name a version, so a sweep's run has its own
+    ID. The recipe's idempotency key still keeps the order to one note.
+
+`cancel <id>` on `fakeodoo`'s standard input cancels an order, as a person in Odoo would, and
+`unlink <id>` deletes one.
 
 Measured against a Temporal 1.28 dev server, Postgres, `fakeshop` and `fakeodoo`, with both
 recipes running:

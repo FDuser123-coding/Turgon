@@ -4,10 +4,11 @@ apiVersion: turgon.dev/v1alpha1
 kind: Mapping
 metadata:
   name: cancelled-sales-order-to-shopify-note
-  version: 1.0.0
+  version: 1.1.0
 spec:
   from: model.SalesOrder
   to: model.Order
   fields:
     - { target: orderId, expression: "salesOrderId", origin: human, confidence: 1.0 }
-    - { target: note,    expression: "'ERP order ' & erpNumber & ' cancelled in Odoo on ' & cancelledOn", origin: human, confidence: 1.0 }
+    # An order found gone by a sweep has no number left to give.
+    - { target: note,    expression: "'ERP order ' & (erpNumber ? erpNumber & ' ' : '') & 'cancelled in Odoo on ' & cancelledOn", origin: human, confidence: 1.0 }

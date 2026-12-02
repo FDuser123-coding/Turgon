@@ -148,6 +148,24 @@ func (o *Odoo) SetState(id int64, state string) {
 	}
 }
 
+// Unlink deletes a sales order and its lines, as a person deleting it in
+// Odoo would.
+func (o *Odoo) Unlink(id int64) bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	rec := o.records["sale.order"][id]
+	if rec == nil {
+		return false
+	}
+	for lid, line := range o.records["sale.order.line"] {
+		if lineOrder, ok := line["order_id"].(int64); ok && lineOrder == id {
+			delete(o.records["sale.order.line"], lid)
+		}
+	}
+	delete(o.records["sale.order"], id)
+	return true
+}
+
 // SetRequired makes a field required, as a module or Studio would.
 func (o *Odoo) SetRequired(model, name string) {
 	o.mu.Lock()

@@ -700,7 +700,7 @@
         },
         {
           "kind": "map",
-          "mapping": "cancelled-sales-order-to-shopify-note@1.0.0",
+          "mapping": "cancelled-sales-order-to-shopify-note@1.1.0",
           "from": "model.SalesOrder",
           "to": "model.Order",
           "fields": 2
