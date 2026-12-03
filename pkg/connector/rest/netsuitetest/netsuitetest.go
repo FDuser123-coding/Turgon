@@ -1,6 +1,7 @@
 // Package netsuitetest is a fake NetSuite REST web services account for
 // tests and demos: sales orders upserted by external ID (eid:), customers
-// and items, and SuiteQL queries over changed sales orders. Like NetSuite
+// and items, and SuiteQL queries over sales orders: changed ones, closed
+// or cancelled ones, and those among some IDs. Like NetSuite
 // it authenticates every request with token-based authentication (OAuth
 // 1.0a signed with HMAC-SHA256, the account ID as realm), refuses reused
 // nonces and stale timestamps, answers a write with 204 and a Location
@@ -289,15 +290,32 @@ func (a *Account) upsert(w http.ResponseWriter, r *http.Request, eid string) {
 	}
 	a.orders[id] = map[string]any{
 		"id": id, "externalId": eid, "tranId": "SO" + id, "entity": map[string]any{"id": cid}, "tranDate": tranDate,
-		"memo": in["memo"], "item": map[string]any{"items": items}, "total": total, "status": "Pending Approval",
+		"memo": in["memo"], "item": map[string]any{"items": items}, "total": total, "status": "Pending Approval", "statusCode": "A",
 		"lastModifiedDate": a.now().UTC().Format("2006-01-02T15:04:05Z"),
 	}
 	w.Header().Set("Location", fmt.Sprintf("http://%s%s/salesOrder/%s", r.Host, Record, id))
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// suiteql answers the changed-sales-orders query: rows modified after the
-// TO_TIMESTAMP literal, oldest first, limited by ?limit.
+var (
+	statusExpr = regexp.MustCompile(`(?i)\bstatus\s+IN\s*\(([^)]*)\)`)
+	idsExpr    = regexp.MustCompile(`(?i)\bid\s+IN\s*\(([^)]*)\)`)
+	literal    = regexp.MustCompile(`'([^']*)'|(\d+)`)
+)
+
+// inList reads the values of a SuiteQL IN list: quoted strings or numbers.
+func inList(list string) map[string]bool {
+	out := map[string]bool{}
+	for _, m := range literal.FindAllStringSubmatch(list, -1) {
+		out[m[1]+m[2]] = true
+	}
+	return out
+}
+
+// suiteql answers queries over sales orders: those modified after the
+// TO_TIMESTAMP literal, oldest first, limited by ?limit, and narrowed by a
+// "status IN (...)" list of status codes; or those among an "id IN (...)"
+// list, whatever their status.
 func (a *Account) suiteql(w http.ResponseWriter, r *http.Request) {
 	if !strings.EqualFold(r.Header.Get("Prefer"), "transient") {
 		fail(w, http.StatusBadRequest, "INVALID_HEADER", `SuiteQL requests need the header "Prefer: transient".`)
@@ -319,12 +337,26 @@ func (a *Account) suiteql(w http.ResponseWriter, r *http.Request) {
 		}
 		after = t
 	}
+	var statuses, ids map[string]bool
+	if m := statusExpr.FindStringSubmatch(in.Q); m != nil {
+		statuses = inList(m[1])
+	}
+	if m := idsExpr.FindStringSubmatch(in.Q); m != nil {
+		if ids = inList(m[1]); len(ids) > 1000 {
+			fail(w, http.StatusBadRequest, "INVALID_PARAMETER", "Search error: an IN list holds at most 1000 values.")
+			return
+		}
+	}
 	rows := []map[string]any{}
 	for _, o := range a.orders {
 		t, _ := time.Parse(time.RFC3339, o["lastModifiedDate"].(string))
-		if t.After(after) {
+		switch {
+		case ids != nil && !ids[o["id"].(string)]:
+		case ids == nil && !t.After(after):
+		case statuses != nil && !statuses[o["statusCode"].(string)]:
+		default:
 			rows = append(rows, map[string]any{"id": o["id"], "tranid": o["tranId"], "externalid": o["externalId"],
-				"entity": o["entity"].(map[string]any)["id"], "total": o["total"], "modified": o["lastModifiedDate"]})
+				"entity": o["entity"].(map[string]any)["id"], "total": o["total"], "status": o["statusCode"], "modified": o["lastModifiedDate"]})
 		}
 	}
 	sort.Slice(rows, func(i, j int) bool {
@@ -340,6 +372,35 @@ func (a *Account) suiteql(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/vnd.oracle.resource+json; type=collection")
 	_ = json.NewEncoder(w).Encode(map[string]any{"count": len(rows), "hasMore": false, "items": rows})
+}
+
+// CloseOrder closes a sales order, as closing every line of it does in
+// NetSuite (status H); cancel (status C) cancels it instead, as Cancel
+// Order does to an order pending approval. It reports whether the order
+// exists.
+func (a *Account) CloseOrder(id string, cancel bool) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	o := a.orders[id]
+	if o == nil {
+		return false
+	}
+	o["status"], o["statusCode"] = "Closed", "H"
+	if cancel {
+		o["status"], o["statusCode"] = "Cancelled", "C"
+	}
+	o["lastModifiedDate"] = a.now().UTC().Format("2006-01-02T15:04:05Z")
+	return true
+}
+
+// Remove deletes a sales order, as a user would in NetSuite. It reports
+// whether the order existed.
+func (a *Account) Remove(id string) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	_, ok := a.orders[id]
+	delete(a.orders, id)
+	return ok
 }
 
 // OrderIDs lists the sales orders' internal IDs.

@@ -28,9 +28,16 @@ type Sweep struct {
 	Every string `json:"every"`
 	// Path and Params ask for the records that still exist among some IDs:
 	// {{ids}} renders each ID by Each, joined by Join ('130','131' by
-	// default), and {{limit}} their number. Only GET.
+	// default), and {{limit}} their number.
 	Path   string            `json:"path"`
 	Params map[string]string `json:"params,omitempty"`
+	// Method is GET (default) or POST, for a query API that takes the query
+	// as a JSON body (NetSuite's SuiteQL); Body's strings render {{ids}}
+	// and {{limit}} as Params do. Headers are sent with the sweep's
+	// requests, e.g. NetSuite's "Prefer: transient".
+	Method  string            `json:"method,omitempty"`
+	Body    any               `json:"body,omitempty"`
+	Headers map[string]string `json:"headers,omitempty"`
 	// Each renders one ID in {{ids}}, where {{id}} is the ID (default
 	// '{{id}}'); Join separates them (default ","). Exact Online's OData
 	// takes "OrderID eq guid'{{id}}'" joined by " or ".
@@ -74,6 +81,15 @@ func (s *Sweep) validate(name string, e Event) error {
 		if u.Each != "" && !strings.Contains(u.Each, "{{id}}") {
 			return fmt.Errorf("event %s: sweep.unless.each must contain {{id}}", name)
 		}
+	}
+	switch s.Method {
+	case "", http.MethodGet:
+		if s.Body != nil {
+			return fmt.Errorf("event %s: a GET sweep has no body", name)
+		}
+	case http.MethodPost:
+	default:
+		return fmt.Errorf("event %s: sweep.method must be GET or POST", name)
 	}
 	if s.Entity == "" || s.Path == "" || !strings.HasPrefix(s.Path, "/") || s.Items == "" {
 		return fmt.Errorf("event %s: sweep needs entity, a path starting with / and items", name)
@@ -145,7 +161,7 @@ func (c *Conn) Missing(ctx context.Context, event string, ids []string) ([]conne
 	if len(asked) == 0 {
 		return nil, nil
 	}
-	present, err := c.findIDs(ctx, s.Path, s.Params, s.Each, s.Join, s.Items, or(s.ID, idField), asked)
+	present, err := c.findIDs(ctx, findReq{s.Method, s.Path, s.Params, s.Body, s.Headers, s.Each, s.Join, s.Items, or(s.ID, idField)}, asked)
 	if err != nil {
 		return nil, err
 	}
@@ -157,7 +173,7 @@ func (c *Conn) Missing(ctx context.Context, event string, ids []string) ([]conne
 	}
 	elsewhere := map[string]bool{}
 	if u := s.Unless; u != nil && len(gone) > 0 {
-		if elsewhere, err = c.findIDs(ctx, u.Path, u.Params, u.Each, u.Join, u.Items, u.ID, gone); err != nil {
+		if elsewhere, err = c.findIDs(ctx, findReq{path: u.Path, params: u.Params, each: u.Each, join: u.Join, items: u.Items, idField: u.ID}, gone); err != nil {
 			return nil, err
 		}
 	}
@@ -184,12 +200,27 @@ func (c *Conn) Missing(ctx context.Context, event string, ids []string) ([]conne
 	return out, nil
 }
 
-// findIDs asks a GET of path which of ids it finds: params render {{ids}}
-// by each (default '{{id}}') joined by join (default ","), and {{limit}}
-// their number; idField names each answered item's ID. The IDs found are
-// returned lower-cased (GUIDs differ in case).
-func (c *Conn) findIDs(ctx context.Context, path string, params map[string]string, each, join, items, idField string, ids []string) (map[string]bool, error) {
-	each = or(each, "'{{id}}'")
+// findReq is a request findIDs makes: method (GET by default), path,
+// params and body render {{ids}} by each (default '{{id}}') joined by join
+// (default ","), and {{limit}} their number; idField names each answered
+// item's ID.
+type findReq struct {
+	method  string
+	path    string
+	params  map[string]string
+	body    any
+	headers map[string]string
+	each    string
+	join    string
+	items   string
+	idField string
+}
+
+// findIDs asks which of ids r finds. The IDs found are returned
+// lower-cased (GUIDs differ in case).
+func (c *Conn) findIDs(ctx context.Context, r findReq, ids []string) (map[string]bool, error) {
+	each := or(r.each, "'{{id}}'")
+	join := r.join
 	if join == "" {
 		join = ","
 	}
@@ -209,21 +240,28 @@ func (c *Conn) findIDs(ctx context.Context, path string, params map[string]strin
 		})
 	}
 	q := url.Values{}
-	for k, v := range params {
+	for k, v := range r.params {
 		q.Set(k, fill(v))
 	}
+	method, body := http.MethodGet, any(nil)
+	if r.method == http.MethodPost {
+		method, body = http.MethodPost, fillBody(r.body, fill, len(ids))
+		if body == nil {
+			body = map[string]any{}
+		}
+	}
 	var resp any
-	if err := c.do(ctx, http.MethodGet, path, q, nil, nil, &resp); err != nil {
+	if err := c.do(ctx, method, r.path, q, headerOf(r.headers), body, &resp); err != nil {
 		return nil, err
 	}
-	list, ok := lookup(resp, items).([]any)
-	if !ok && !emptyList(resp, items) {
-		return nil, fmt.Errorf("rest: %s: response has no item array at %q", path, items)
+	list, ok := lookup(resp, r.items).([]any)
+	if !ok && !emptyList(resp, r.items) {
+		return nil, fmt.Errorf("rest: %s: response has no item array at %q", r.path, r.items)
 	}
 	found := map[string]bool{}
 	for _, it := range list {
 		if item, ok := it.(map[string]any); ok {
-			found[strings.ToLower(scalar(lookup(item, idField)))] = true
+			found[strings.ToLower(scalar(lookup(item, r.idField)))] = true
 		}
 	}
 	return found, nil

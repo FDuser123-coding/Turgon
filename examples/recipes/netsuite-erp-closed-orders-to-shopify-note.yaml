@@ -1,0 +1,43 @@
+# When a sales order that shopify-store-orders-to-netsuite made is closed,
+# cancelled or deleted in NetSuite, the Shopify order it was made for says
+# so. The saga links each NetSuite order to its Shopify order (write link),
+# and an order resolves back by that link. Orders made in NetSuite by hand
+# have none, and their runs end without writing (ifUnknown: skip). Closed
+# and cancelled orders are read with SuiteQL; deleted ones are found by a
+# sweep. The saga's own undo deletes its order, and removes its link first,
+# so the sweep never sees it.
+apiVersion: turgon.dev/v1alpha1
+kind: Recipe
+metadata:
+  name: netsuite-erp-closed-orders-to-shopify-note
+  version: 1.0.0
+  description: "A NetSuite sales order made for a Shopify order is closed, cancelled or deleted; the Shopify order's note says so."
+spec:
+  trigger:
+    source: netsuite-erp
+    event: SalesOrder.Closed
+  steps:
+    - map:
+        from: netsuite-erp.SalesOrder
+        to: model.SalesOrder
+        mapping: netsuite-closed-order-to-sales-order@1
+    # salesOrderRef (the order's internal ID) -> salesOrderId (the Shopify order).
+    - resolve:
+        entity: model.SalesOrder
+        strategy: exact
+        autoMatchAbove: 1
+        ifUnknown: skip
+    - map:
+        from: model.SalesOrder
+        to: model.Order
+        mapping: ended-sales-order-to-shopify-note@1
+    - write:
+        target: shopify-store
+        operation: update-order
+        idempotencyKey: "NETSUITE-CLOSED-{{ source.id }}"
+        simulate: true
+  policies: [writeback-default]
+  capacity:
+    peakPerSecond: 1
+  slo:
+    p95Latency: 10s
