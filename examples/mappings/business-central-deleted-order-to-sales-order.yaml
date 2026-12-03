@@ -1,0 +1,16 @@
+# A Business Central sales order found deleted by a sweep ({"id",
+# "deletedAt"}): its ID, to resolve back to the order it was made for, and
+# the day it was found deleted.
+apiVersion: turgon.dev/v1alpha1
+kind: Mapping
+metadata:
+  name: business-central-deleted-order-to-sales-order
+  version: 1.0.0
+spec:
+  from: business-central.SalesOrder
+  to: model.SalesOrder
+  fields:
+    - { target: salesOrderRef, expression: "id",                             origin: human, confidence: 1.0 }
+    - { target: erpSystem,     expression: "'Business Central'",             origin: human, confidence: 1.0 }
+    # deletedAt is UTC (RFC 3339).
+    - { target: deletedOn,     expression: "$substring(deletedAt, 0, 10)",   origin: human, confidence: 1.0 }

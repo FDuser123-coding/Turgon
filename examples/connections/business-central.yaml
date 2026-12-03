@@ -6,7 +6,8 @@
 # lines are created in one POST (deep insert); Business Central has no
 # upsert by an external key, so the idempotency key goes into the order's
 # externalDocumentNumber and a retried create finds the order by it.
-# Deletes need If-Match. Changed orders are polled on lastModifiedDateTime.
+# Deletes need If-Match. Changed orders are polled on lastModifiedDateTime;
+# deleted ones are found by a sweep.
 apiVersion: turgon.dev/v1alpha1
 kind: Connection
 metadata:
@@ -21,6 +22,7 @@ spec:
   limits: { maxConcurrentCalls: 4, requestsPerSecond: 10 }
   events:
     - { name: SalesOrder.Changed, entity: SalesOrder, interface: polling }
+    - { name: SalesOrder.Deleted, entity: SalesOrder, interface: polling }
   operations:
     - { name: create-sales-order, entity: SalesOrder, direction: write, interface: rest-api, risk: high, compensation: delete-sales-order }
     - { name: delete-sales-order, entity: SalesOrder, direction: write, interface: rest-api, risk: high }
@@ -43,6 +45,33 @@ spec:
         id: id
         position: lastModifiedDateTime
         positionFormat: rfc3339
+      # Business Central's API lists no deletions, so this event is swept
+      # only: every 6 hours the orders Turgon linked are looked up, 20 at a
+      # time, and one gone two rounds running starts it, dated when it was
+      # found gone. Business Central also deletes an order once it is posted
+      # (shipped and invoiced), as a posted sales invoice naming it: an
+      # order gone that way (unless) is not a deletion and starts nothing.
+      SalesOrder.Deleted:
+        id: id
+        versioned: false
+        sweep:
+          entity: SalesOrder
+          every: 6h
+          path: /salesOrders
+          params: { $filter: "{{ids}}", $select: id }
+          each: "id eq {{id}}"
+          join: " or "
+          batch: 20
+          items: value
+          unless:
+            path: /salesInvoices
+            params: { $filter: "{{ids}}", $select: "id,orderId" }
+            each: "orderId eq {{id}}"
+            join: " or "
+            items: value
+            id: orderId
+          missing:
+            deletedAt: "{{now}}"
     operations:
       create-sales-order:
         method: POST

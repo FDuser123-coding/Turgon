@@ -288,8 +288,10 @@ func (c Config) validate() error {
 		return err
 	}
 	for name, e := range c.Events {
-		if !strings.HasPrefix(e.Path, "/") {
-			return fmt.Errorf("event %s: path must start with /", name)
+		// An event with a sweep and no path is swept only: for an API
+		// that lists no deletions at all (Business Central's).
+		if !strings.HasPrefix(e.Path, "/") && !(e.Path == "" && e.Sweep != nil) {
+			return fmt.Errorf("event %s: path must start with / (only an event with a sweep may have none)", name)
 		}
 		if e.Unordered && (e.MaxItems <= 0 || (e.PositionFormat == "" || e.PositionFormat == "number") || e.Order == "desc") {
 			return fmt.Errorf("event %s: unordered needs maxItems and a time positionFormat (rfc3339, unix or msjson), and an ascending list", name)
@@ -635,6 +637,9 @@ func (c *Conn) Poll(ctx context.Context, event string, after int64, limit int) (
 	e, ok := c.cfg.Events[event]
 	if !ok {
 		return nil, fmt.Errorf("rest: event %q is not configured on this connection", event)
+	}
+	if e.Path == "" {
+		return nil, nil // swept only: its events come from the sweep
 	}
 	idField := or(e.ID, "id")
 	posField := or(e.Position, idField)

@@ -376,3 +376,59 @@ func TestFailedUndoKeepsTheLink(t *testing.T) {
 	}
 	f.linked("quickbooks", id)
 }
+
+// Business Central's API lists no deletions: the sweep finds them. An
+// order deleted in Business Central, gone two rounds running, is noted on
+// its Shopify order; one posted as an invoice is deleted too, but that is
+// no deletion, and starts nothing; one that still exists starts nothing.
+func TestBusinessCentralDeletedOrderIsSwept(t *testing.T) {
+	f, shop, bc, deleted := newBusinessCentralFixtures(t)
+	var orders []int64
+	for _, name := range []string{"#1001", "#1002", "#1003"} {
+		id := shop.AddOrder(map[string]any{
+			"name": name, "email": "Ada@Example.com", "created_at": "2026-11-05T09:30:00-04:00",
+			"subtotal_price": "420.00", "currency": "eur", "line_items": []any{map[string]any{"sku": "M-1", "quantity": 1, "price": "420.00"}},
+		})
+		if _, err, _ := f.run(f.dispatch()[0], approve("04-write")); err != nil {
+			t.Fatal(err)
+		}
+		orders = append(orders, id)
+	}
+	bcOrder := func(i int) string { return bc.OrderByExternal(fmt.Sprintf("SHOPIFY-%d", orders[i]))["id"].(string) }
+	gone, posted := bcOrder(0), bcOrder(1)
+	if !bc.Remove(gone) || bc.Post(posted) == "" {
+		t.Fatal("remove or post")
+	}
+
+	g := deleted()
+	g.sweeps = true
+	at := time.Now()
+	g.now = func() time.Time { return at }
+	if runs := g.dispatch(); len(runs) != 0 {
+		t.Fatalf("first round: %d runs (an order found gone once waits)", len(runs))
+	}
+	at = at.Add(7 * time.Hour)
+	runs := g.dispatch()
+	if len(runs) != 1 || runs[0].Event.ID != gone {
+		t.Fatalf("second round: %+v", runs)
+	}
+	if res, err, _ := g.run(runs[0]); err != nil || len(res.Writes) != 1 {
+		t.Fatalf("swept deletion: %+v, %v", res, err)
+	}
+	want := "ERP order deleted in Business Central on " + time.Now().UTC().Format("2006-01-02")
+	if got := shop.Order(orders[0])["note"]; got != want {
+		t.Fatalf("Shopify note = %v, want %q", got, want)
+	}
+	if got := shop.Order(orders[1])["note"]; !strings.HasPrefix(fmt.Sprint(got), "ERP order ") || strings.Contains(fmt.Sprint(got), "deleted") {
+		t.Fatalf("the posted order's note changed: %v", got)
+	}
+	sts, err := f.store.SweepStatuses(context.Background())
+	if err != nil || len(sts) != 1 || sts[0].Started != 2 || sts[0].Pending != 0 {
+		t.Fatalf("status: %+v %v (the deleted order started, the posted one handled)", sts, err)
+	}
+	at = at.Add(7 * time.Hour)
+	asked := bc.Requests["GET salesOrders"]
+	if runs := g.dispatch(); len(runs) != 0 || bc.Requests["GET salesOrders"] != asked+1 {
+		t.Fatalf("third round: %d runs, %d queries (only the order that exists is asked about)", len(runs), bc.Requests["GET salesOrders"]-asked)
+	}
+}

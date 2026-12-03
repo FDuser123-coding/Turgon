@@ -5,8 +5,11 @@
 // https://api.businesscentral.dynamics.com/.default, answers OData v4 JSON
 // ({"value": [...]}), creates a sales order and its lines in one POST
 // (deep insert) with 201 and the order, prices lines without a unitPrice
-// from the item card, filters orders by externalDocumentNumber or
-// lastModifiedDateTime, wants If-Match on a delete, and reports errors as
+// from the item card, filters orders by externalDocumentNumber,
+// lastModifiedDateTime or "id eq <guid> or ..." (a sweep), wants If-Match
+// on a delete, deletes an order once it is posted (Post) and keeps a posted
+// sales invoice naming it (salesInvoices, filtered by "orderId eq <guid> or
+// ..."), and reports errors as
 // {"error": {"code", "message"}}.
 //
 // It has no upsert by an external key and takes no idempotency key, as
@@ -60,6 +63,7 @@ type BC struct {
 	customers map[string]map[string]any // by id
 	items     map[string]map[string]any // by number
 	orders    map[string]map[string]any // by id
+	invoices  map[string]map[string]any // posted sales invoices, by id
 	next      int
 	now       func() time.Time
 	srv       *httptest.Server
@@ -81,7 +85,7 @@ func New(clientID, clientSecret string) *BC {
 func NewBC(clientID, clientSecret string) *BC {
 	b := &BC{ClientID: clientID, ClientSecret: clientSecret, tokens: map[string]time.Time{},
 		customers: map[string]map[string]any{}, items: map[string]map[string]any{}, orders: map[string]map[string]any{},
-		next: 101001, now: time.Now, Requests: map[string]int{}}
+		invoices: map[string]map[string]any{}, next: 101001, now: time.Now, Requests: map[string]int{}}
 	for _, c := range []struct{ number, name, email, blocked string }{
 		{Adatum, "Adatum Corporation", "ada@example.com", " "},
 		{TreyResearch, "Trey Research", "grace@example.com", " "},
@@ -124,6 +128,38 @@ func (b *BC) Order(id string) map[string]any {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return clone(b.orders[id])
+}
+
+// Remove deletes an order, as a person deleting it in Business Central
+// would.
+func (b *BC) Remove(id string) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.orders[id] == nil {
+		return false
+	}
+	delete(b.orders, id)
+	return true
+}
+
+// Post posts an order (ship and invoice): as Business Central does, the
+// order is deleted, and a posted sales invoice names it by orderId and
+// orderNumber. It returns the invoice's number.
+func (b *BC) Post(id string) string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	o := b.orders[id]
+	if o == nil {
+		return ""
+	}
+	delete(b.orders, id)
+	inv := guid()
+	number := fmt.Sprintf("PS-INV%d", b.next)
+	b.next++
+	b.invoices[inv] = map[string]any{"id": inv, "number": number, "orderId": id, "orderNumber": o["number"],
+		"customerNumber": o["customerNumber"], "totalAmountExcludingTax": o["totalAmountExcludingTax"],
+		"status": "Paid", "lastModifiedDateTime": b.now().UTC().Format(time.RFC3339)}
+	return number
 }
 
 // OrderByExternal returns the order with an external document number, or nil.
@@ -211,6 +247,8 @@ func (b *BC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case res == "salesOrders" && r.Method == http.MethodGet:
 		b.list(w, r)
+	case res == "salesInvoices" && r.Method == http.MethodGet:
+		b.listInvoices(w, r)
 	case res == "salesOrders" && r.Method == http.MethodPost:
 		b.create(w, r)
 	case res == "customers" && r.Method == http.MethodGet:
@@ -417,7 +455,39 @@ func (b *BC) create(w http.ResponseWriter, r *http.Request) {
 var (
 	extRE = regexp.MustCompile(`^externalDocumentNumber eq '((?:[^']|'')*)'$`)
 	gtRE  = regexp.MustCompile(`^lastModifiedDateTime gt (\S+)$`)
+	// idTermRE is one term of "<field> eq <guid> or ...".
+	idTermRE = regexp.MustCompile(`^(id|orderId) eq ([0-9a-fA-F-]{36})$`)
 )
+
+// idFilter reads "<field> eq <guid> or <field> eq <guid> ...", for field.
+func idFilter(f, field string) (map[string]bool, bool) {
+	want := map[string]bool{}
+	for _, term := range strings.Split(f, " or ") {
+		m := idTermRE.FindStringSubmatch(strings.TrimSpace(term))
+		if m == nil || m[1] != field {
+			return nil, false
+		}
+		want[strings.ToLower(m[2])] = true
+	}
+	return want, true
+}
+
+// listInvoices answers the posted sales invoices, filtered by
+// "orderId eq <guid> or ...".
+func (b *BC) listInvoices(w http.ResponseWriter, r *http.Request) {
+	want, ok := idFilter(r.URL.Query().Get("$filter"), "orderId")
+	if f := r.URL.Query().Get("$filter"); f != "" && !ok {
+		fail(w, http.StatusBadRequest, "BadRequest_InvalidToken", "The fake supports no filter "+f)
+		return
+	}
+	out := []any{}
+	for _, inv := range b.sorted(b.invoices, "number") {
+		if want == nil || want[strings.ToLower(fmt.Sprint(inv.(map[string]any)["orderId"]))] {
+			out = append(out, inv)
+		}
+	}
+	reply(w, http.StatusOK, map[string]any{"@odata.context": "$metadata#companies(" + Company + ")/salesInvoices", "value": out})
+}
 
 // list answers $filter=externalDocumentNumber eq '<x>' or
 // lastModifiedDateTime gt <time>, ordered by lastModifiedDateTime, with $top.
@@ -440,8 +510,12 @@ func (b *BC) list(w http.ResponseWriter, r *http.Request) {
 				return t.After(after)
 			}
 		default:
-			fail(w, http.StatusBadRequest, "BadRequest_InvalidToken", "The fake supports no filter "+f)
-			return
+			want, ok := idFilter(f, "id")
+			if !ok {
+				fail(w, http.StatusBadRequest, "BadRequest_InvalidToken", "The fake supports no filter "+f)
+				return
+			}
+			keep = func(o map[string]any) bool { return want[strings.ToLower(fmt.Sprint(o["id"]))] }
 		}
 	}
 	var list []map[string]any

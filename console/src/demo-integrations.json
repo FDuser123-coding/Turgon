@@ -5,12 +5,19 @@
       "description": "Dynamics 365 Business Central, through its API v2.0 (Entra client credentials).",
       "connector": "rest",
       "product": "HTTP JSON APIs",
-      "role": "target",
-      "events": [],
+      "role": "both",
+      "events": [
+        {
+          "name": "SalesOrder.Deleted",
+          "entity": "SalesOrder",
+          "delivery": "polling"
+        }
+      ],
       "operations": [
         "create-sales-order"
       ],
       "flows": [
+        "business-central-deleted-orders-to-shopify-note",
         "shopify-store-orders-to-business-central"
       ]
     },
@@ -355,6 +362,7 @@
         "update-order"
       ],
       "flows": [
+        "business-central-deleted-orders-to-shopify-note",
         "exact-online-deleted-orders-to-shopify-note",
         "odoo-erp-cancelled-orders-to-shopify-note",
         "quickbooks-deleted-receipts-to-shopify-note",
@@ -432,6 +440,53 @@
     }
   ],
   "flows": [
+    {
+      "name": "business-central-deleted-orders-to-shopify-note",
+      "version": "1.0.0",
+      "description": "A Business Central sales order made for a Shopify order is deleted; the Shopify order's note says so.",
+      "level": "L1",
+      "deployable": true,
+      "trigger": {
+        "system": "business-central",
+        "event": "SalesOrder.Deleted",
+        "delivery": "polling"
+      },
+      "steps": [
+        {
+          "kind": "map",
+          "mapping": "business-central-deleted-order-to-sales-order@1.0.0",
+          "from": "business-central.SalesOrder",
+          "to": "model.SalesOrder",
+          "fields": 3
+        },
+        {
+          "kind": "resolve",
+          "entity": "model.SalesOrder",
+          "strategy": "exact"
+        },
+        {
+          "kind": "map",
+          "mapping": "deleted-sales-order-to-shopify-note@1.1.0",
+          "from": "model.SalesOrder",
+          "to": "model.Order",
+          "fields": 2
+        },
+        {
+          "kind": "write",
+          "entity": "Order",
+          "system": "shopify-store",
+          "operation": "update-order",
+          "risk": "low",
+          "approval": "policy",
+          "simulation": "preview",
+          "compensation": "restore-order"
+        }
+      ],
+      "targets": [
+        "shopify-store"
+      ],
+      "slo": "p95 10s"
+    },
     {
       "name": "ecc-orders-to-erp",
       "version": "1.0.0",
