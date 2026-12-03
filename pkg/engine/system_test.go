@@ -432,3 +432,76 @@ func TestBusinessCentralDeletedOrderIsSwept(t *testing.T) {
 		t.Fatalf("third round: %d runs, %d queries (only the order that exists is asked about)", len(runs), bc.Requests["GET salesOrders"]-asked)
 	}
 }
+
+// A NetSuite order closed or cancelled is read with SuiteQL and noted on
+// its Shopify order; one deleted is found by the sweep, gone two rounds
+// running. An order closed and then deleted is noted once, as closed; one
+// that is still open starts nothing.
+func TestNetSuiteClosedOrDeletedOrderIsNotedOnShopify(t *testing.T) {
+	f, shop, ns, first, closed := newNetSuiteFixtures(t)
+	orders := []int64{first}
+	for _, name := range []string{"#1002", "#1003", "#1004"} {
+		orders = append(orders, shop.AddOrder(map[string]any{
+			"name": name, "email": "Ada@Example.com", "created_at": "2026-11-05T09:30:00-04:00",
+			"subtotal_price": "235.00", "currency": "eur", "line_items": []any{map[string]any{"sku": "M-2", "quantity": 1}},
+		}))
+	}
+	made := f.dispatch()
+	if len(made) != len(orders) {
+		t.Fatalf("%d runs for %d orders", len(made), len(orders))
+	}
+	for _, in := range made {
+		if _, err, _ := f.run(in, approve("04-write")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	nsOrder := func(i int) string { return ns.OrderByExternalID(fmt.Sprintf("SHOPIFY-%d", orders[i]))["id"].(string) }
+	closedID, cancelledID, deletedID, openID := nsOrder(0), nsOrder(1), nsOrder(2), nsOrder(3)
+	if !ns.CloseOrder(closedID, false) || !ns.CloseOrder(cancelledID, true) || !ns.Remove(deletedID) {
+		t.Fatal("close, cancel or remove")
+	}
+
+	g := closed()
+	g.sweeps = true
+	at := time.Now()
+	g.now = func() time.Time { return at }
+	runs := g.dispatch()
+	if len(runs) != 2 || runs[0].Event.ID != closedID || runs[1].Event.ID != cancelledID {
+		t.Fatalf("first pass: %+v (the closed and the cancelled order; the deleted one waits)", runs)
+	}
+	today := time.Now().UTC().Format("2006-01-02")
+	for i, want := range []string{"ERP order SO" + closedID + " closed in NetSuite on " + today, "ERP order SO" + cancelledID + " cancelled in NetSuite on " + today} {
+		if res, err, _ := g.run(runs[i]); err != nil || len(res.Writes) != 1 {
+			t.Fatalf("run %d: %+v, %v", i, res, err)
+		}
+		if got := shop.Order(orders[i])["note"]; got != want {
+			t.Fatalf("Shopify note = %v, want %q", got, want)
+		}
+	}
+
+	// The closed order is deleted too: it was started by its own event,
+	// and the sweep no longer asks about it.
+	ns.Remove(closedID)
+	at = at.Add(7 * time.Hour)
+	runs = g.dispatch()
+	if len(runs) != 1 || runs[0].Event.ID != deletedID {
+		t.Fatalf("second round: %+v", runs)
+	}
+	if res, err, _ := g.run(runs[0]); err != nil || len(res.Writes) != 1 {
+		t.Fatalf("swept deletion: %+v, %v", res, err)
+	}
+	if got, want := shop.Order(orders[2])["note"], "ERP order deleted in NetSuite on "+today; got != want {
+		t.Fatalf("Shopify note = %v, want %q", got, want)
+	}
+	if got := shop.Order(orders[3])["note"]; got != "ERP order "+openID {
+		t.Fatalf("the open order's note changed: %v", got)
+	}
+	at = at.Add(7 * time.Hour)
+	if runs := g.dispatch(); len(runs) != 0 {
+		t.Fatalf("third round: %+v", runs)
+	}
+	sts, err := f.store.SweepStatuses(context.Background())
+	if err != nil || len(sts) != 1 || sts[0].Started != 3 || sts[0].Pending != 0 {
+		t.Fatalf("status: %+v %v", sts, err)
+	}
+}

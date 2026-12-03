@@ -264,3 +264,42 @@ func TestNetSuiteRefusesReplayedRequests(t *testing.T) {
 		}
 	}
 }
+
+// Closed and cancelled NetSuite orders are read with SuiteQL; a deleted
+// one is found by the sweep, asked with a SuiteQL query by ID (POST, with
+// "Prefer: transient").
+func TestNetSuiteClosedOrdersAndSweep(t *testing.T) {
+	ns, c := newNetSuite(t, nsSecret)
+	ctx := context.Background()
+	var ids []string
+	for _, key := range []string{"SHOPIFY-1", "SHOPIFY-2", "SHOPIFY-3"} {
+		res, err := c.Commit(ctx, "create-sales-order", key, json.RawMessage(nsOrder))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var created struct{ ID string }
+		_ = json.Unmarshal(res, &created)
+		ids = append(ids, created.ID)
+	}
+	ns.CloseOrder(ids[0], true)
+	ns.Remove(ids[1])
+	evs, err := c.Poll(ctx, "SalesOrder.Closed", 0, 50)
+	if err != nil || len(evs) != 1 || evs[0].ID != ids[0] || !strings.Contains(string(evs[0].Payload), `"status":"C"`) {
+		t.Fatalf("closed: %+v, %v", evs, err)
+	}
+	entity, every, ok := c.Sweeps("SalesOrder.Closed")
+	if !ok || entity != "SalesOrder" || every != 6*time.Hour || c.SweepBatch("SalesOrder.Closed") != 200 {
+		t.Fatalf("sweeps: %s %s %v", entity, every, ok)
+	}
+	gone, err := c.Missing(ctx, "SalesOrder.Closed", ids)
+	if err != nil || len(gone) != 1 || gone[0].ID != ids[1] || gone[0].Skip {
+		t.Fatalf("missing: %+v, %v", gone, err)
+	}
+	var rec struct{ ID, Status, Modified string }
+	if err := json.Unmarshal(gone[0].Payload, &rec); err != nil || rec.ID != ids[1] || rec.Status != "deleted" || rec.Modified == "" {
+		t.Fatalf("payload %s", gone[0].Payload)
+	}
+	if ns.Requests["POST /services/rest/query/v1/suiteql"] != 2 {
+		t.Fatalf("%d SuiteQL queries", ns.Requests["POST /services/rest/query/v1/suiteql"])
+	}
+}

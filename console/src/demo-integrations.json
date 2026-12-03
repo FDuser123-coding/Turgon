@@ -161,12 +161,19 @@
       "description": "NetSuite ERP, through its REST record API (token-based auth).",
       "connector": "rest",
       "product": "HTTP JSON APIs",
-      "role": "target",
-      "events": [],
+      "role": "both",
+      "events": [
+        {
+          "name": "SalesOrder.Closed",
+          "entity": "SalesOrder",
+          "delivery": "polling"
+        }
+      ],
       "operations": [
         "create-sales-order"
       ],
       "flows": [
+        "netsuite-erp-closed-orders-to-shopify-note",
         "shopify-store-orders-to-netsuite"
       ]
     },
@@ -364,6 +371,7 @@
       "flows": [
         "business-central-deleted-orders-to-shopify-note",
         "exact-online-deleted-orders-to-shopify-note",
+        "netsuite-erp-closed-orders-to-shopify-note",
         "odoo-erp-cancelled-orders-to-shopify-note",
         "quickbooks-deleted-receipts-to-shopify-note",
         "shopify-store-orders-to-business-central",
@@ -736,6 +744,53 @@
         "erp-db"
       ],
       "slo": "p95 2s"
+    },
+    {
+      "name": "netsuite-erp-closed-orders-to-shopify-note",
+      "version": "1.0.0",
+      "description": "A NetSuite sales order made for a Shopify order is closed, cancelled or deleted; the Shopify order's note says so.",
+      "level": "L1",
+      "deployable": true,
+      "trigger": {
+        "system": "netsuite-erp",
+        "event": "SalesOrder.Closed",
+        "delivery": "polling"
+      },
+      "steps": [
+        {
+          "kind": "map",
+          "mapping": "netsuite-closed-order-to-sales-order@1.0.0",
+          "from": "netsuite-erp.SalesOrder",
+          "to": "model.SalesOrder",
+          "fields": 5
+        },
+        {
+          "kind": "resolve",
+          "entity": "model.SalesOrder",
+          "strategy": "exact"
+        },
+        {
+          "kind": "map",
+          "mapping": "ended-sales-order-to-shopify-note@1.0.0",
+          "from": "model.SalesOrder",
+          "to": "model.Order",
+          "fields": 2
+        },
+        {
+          "kind": "write",
+          "entity": "Order",
+          "system": "shopify-store",
+          "operation": "update-order",
+          "risk": "low",
+          "approval": "policy",
+          "simulation": "preview",
+          "compensation": "restore-order"
+        }
+      ],
+      "targets": [
+        "shopify-store"
+      ],
+      "slo": "p95 10s"
     },
     {
       "name": "odoo-erp-cancelled-orders-to-shopify-note",

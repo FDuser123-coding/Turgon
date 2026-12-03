@@ -528,6 +528,9 @@ func TestSweepValidation(t *testing.T) {
 		"too often":     {rest.Event{Path: "/things", Versioned: &no, Sweep: sweep("30s")}, "a minute or more"},
 		"versioned":     {rest.Event{Path: "/things", Position: "updated", PositionFormat: "rfc3339", Sweep: sweep("6h")}, "versioned: false"},
 		"no entity":     {rest.Event{Path: "/things", Versioned: &no, Sweep: &rest.Sweep{Every: "6h", Path: "/q", Items: "i"}}, "needs entity"},
+		"get body":      {rest.Event{Path: "/things", Versioned: &no, Sweep: &rest.Sweep{Entity: "E", Every: "6h", Path: "/q", Items: "i", Body: map[string]any{"q": "{{ids}}"}}}, "GET sweep has no body"},
+		"method":        {rest.Event{Path: "/things", Versioned: &no, Sweep: &rest.Sweep{Entity: "E", Every: "6h", Path: "/q", Items: "i", Method: "PUT"}}, "GET or POST"},
+		"secret header": {rest.Event{Path: "/things", Versioned: &no, Sweep: &rest.Sweep{Entity: "E", Every: "6h", Path: "/q", Items: "i", Headers: map[string]string{"Authorization": "x"}}}, "Authorization"},
 		"missing field": {rest.Event{Path: "/things", Versioned: &no, Sweep: &rest.Sweep{Entity: "E", Every: "6h", Path: "/q", Items: "i", Missing: map[string]string{"a b": "x"}}}, "invalid missing field"},
 	} {
 		cfg := rest.Config{BaseURL: "https://api.example.com", Auth: rest.Auth{Type: "header", Header: "X-Key"}, Events: map[string]rest.Event{"Thing.Deleted": c.e}}

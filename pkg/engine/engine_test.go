@@ -1002,19 +1002,28 @@ func TestHubSpotRejectionDeletesTheDynamicsOrder(t *testing.T) {
 // newNetSuiteFixture runs the shopify-store-orders-to-netsuite recipe
 // against the fake Shopify store and the fake NetSuite account.
 func newNetSuiteFixture(t *testing.T) (*fixture, *shoptest.Shop, *netsuitetest.Account, int64) {
+	f, shop, ns, id, _ := newNetSuiteFixtures(t)
+	return f, shop, ns, id
+}
+
+// newNetSuiteFixtures also returns a fixture for the recipe on closed
+// NetSuite orders, on the same database and systems.
+func newNetSuiteFixtures(t *testing.T) (*fixture, *shoptest.Shop, *netsuitetest.Account, int64, func() *fixture) {
 	t.Helper()
 	shop := shoptest.New("shpat_test")
 	t.Cleanup(shop.Close)
 	creds := rest.OAuth1Credentials{ConsumerKey: "ck", ConsumerSecret: "cs", TokenID: "ti", TokenSecret: "ts"}
 	ns := netsuitetest.New("1234567_SB1", creds)
 	t.Cleanup(ns.Close)
-	f := newFixtureFor(t, "shopify-store-orders-to-netsuite", connector.StaticSecrets{
+	secrets := connector.StaticSecrets{
 		"openbao://shopify-store/token": "shpat_test",
 		"openbao://netsuite-erp/tba":    `{"consumerKey": "ck", "consumerSecret": "cs", "tokenId": "ti", "tokenSecret": "ts"}`,
-	}, func(cfg string) string {
+	}
+	rewrite := func(cfg string) string {
 		cfg = strings.ReplaceAll(cfg, "https://turgon-demo.myshopify.com/admin/api/"+shoptest.Version, shop.URL())
 		return strings.ReplaceAll(cfg, "https://1234567-sb1.suitetalk.api.netsuite.com/services", ns.URL()+"/services")
-	})
+	}
+	f := newFixtureFor(t, "shopify-store-orders-to-netsuite", secrets, rewrite)
 	if err := f.store.PutXref(context.Background(), "Customer", "shopify-store", "ada@example.com", "1001"); err != nil {
 		t.Fatal(err)
 	}
@@ -1022,7 +1031,8 @@ func newNetSuiteFixture(t *testing.T) (*fixture, *shoptest.Shop, *netsuitetest.A
 		"name": "#1001", "email": "Ada@Example.com", "created_at": "2026-09-24T09:30:00-04:00",
 		"subtotal_price": "705.00", "currency": "eur", "line_items": []any{map[string]any{"sku": "M-2", "quantity": 3}},
 	})
-	return f, shop, ns, id
+	closed := func() *fixture { return f.also("netsuite-erp-closed-orders-to-shopify-note", secrets, rewrite) }
+	return f, shop, ns, id, closed
 }
 
 func TestShopifyOrderBecomesNetSuiteOrder(t *testing.T) {
