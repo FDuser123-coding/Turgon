@@ -97,6 +97,7 @@ func consoleCmd() *cobra.Command {
 				cfg.Meta = pgstore.New(pool)
 				cfg.Retry = runs
 				cfg.Ledger, cfg.Waker = pgstore.New(pool), runs
+				cfg.Sweeps = pgstore.New(pool)
 			}
 			for _, a := range auditLogs {
 				if a != "postgres" {

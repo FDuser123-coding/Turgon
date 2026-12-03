@@ -259,11 +259,17 @@ func TestSweepPacesItselfAndBacksOff(t *testing.T) {
 	if n := queries(); n != 27 {
 		t.Fatalf("a pass right after a failure asked again: %d queries", n)
 	}
+	if sts, err := f.store.SweepStatuses(ctx); err != nil || len(sts) != 1 || !strings.Contains(sts[0].Error, "HTTP 400") || !sts[0].InRound {
+		t.Fatalf("the failed pass's status: %+v %v", sts, err)
+	}
 	q.FailQueriesAfter(-1)
 	at = at.Add(sweepRetry)
 	g.dispatch()
 	if n := queries(); n != 37 {
 		t.Fatalf("retry: %d queries, want 37 (from the failed batch on)", n)
+	}
+	if sts, _ := f.store.SweepStatuses(ctx); sts[0].Error != "" {
+		t.Fatalf("a pass that worked kept the error: %+v", sts[0])
 	}
 }
 

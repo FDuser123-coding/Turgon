@@ -55,6 +55,9 @@ type Config struct {
 	// ones (audited in Recorder), and Waker wakes the runs that waited.
 	Ledger Ledger
 	Waker  Waker
+	// Sweeps lists how the sweeps stand: what each found gone, when it is
+	// next due, and its last error.
+	Sweeps SweepLister
 	// Assets overrides the embedded web app; for tests and development.
 	Assets fs.FS
 }
@@ -85,6 +88,7 @@ func New(cfg Config) *Server {
 	s.mux.HandleFunc("POST /api/reviews", s.reviewField)
 	s.mux.HandleFunc("GET /api/ledger", s.ledger)
 	s.mux.HandleFunc("POST /api/ledger/release", s.releaseRequest)
+	s.mux.HandleFunc("GET /api/sweeps", s.sweeps)
 	s.mux.HandleFunc("GET /api/meta", s.metaOverview)
 	s.mux.HandleFunc("GET /api/meta/{endpoint}", s.metaDetail)
 	s.mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {

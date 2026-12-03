@@ -1,5 +1,5 @@
 import { createDemoApi } from "./demo";
-import type { AuditLog, CatalogReport, HeldRequest, LinkResult, MetaDetail, MetaOverview, RunDetail, RunSummary, StewardItem, User, Integrations } from "./types";
+import type { AuditLog, CatalogReport, HeldRequest, LinkResult, MetaDetail, MetaOverview, RunDetail, RunSummary, StewardItem, Sweep, User, Integrations } from "./types";
 
 export class ApiError extends Error {
   constructor(
@@ -65,6 +65,7 @@ const liveApi = {
       body: JSON.stringify(r),
     }),
   ledger: () => request<HeldRequest[]>("/api/ledger"),
+  sweeps: () => request<Sweep[]>("/api/sweeps"),
   release: (r: { key: string; holder: string; note: string }) =>
     request<{ waiters: number; woken: number }>("/api/ledger/release", {
       method: "POST",

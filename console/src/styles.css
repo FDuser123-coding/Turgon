@@ -94,6 +94,7 @@ main { max-width: 1080px; margin: 0 auto; padding: 24px 20px 64px; }
 }
 .pill-ok { color: var(--ok); background: var(--ok-bg); }
 .pill-bad { color: var(--bad); background: var(--bad-bg); }
+.text-bad { color: var(--bad); }
 .pill-warn { color: var(--warn); background: var(--warn-bg); }
 .pill-info { color: var(--info); background: var(--info-bg); }
 .pill-neutral { color: var(--muted); background: var(--bg); }

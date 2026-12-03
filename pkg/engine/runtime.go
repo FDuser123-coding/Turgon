@@ -237,7 +237,7 @@ type SweepStore interface {
 	// SweepState and SetSweepState keep when a sweep is next due and where
 	// its round stopped.
 	SweepState(ctx context.Context, sweep string) (due time.Time, after string, found bool, err error)
-	SetSweepState(ctx context.Context, sweep string, due time.Time, after string) error
+	SetSweepState(ctx context.Context, sweep string, due time.Time, after, lastErr string, roundDone bool) error
 }
 
 // NewStarter is implemented by starters that can refuse an ID that ever
@@ -387,7 +387,7 @@ func (d *Dispatcher) sweep(ctx context.Context, wf compiler.Workflow, now time.T
 	started := 0
 	fail := func(err error) (int, error) {
 		retry := min(every, sweepRetry)
-		if serr := d.Links.SetSweepState(ctx, name, now.Add(retry), after); serr != nil {
+		if serr := d.Links.SetSweepState(ctx, name, now.Add(retry), after, err.Error(), false); serr != nil {
 			err = errors.Join(err, serr)
 		}
 		return started, fmt.Errorf("%s: %w", name, err)
@@ -399,7 +399,7 @@ func (d *Dispatcher) sweep(ctx context.Context, wf compiler.Workflow, now time.T
 		}
 		if len(ids) == 0 {
 			// The round is over: the next is due a period from now.
-			return started, d.Links.SetSweepState(ctx, name, now.Add(every), "")
+			return started, d.Links.SetSweepState(ctx, name, now.Add(every), "", "", true)
 		}
 		gone, err := sw.Missing(ctx, wf.Trigger.Event, ids)
 		if err != nil {
@@ -448,7 +448,7 @@ func (d *Dispatcher) sweep(ctx context.Context, wf compiler.Workflow, now time.T
 		after = ids[len(ids)-1]
 	}
 	// More to read: the next pass carries on from here.
-	return started, d.Links.SetSweepState(ctx, name, now, after)
+	return started, d.Links.SetSweepState(ctx, name, now, after, "", false)
 }
 
 // polled records a poll of a workflow's source.

@@ -3,7 +3,7 @@ import demoMeta from "./demo-meta.json";
 
 // Sample data for the demo build (Vercel). It mirrors what the real API
 // returns for the example recipes, and keeps decisions in memory only.
-import type { Integrations, MetaDetail, MetaOverview, AuditEntry, AuditLog, CatalogReport, HeldRequest, Link, LinkResult, PendingApproval, RunDetail, RunSummary, StewardItem, User } from "./types";
+import type { Integrations, MetaDetail, MetaOverview, AuditEntry, AuditLog, CatalogReport, HeldRequest, Link, LinkResult, PendingApproval, RunDetail, RunSummary, StewardItem, Sweep, User } from "./types";
 
 // createDemoApi builds the sample state. Only the demo build calls it, so
 // production bundles drop it entirely.
@@ -274,9 +274,39 @@ export function createDemoApi() {
     },
   ];
 
+  // The QuickBooks deletion recipe's sweep, two receipts started (one
+  // whose deletion change data capture no longer showed) and one found
+  // gone once; Exact Online's last pass failed and will be tried again.
+  const sweeps: Sweep[] = [
+    {
+      sweep: "exact-online-deleted-orders-to-shopify-note@exact-online/SalesOrder.Deleted#sweep",
+      workflow: "exact-online-deleted-orders-to-shopify-note",
+      endpoint: "exact-online",
+      event: "SalesOrder.Deleted",
+      due: at(-7),
+      inRound: true,
+      lastRound: at(60 * 6),
+      error: "GET /salesorder/SalesOrders: HTTP 429: Too many requests",
+      pending: 0,
+      started: 1,
+    },
+    {
+      sweep: "quickbooks-deleted-receipts-to-shopify-note@quickbooks/SalesReceipt.Deleted#sweep",
+      workflow: "quickbooks-deleted-receipts-to-shopify-note",
+      endpoint: "quickbooks",
+      event: "SalesReceipt.Deleted",
+      due: at(-60 * 4),
+      inRound: false,
+      lastRound: at(60 * 2),
+      pending: 1,
+      started: 2,
+    },
+  ];
+
   return {
     me: () => delay(user),
     ledger: () => delay(ledger.slice()),
+    sweeps: () => delay(sweeps.slice()),
     release: (q: { key: string; holder: string; note: string }) => {
       const i = ledger.findIndex((h) => h.key === q.key && h.holder === q.holder);
       if (i < 0) return Promise.reject(new Error("that run no longer holds this request"));
