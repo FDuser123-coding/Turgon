@@ -42,6 +42,11 @@ type Sweep struct {
 	ID    string `json:"id,omitempty"`
 	// Batch is the most IDs asked about at once (default 100).
 	Batch int `json:"batch,omitempty"`
+	// Unless finds, among the records gone, those that went another way
+	// than the event reports: Business Central deletes a sales order once
+	// it is posted, as an invoice naming it. Those are reported as skips:
+	// the engine counts them as handled and starts nothing.
+	Unless *SweepUnless `json:"unless,omitempty"`
 	// Missing are the fields of the event made for a record that is gone,
 	// beside its ID: dotted field -> value, where {{now}} renders the time
 	// it was found gone (RFC 3339, UTC) and {{nowMillis}} the same time in
@@ -49,7 +54,27 @@ type Sweep struct {
 	Missing map[string]string `json:"missing,omitempty"`
 }
 
+// SweepUnless asks, for some records gone, which ones a GET of Path finds
+// elsewhere: Params render {{ids}} by Each and Join as Sweep's do, and ID is
+// the field of each answered item naming the gone record (orderId).
+type SweepUnless struct {
+	Path   string            `json:"path"`
+	Params map[string]string `json:"params,omitempty"`
+	Each   string            `json:"each,omitempty"`
+	Join   string            `json:"join,omitempty"`
+	Items  string            `json:"items"`
+	ID     string            `json:"id"`
+}
+
 func (s *Sweep) validate(name string, e Event) error {
+	if u := s.Unless; u != nil {
+		if !strings.HasPrefix(u.Path, "/") || u.Items == "" || !fieldRE.MatchString(u.ID) {
+			return fmt.Errorf("event %s: sweep.unless needs a path starting with /, items and an id field", name)
+		}
+		if u.Each != "" && !strings.Contains(u.Each, "{{id}}") {
+			return fmt.Errorf("event %s: sweep.unless.each must contain {{id}}", name)
+		}
+	}
 	if s.Entity == "" || s.Path == "" || !strings.HasPrefix(s.Path, "/") || s.Items == "" {
 		return fmt.Errorf("event %s: sweep needs entity, a path starting with / and items", name)
 	}
@@ -111,55 +136,37 @@ func (c *Conn) Missing(ctx context.Context, event string, ids []string) ([]conne
 	}
 	s := e.Sweep
 	idField := or(e.ID, "id")
-	each, join := or(s.Each, "'{{id}}'"), s.Join
-	if join == "" {
-		join = ","
-	}
 	var asked []string
-	quoted := make([]string, 0, len(ids))
 	for _, id := range ids {
-		if id == "" || strings.ContainsAny(id, `'"\`) {
-			continue
+		if id != "" && !strings.ContainsAny(id, `'"\`) {
+			asked = append(asked, id)
 		}
-		asked = append(asked, id)
-		quoted = append(quoted, strings.ReplaceAll(each, "{{id}}", id))
 	}
 	if len(asked) == 0 {
 		return nil, nil
 	}
-	fill := func(v string) string {
-		return varRE.ReplaceAllStringFunc(v, func(m string) string {
-			switch varRE.FindStringSubmatch(m)[1] {
-			case "ids":
-				return strings.Join(quoted, join)
-			case "limit":
-				return strconv.Itoa(len(asked))
-			}
-			return m
-		})
-	}
-	q := url.Values{}
-	for k, v := range s.Params {
-		q.Set(k, fill(v))
-	}
-	var resp any
-	if err := c.do(ctx, http.MethodGet, s.Path, q, nil, nil, &resp); err != nil {
+	present, err := c.findIDs(ctx, s.Path, s.Params, s.Each, s.Join, s.Items, or(s.ID, idField), asked)
+	if err != nil {
 		return nil, err
 	}
-	list, ok := lookup(resp, s.Items).([]any)
-	if !ok && !emptyList(resp, s.Items) {
-		return nil, fmt.Errorf("rest: %s: response has no item array at %q", s.Path, s.Items)
+	var gone []string
+	for _, id := range asked {
+		if !present[strings.ToLower(id)] {
+			gone = append(gone, id)
+		}
 	}
-	present := map[string]bool{}
-	for _, it := range list {
-		if item, ok := it.(map[string]any); ok {
-			present[strings.ToLower(scalar(lookup(item, or(s.ID, idField))))] = true
+	elsewhere := map[string]bool{}
+	if u := s.Unless; u != nil && len(gone) > 0 {
+		if elsewhere, err = c.findIDs(ctx, u.Path, u.Params, u.Each, u.Join, u.Items, u.ID, gone); err != nil {
+			return nil, err
 		}
 	}
 	now := c.now().UTC()
 	var out []connector.Event
-	for _, id := range asked {
-		if present[strings.ToLower(id)] {
+	for _, id := range gone {
+		if elsewhere[strings.ToLower(id)] {
+			// Gone another way (posted): handled, nothing to start.
+			out = append(out, connector.Event{ID: id, Position: now.UnixMilli(), Name: event, Skip: true})
 			continue
 		}
 		rec := map[string]any{}
@@ -175,6 +182,51 @@ func (c *Conn) Missing(ctx context.Context, event string, ids []string) ([]conne
 		out = append(out, connector.Event{ID: id, Position: now.UnixMilli(), Name: event, Payload: payload})
 	}
 	return out, nil
+}
+
+// findIDs asks a GET of path which of ids it finds: params render {{ids}}
+// by each (default '{{id}}') joined by join (default ","), and {{limit}}
+// their number; idField names each answered item's ID. The IDs found are
+// returned lower-cased (GUIDs differ in case).
+func (c *Conn) findIDs(ctx context.Context, path string, params map[string]string, each, join, items, idField string, ids []string) (map[string]bool, error) {
+	each = or(each, "'{{id}}'")
+	if join == "" {
+		join = ","
+	}
+	rendered := make([]string, len(ids))
+	for i, id := range ids {
+		rendered[i] = strings.ReplaceAll(each, "{{id}}", id)
+	}
+	fill := func(v string) string {
+		return varRE.ReplaceAllStringFunc(v, func(m string) string {
+			switch varRE.FindStringSubmatch(m)[1] {
+			case "ids":
+				return strings.Join(rendered, join)
+			case "limit":
+				return strconv.Itoa(len(ids))
+			}
+			return m
+		})
+	}
+	q := url.Values{}
+	for k, v := range params {
+		q.Set(k, fill(v))
+	}
+	var resp any
+	if err := c.do(ctx, http.MethodGet, path, q, nil, nil, &resp); err != nil {
+		return nil, err
+	}
+	list, ok := lookup(resp, items).([]any)
+	if !ok && !emptyList(resp, items) {
+		return nil, fmt.Errorf("rest: %s: response has no item array at %q", path, items)
+	}
+	found := map[string]bool{}
+	for _, it := range list {
+		if item, ok := it.(map[string]any); ok {
+			found[strings.ToLower(scalar(lookup(item, idField)))] = true
+		}
+	}
+	return found, nil
 }
 
 // setDotted sets a dotted field in a record, making the objects on its way.

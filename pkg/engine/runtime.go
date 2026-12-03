@@ -423,8 +423,14 @@ func (d *Dispatcher) sweep(ctx context.Context, wf compiler.Workflow, now time.T
 		if err != nil {
 			return fail(err)
 		}
-		var noted []string
+		var noted, other []string
 		for _, ev := range gone {
+			if ev.Skip {
+				// Gone another way than the event reports (an order
+				// posted as an invoice): handled, nothing to start.
+				other = append(other, ev.ID)
+				continue
+			}
 			if !pending[ev.ID] {
 				noted = append(noted, ev.ID)
 				continue
@@ -443,6 +449,9 @@ func (d *Dispatcher) sweep(ctx context.Context, wf compiler.Workflow, now time.T
 			}
 		}
 		if err := d.Links.MarkSwept(ctx, name, noted, true); err != nil {
+			return fail(err)
+		}
+		if err := d.Links.MarkSwept(ctx, name, other, false); err != nil {
 			return fail(err)
 		}
 		after = ids[len(ids)-1]

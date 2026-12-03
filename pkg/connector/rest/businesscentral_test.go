@@ -139,3 +139,70 @@ func TestExistingLookupValidation(t *testing.T) {
 		}
 	}
 }
+
+// Business Central lists no deletions: SalesOrder.Deleted is swept only,
+// and its poll reads nothing. Of the orders asked about, one deleted is
+// reported gone; one posted as an invoice is gone too, but reported as a
+// skip (no deletion); one that exists is not reported.
+func TestBusinessCentralSweepTellsDeletedFromPosted(t *testing.T) {
+	bc, c := newBusinessCentral(t)
+	ctx := context.Background()
+	var ids []string
+	for _, key := range []string{"SHOPIFY-1", "SHOPIFY-2", "SHOPIFY-3"} {
+		res, err := c.Commit(ctx, "create-sales-order", key, json.RawMessage(strings.Replace(bcOrder, "SHOPIFY-1", key, 1)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var o struct{ ID string }
+		_ = json.Unmarshal(res, &o)
+		ids = append(ids, o.ID)
+	}
+	if evs, err := c.Poll(ctx, "SalesOrder.Deleted", 0, 100); err != nil || len(evs) != 0 {
+		t.Fatalf("poll of a swept-only event: %+v, %v", evs, err)
+	}
+	bc.Remove(ids[0])
+	bc.Post(ids[1])
+	found := time.Date(2026, 12, 3, 10, 0, 0, 0, time.UTC)
+	c.SetClock(func() time.Time { return found })
+	evs, err := c.Missing(ctx, "SalesOrder.Deleted", ids)
+	if err != nil || len(evs) != 2 {
+		t.Fatalf("missing: %+v, %v", evs, err)
+	}
+	byID := map[string]bool{}
+	for _, ev := range evs {
+		byID[ev.ID] = ev.Skip
+	}
+	if skip, ok := byID[ids[0]]; !ok || skip {
+		t.Fatalf("the deleted order: %+v", evs)
+	}
+	if skip, ok := byID[ids[1]]; !ok || !skip {
+		t.Fatalf("the posted order: %+v", evs)
+	}
+	for _, ev := range evs {
+		if ev.ID == ids[0] && !strings.Contains(string(ev.Payload), `"deletedAt":"2026-12-03T10:00:00Z"`) {
+			t.Fatalf("payload %s", ev.Payload)
+		}
+	}
+	if bc.Requests["GET salesInvoices"] != 1 {
+		t.Fatalf("%d invoice lookups, want 1 (only for the orders gone)", bc.Requests["GET salesInvoices"])
+	}
+}
+
+func TestSweptOnlyEventsAndUnlessAreValidated(t *testing.T) {
+	no := false
+	for name, c := range map[string]struct {
+		e    rest.Event
+		want string
+	}{
+		"no path, no sweep": {rest.Event{Versioned: &no}, "path must start with /"},
+		"unless without id": {rest.Event{Versioned: &no, Sweep: &rest.Sweep{Entity: "E", Every: "6h", Path: "/q", Items: "i",
+			Unless: &rest.SweepUnless{Path: "/inv", Items: "value"}}}, "unless needs"},
+		"unless each without {{id}}": {rest.Event{Versioned: &no, Sweep: &rest.Sweep{Entity: "E", Every: "6h", Path: "/q", Items: "i",
+			Unless: &rest.SweepUnless{Path: "/inv", Items: "value", ID: "orderId", Each: "orderId eq x"}}}, "unless.each"},
+	} {
+		cfg := rest.Config{BaseURL: "https://api.example.com", Auth: rest.Auth{Type: "header", Header: "X-Key"}, Events: map[string]rest.Event{"Thing.Deleted": c.e}}
+		if _, err := rest.New(cfg, "k", http.DefaultClient); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}

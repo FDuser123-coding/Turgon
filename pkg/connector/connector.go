@@ -76,7 +76,9 @@ type Sweeper interface {
 	Sweeps(event string) (entity string, every time.Duration, ok bool)
 	// SweepBatch is the most IDs Missing takes at once.
 	SweepBatch(event string) int
-	// Missing returns an event for each of ids the system no longer has.
+	// Missing returns an event for each of ids the system no longer has;
+	// one marked Skip went another way than the event reports (an order
+	// posted as an invoice), and is counted as handled without a run.
 	Missing(ctx context.Context, event string, ids []string) ([]Event, error)
 }
 

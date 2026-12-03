@@ -582,6 +582,39 @@ Measured against a Temporal 1.28 dev server and the fakes:
   then refused a note, the saga cancelled the next order, 911781 (`Cancelled: tYES`). Signing in
   again after a session timed out is tested against the fake.
 
+#### Orders deleted in Business Central: back to the Shopify order
+
+`business-central-deleted-orders-to-shopify-note` notes on the Shopify order when a person deletes
+in Business Central the order the saga made: `ERP order deleted in Business Central on
+2026-12-03`.
+
+- **Swept only:** Business Central's API lists no deletions, so `SalesOrder.Deleted` has no
+  `path`, only a `sweep`.
+  - Every 6 hours the orders Turgon linked are looked up, 20 at a time
+    (`$filter=id eq … or id eq …`).
+  - An order gone two rounds running starts the event, dated when it was found gone (`deletedAt`).
+- **Posted is not deleted:** Business Central also deletes an order once it is posted (shipped
+  and invoiced), leaving a posted sales invoice that names it by `orderId`.
+  - The sweep's `unless` asks `salesInvoices` about the orders gone (`orderId eq … or …`). One
+    found there is counted as handled, and starts nothing.
+  - `unless` is general: a GET with its own `path`, `params`, `each`, `join`, `items` and the `id`
+    field naming the gone record.
+- **The saga's own undo** deletes its order, and removes the order's link first, so the sweep
+  never sees it.
+- **The fake:** `bctest` filters orders by ID and keeps posted invoices. `delete <order number>`
+  and `post <order number>` on `fakebc`'s standard input delete or post an order, as a person
+  would.
+
+Measured against a Temporal dev server, Postgres, `fakeshop` and `fakebc`, with both recipes and
+`every: 1m`:
+- **The orders:** three Shopify orders became sales orders 125441, 125442 and 125443.
+- **Deleted, posted, kept:** 125441 was deleted and 125442 posted.
+  - 81 seconds later, at the sweep's second round, 125441's Shopify order read `ERP order
+    deleted in Business Central on 2026-12-03`.
+  - 125442's note stayed `ERP order 125442`, and 125443 was left alone.
+  - `turgon sweeps` showed 0 pending and 2 started (the deletion, and the posted order counted
+    as handled).
+
 ### QuickBooks Online: refresh tokens that rotate
 
 QuickBooks Online needs no new connector either (`examples/connections/quickbooks.yaml`), but its
@@ -739,8 +772,9 @@ which is not a deletion.
       was found gone, and `{{nowMillis}}` the same time in Unix milliseconds, for a Microsoft
       JSON date: `/Date({{nowMillis}})/`.
     - The event must not be versioned.
-  - **Exact Online and Odoo sweep too,** in their own sections below. Xero's voided invoices
-    need no sweep (see its section).
+  - **Exact Online, Odoo and Business Central sweep too,** in their own sections. Business
+    Central's deletion event is swept only, and its sweep leaves out orders that were posted
+    (`unless`). Xero's voided invoices need no sweep (see its section).
   - **Where it runs:** the dispatcher sweeps after it reads events. Each sweep's progress, when
     it is next due and where its round stopped, is kept in `turgon_sweeps`, so a restarted
     worker carries on rather than starting over.

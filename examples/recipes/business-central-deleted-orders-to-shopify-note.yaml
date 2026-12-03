@@ -1,0 +1,42 @@
+# When a sales order that shopify-store-orders-to-business-central made is
+# deleted in Business Central, the Shopify order it was made for says so.
+# Business Central's API lists no deletions: a sweep finds them, among the
+# orders the saga linked (write link). An order posted as an invoice is
+# deleted too, but that is no deletion: the sweep leaves it out. The saga's
+# own undo deletes its order, and removes its link first, so the sweep never
+# sees it.
+apiVersion: turgon.dev/v1alpha1
+kind: Recipe
+metadata:
+  name: business-central-deleted-orders-to-shopify-note
+  version: 1.0.0
+  description: "A Business Central sales order made for a Shopify order is deleted; the Shopify order's note says so."
+spec:
+  trigger:
+    source: business-central
+    event: SalesOrder.Deleted
+  steps:
+    - map:
+        from: business-central.SalesOrder
+        to: model.SalesOrder
+        mapping: business-central-deleted-order-to-sales-order@1
+    # salesOrderRef (the order's id) -> salesOrderId (the Shopify order).
+    - resolve:
+        entity: model.SalesOrder
+        strategy: exact
+        autoMatchAbove: 1
+        ifUnknown: skip
+    - map:
+        from: model.SalesOrder
+        to: model.Order
+        mapping: deleted-sales-order-to-shopify-note@1
+    - write:
+        target: shopify-store
+        operation: update-order
+        idempotencyKey: "BC-DELETED-{{ source.id }}"
+        simulate: true
+  policies: [writeback-default]
+  capacity:
+    peakPerSecond: 1
+  slo:
+    p95Latency: 10s
