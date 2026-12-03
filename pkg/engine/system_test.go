@@ -141,16 +141,17 @@ func TestUndoRemovesALinkWhoseActivityFailed(t *testing.T) {
 
 // A receipt deleted where change data capture no longer shows it (more
 // than 30 days back, or behind 1000 later changes) is found by the sweep:
-// the receipts Turgon linked are looked up, and one that is gone starts
-// the deletion recipe as change data capture would have. A deletion both
-// read and swept starts one run, and a receipt found gone is not asked
-// about again.
+// the receipts Turgon linked are looked up, and one gone two rounds running
+// starts the deletion recipe as change data capture would have. A deletion
+// change data capture reports, even after the sweep first found it gone,
+// is started by its own event, with the time it happened, and never again
+// by the sweep; a receipt started either way is not asked about again.
 func TestSweepFindsDeletionsChangeDataCaptureCannotShow(t *testing.T) {
 	f, shop, q, deleted, _ := newQuickBooksFixturesRW(t)
 	clock := time.Now().Add(-time.Hour).Truncate(time.Second)
 	q.StartAt(1001, func() time.Time { clock = clock.Add(time.Second); return clock })
 	var orders []int64
-	for _, name := range []string{"#1001", "#1002"} {
+	for _, name := range []string{"#1001", "#1002", "#1003"} {
 		id := shop.AddOrder(map[string]any{
 			"name": name, "email": "Ada@Example.com", "created_at": "2026-11-05T09:30:00-04:00",
 			"subtotal_price": "420.00", "currency": "usd", "line_items": []any{map[string]any{"sku": "M-1", "quantity": 2, "price": "210.00"}},
@@ -161,45 +162,108 @@ func TestSweepFindsDeletionsChangeDataCaptureCannotShow(t *testing.T) {
 		orders = append(orders, id)
 	}
 	receipt := func(order int64) string { return q.ReceiptByDocNumber(fmt.Sprintf("SHOP%d", order))["Id"].(string) }
-	old, recent := receipt(orders[0]), receipt(orders[1])
+	old, read, late := receipt(orders[0]), receipt(orders[1]), receipt(orders[2])
 
 	g := deleted()
 	g.sweeps = true
 	at := time.Now()
 	g.now = func() time.Time { return at }
+	round := func(n int) []RunInput {
+		t.Helper()
+		at = at.Add(7 * time.Hour)
+		return g.dispatch()
+	}
 	q.Delete(old)
 	q.Forget(old) // its deletion is beyond change data capture
-	runs := g.dispatch()
-	if len(runs) != 1 || runs[0].Event.ID != old {
-		t.Fatalf("runs = %+v", runs)
+	// Deleted just now: change data capture holds it back for its settle.
+	q.StartAt(2001, time.Now)
+	q.Delete(late)
+	if runs := g.dispatch(); len(runs) != 0 {
+		t.Fatalf("first round: %+v (a receipt found gone once waits for the next round)", runs)
 	}
-	if res, err, _ := g.run(runs[0]); err != nil || len(res.Writes) != 1 {
+	if runs := g.dispatch(); len(runs) != 0 {
+		t.Fatalf("swept again before its period: %d runs", len(runs))
+	}
+	// Change data capture now reports the late deletion, as it happened.
+	happened := time.Now().Add(-30 * time.Minute).Truncate(time.Second)
+	q.Restamp(late, happened)
+	q.StartAt(3001, func() time.Time { return happened.Add(time.Second) })
+	q.Delete(read)
+	runs := round(2)
+	byID := map[string]RunInput{}
+	for _, in := range runs {
+		byID[in.Event.ID] = in
+	}
+	if len(runs) != 3 || byID[old].Event.ID == "" || byID[read].Event.ID == "" || byID[late].Event.ID == "" {
+		t.Fatalf("second round: %+v", runs)
+	}
+	if !strings.Contains(string(byID[late].Event.Payload), happened.UTC().Format("2006-01-02T15:04:05")) {
+		t.Fatalf("the late deletion was started by the sweep, not by its own event: %s", byID[late].Event.Payload)
+	}
+	if res, err, _ := g.run(byID[old]); err != nil || len(res.Writes) != 1 {
 		t.Fatalf("swept deletion: %+v, %v", res, err)
 	}
 	want := "ERP order deleted in QuickBooks Online on " + time.Now().UTC().Format("2006-01-02")
 	if got := shop.Order(orders[0])["note"]; got != want {
 		t.Fatalf("Shopify note = %v, want %q", got, want)
 	}
-	if again := g.dispatch(); len(again) != 0 {
-		t.Fatalf("swept again before its period: %d runs", len(again))
+	// Every receipt was started once: nothing is asked or started again,
+	// whatever became of those runs (one a person rejects stays rejected).
+	asked := q.Requests["GET query ids"]
+	if runs := round(3); len(runs) != 0 || q.Requests["GET query ids"] != asked {
+		t.Fatalf("third round: %d runs, %d queries", len(runs), q.Requests["GET query ids"]-asked)
+	}
+}
+
+// A sweep spreads over passes, a few batches each, so a large one never
+// holds up other events; a failed one is tried again after a while, from
+// where it stopped, not on every pass from the start.
+func TestSweepPacesItselfAndBacksOff(t *testing.T) {
+	f, _, q, deleted, _ := newQuickBooksFixturesRW(t)
+	ctx := context.Background()
+	for i := 0; i < 2500; i++ { // 25 batches of 100
+		if err := f.store.PutXref(ctx, "SalesOrder", "quickbooks", fmt.Sprintf("%06d", i), "1"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	g := deleted()
+	g.sweeps = true
+	at := time.Now()
+	g.now = func() time.Time { return at }
+	queries := func() int { return q.Requests["GET query ids"] }
+	g.dispatch()
+	if n := queries(); n != sweepBatchesPerPass {
+		t.Fatalf("first pass: %d queries, want %d", n, sweepBatchesPerPass)
+	}
+	g.dispatch()
+	g.dispatch() // the round ends here: 25 batches
+	if n := queries(); n != 25 {
+		t.Fatalf("three passes: %d queries, want 25", n)
+	}
+	g.dispatch()
+	if n := queries(); n != 25 {
+		t.Fatalf("a pass before the next round: %d queries", n)
 	}
 
-	// Both ways at once: one run.
-	q.Delete(recent)
+	// The next round fails on its second batch (QuickBooks refuses), and is
+	// tried again only after sweepRetry, from that batch.
 	at = at.Add(7 * time.Hour)
-	asked := q.Requests["GET query ids"]
-	runs = g.dispatch()
-	if len(runs) != 1 || runs[0].Event.ID != recent {
-		t.Fatalf("a deletion read and swept: %+v", runs)
+	q.FailQueriesAfter(1)
+	if _, err := g.tryDispatch(); err == nil || !strings.Contains(err.Error(), "#sweep") {
+		t.Fatalf("failing pass: %v", err)
 	}
-	if n := q.Requests["GET query ids"] - asked; n != 1 {
-		t.Fatalf("%d sweep queries, want 1 (the receipt found gone is not asked about again)", n)
+	if n := queries(); n != 27 {
+		t.Fatalf("failing pass: %d queries, want 27", n)
 	}
-	// Both receipts are found gone now: the next sweep asks nothing.
-	at = at.Add(7 * time.Hour)
-	asked = q.Requests["GET query ids"]
-	if runs := g.dispatch(); len(runs) != 0 || q.Requests["GET query ids"] != asked {
-		t.Fatalf("third sweep: %d runs, %d queries", len(runs), q.Requests["GET query ids"]-asked)
+	g.dispatch()
+	if n := queries(); n != 27 {
+		t.Fatalf("a pass right after a failure asked again: %d queries", n)
+	}
+	q.FailQueriesAfter(-1)
+	at = at.Add(sweepRetry)
+	g.dispatch()
+	if n := queries(); n != 37 {
+		t.Fatalf("retry: %d queries, want 37 (from the failed batch on)", n)
 	}
 }
 
@@ -224,6 +288,10 @@ func TestSweepFindsExactDeletionsTheSyncAPINoLongerLists(t *testing.T) {
 	x.Purge(order)
 	at := time.Now().Add(7 * time.Hour)
 	g.now = func() time.Time { return at }
+	if runs := g.dispatch(); len(runs) != 0 {
+		t.Fatalf("found gone once: %d runs", len(runs))
+	}
+	at = at.Add(7 * time.Hour)
 	runs := g.dispatch()
 	if len(runs) != 1 || runs[0].Event.ID != order {
 		t.Fatalf("runs = %+v", runs)
@@ -262,6 +330,10 @@ func TestSweepFindsOdooOrdersDeletedUnseen(t *testing.T) {
 	}
 	at := time.Now().Add(7 * time.Hour)
 	g.now = func() time.Time { return at }
+	if runs := g.dispatch(); len(runs) != 0 {
+		t.Fatalf("found gone once: %d runs", len(runs))
+	}
+	at = at.Add(7 * time.Hour)
 	runs := g.dispatch()
 	if len(runs) != 1 || runs[0].Event.ID != fmt.Sprint(order) {
 		t.Fatalf("runs = %+v", runs)
@@ -273,4 +345,28 @@ func TestSweepFindsOdooOrdersDeletedUnseen(t *testing.T) {
 	if got := shop.Order(id)["note"]; got != want {
 		t.Fatalf("Shopify note = %v, want %q", got, want)
 	}
+}
+
+// A saga removes a write's link before undoing it, so nothing sees the
+// record gone while its link still leads back. When the undo fails, the
+// write stands, and its link is made again.
+func TestFailedUndoKeepsTheLink(t *testing.T) {
+	f, shop, q, _, _ := newQuickBooksFixturesRW(t)
+	f.mock = func(env *testsuite.TestWorkflowEnvironment) {
+		env.OnActivity(f.rt.Activities.Compensate, mock.Anything, mock.Anything).Return(
+			temporal.NewNonRetryableApplicationError("QuickBooks refused the void", ErrTypeInvalid, nil))
+	}
+	id := shop.AddOrder(map[string]any{
+		"name": "#1001", "email": "Ada@Example.com", "created_at": "2026-11-05T09:30:00-04:00",
+		"subtotal_price": "235.00", "currency": "usd", "line_items": []any{map[string]any{"sku": "M-2", "quantity": 1, "price": "235.00"}},
+	})
+	shop.FailUpdates = true
+	_, err, _ := f.run(f.dispatch()[0], approve("04-write"))
+	if errType(err) != ErrTypeCompensationFailed {
+		t.Fatalf("err = %v (%s)", err, errType(err))
+	}
+	if r := q.ReceiptByDocNumber(fmt.Sprintf("SHOP%d", id)); r == nil || r["PrivateNote"] == "Voided" {
+		t.Fatalf("the receipt should stand: %v", r)
+	}
+	f.linked("quickbooks", id)
 }

@@ -259,19 +259,27 @@ func (r *recorder) Start(_ context.Context, id string, in RunInput) error {
 
 func (f *fixture) dispatch() []RunInput {
 	f.t.Helper()
+	out, err := f.tryDispatch()
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return out
+}
+
+// tryDispatch is dispatch that returns the pass's error.
+func (f *fixture) tryDispatch() ([]RunInput, error) {
+	f.t.Helper()
 	rec := &recorder{}
 	d := &Dispatcher{Runtime: f.rt, Cursors: f.store, Starter: rec, Now: f.now}
 	if f.sweeps {
 		d.Links = f.store
 	}
-	if _, err := d.Poll(context.Background()); err != nil {
-		f.t.Fatal(err)
-	}
+	_, err := d.Poll(context.Background())
 	var out []RunInput
 	for _, id := range rec.ids {
 		out = append(out, rec.runs[id])
 	}
-	return out
+	return out, err
 }
 
 // run executes one workflow in Temporal's test environment, sending the

@@ -48,6 +48,21 @@ func (s TemporalStarter) Start(ctx context.Context, id string, in RunInput) erro
 	return err
 }
 
+// StartNew starts the run unless a run with this ID ever ran, failed ones
+// included: a sweep starts a deletion's run only when its own event never
+// did, and a run a person rejected stays rejected.
+func (s TemporalStarter) StartNew(ctx context.Context, id string, in RunInput) error {
+	in.TaskQueue = s.TaskQueue
+	opts := s.options(id)
+	opts.WorkflowIDReusePolicy = enums.WORKFLOW_ID_REUSE_POLICY_REJECT_DUPLICATE
+	_, err := s.Client.ExecuteWorkflow(ctx, opts, WorkflowName, in)
+	var already *serviceerror.WorkflowExecutionAlreadyStarted
+	if errors.As(err, &already) {
+		return nil
+	}
+	return err
+}
+
 func (s TemporalStarter) options(id string) client.StartWorkflowOptions {
 	return client.StartWorkflowOptions{
 		ID:                       id,

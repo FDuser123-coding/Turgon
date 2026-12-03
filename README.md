@@ -716,10 +716,18 @@ which is not a deletion.
 - **The sweep (`sweep`, a new `rest` event setting):** every 6 hours the worker looks up the
   receipts Turgon linked, 100 at a time
   (`select Id from SalesReceipt where Id in (…)`).
-  - **A receipt that is gone** starts `SalesReceipt.Deleted` as change data capture would have
-    reported it. It carries the time it was found gone, so the note gives that day.
-  - **Only once:** the event's ID is the receipt's, so a deletion both read and swept starts one
-    run. A receipt found gone is not asked about again (`turgon_swept`).
+  - **A receipt gone two rounds running** starts `SalesReceipt.Deleted` as change data capture
+    would have reported it. It carries the time it was found gone, so the note gives that day.
+    - Found gone once, a receipt only waits for the next round. Meanwhile change data capture
+      may still report it, once its `settle` minute has passed, or once a poll that failed works
+      again. Its own event then starts its run with the time it was deleted.
+  - **Only once:** a receipt whose own event started a run is never started by the sweep,
+    whatever became of that run: one a person rejected stays rejected. A receipt started either
+    way is not asked about again (`turgon_swept`). A sweep's run also starts only if no run with
+    its ID ever ran, failed ones included.
+  - **Paced:** a dispatcher pass reads at most 10 batches, and the next pass carries on from
+    there, so a large sweep never holds up the other workflows' events. A sweep that fails is
+    tried again 10 minutes later (or after its period, if shorter), from the batch that failed.
   - **What a sweep needs:**
     - an `entity` whose links name the records;
     - `every` (a minute or more);
@@ -733,9 +741,11 @@ which is not a deletion.
     - The event must not be versioned.
   - **Exact Online and Odoo sweep too,** in their own sections below. Xero's voided invoices
     need no sweep (see its section).
-  - **Where it runs:** the dispatcher sweeps after it reads events, so a deletion the source
-    still reports starts with the time it happened. The last sweep's time is kept with the
-    cursors, so a restarted worker does not sweep again before its period.
+  - **Where it runs:** the dispatcher sweeps after it reads events. Each sweep's progress, when
+    it is next due and where its round stopped, is kept in `turgon_sweeps`, so a restarted
+    worker carries on rather than starting over.
+  - **Records that are only hidden** do not count as gone. The Odoo sweep searches with
+    `active_test: false`, so an archived record is still there.
 - **The shared note mapping:** `deleted-sales-order-to-shopify-note` (1.1) names the ERP from the
   document's `erpSystem`. It falls back to Exact Online, whose mapping (1.1) now sets it too.
 
@@ -2840,7 +2850,10 @@ Postgres, envtest and the race detector, `govulncheck`, and a restore drill.
     object at the path is a wrong path). Each saga's engine test checks its link.
   - **An undone write loses its link.** When a saga compensates a linked write, it also removes
     the link, if it still leads to the same record. That includes a link the store took even
-    though its activity then failed. The target's event about the undo (the order
+    though its activity then failed.
+    - The link goes before the undo, so nothing (a sweep finding the record gone) sees the
+      record gone while its link still leads back.
+    - If the undo then fails, the write stands, and its link is made again. The target's event about the undo (the order
     deleted or cancelled) then finds no link, and its run ends without writing.
   - **Links are kept by connection name.** In a stack, a write through the `erp` slot links
     its order under the slot's Connection (`quickbooks`), not under `erp`. A recipe that names

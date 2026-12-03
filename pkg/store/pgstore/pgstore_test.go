@@ -320,16 +320,21 @@ func TestConcurrentDeliveriesCommitInOrder(t *testing.T) {
 }
 
 // A sweep lists the records linked under one entity and system, in order
-// and in pages, without those it found gone.
-func TestSweepLinksSkipsWhatWasFoundGone(t *testing.T) {
+// and in pages: pending ones (found gone once) included, started ones
+// left out. A pending record found there again is forgotten, and a started
+// one stays started.
+func TestSweepLinksSkipsWhatWasStarted(t *testing.T) {
 	ctx := context.Background()
 	s := newStore(t)
-	for _, id := range []string{"130", "131", "132"} {
+	for _, id := range []string{"130", "131", "132", "133"} {
 		_ = s.PutXref(ctx, "SalesOrder", "quickbooks", id, "1"+id)
 	}
 	_ = s.PutXref(ctx, "SalesOrder", "xero", "130", "x")
 	_ = s.PutXref(ctx, "Customer", "quickbooks", "1", "c")
-	if err := s.MarkSwept(ctx, "w#sweep", []string{"131"}); err != nil {
+	if err := s.MarkSwept(ctx, "w#sweep", []string{"131"}, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.MarkSwept(ctx, "w#sweep", []string{"132", "133"}, true); err != nil {
 		t.Fatal(err)
 	}
 	page, err := s.SweepLinks(ctx, "w#sweep", "SalesOrder", "quickbooks", "", 1)
@@ -337,13 +342,42 @@ func TestSweepLinksSkipsWhatWasFoundGone(t *testing.T) {
 		t.Fatalf("first page %v %v", page, err)
 	}
 	page, _ = s.SweepLinks(ctx, "w#sweep", "SalesOrder", "quickbooks", "130", 10)
-	if len(page) != 1 || page[0] != "132" {
+	if len(page) != 2 || page[0] != "132" || page[1] != "133" {
 		t.Fatalf("second page %v", page)
 	}
-	if page, _ := s.SweepLinks(ctx, "other#sweep", "SalesOrder", "quickbooks", "", 10); len(page) != 3 {
+	pending, err := s.SweepPending(ctx, "w#sweep", []string{"131", "132", "133"})
+	if err != nil || len(pending) != 2 || !pending["132"] || !pending["133"] {
+		t.Fatalf("pending %v %v", pending, err)
+	}
+	// 133 is there again; 132 is started; a started record is not made
+	// pending again.
+	if err := s.ClearPending(ctx, "w#sweep", []string{"133", "131"}); err != nil {
+		t.Fatal(err)
+	}
+	_ = s.MarkSwept(ctx, "w#sweep", []string{"132"}, false)
+	_ = s.MarkSwept(ctx, "w#sweep", []string{"131", "132"}, true)
+	if pending, _ := s.SweepPending(ctx, "w#sweep", []string{"131", "132", "133"}); len(pending) != 0 {
+		t.Fatalf("pending after: %v", pending)
+	}
+	if page, _ := s.SweepLinks(ctx, "w#sweep", "SalesOrder", "quickbooks", "", 10); len(page) != 2 || page[0] != "130" || page[1] != "133" {
+		t.Fatalf("after: %v", page)
+	}
+	if page, _ := s.SweepLinks(ctx, "other#sweep", "SalesOrder", "quickbooks", "", 10); len(page) != 4 {
 		t.Fatalf("another sweep: %v", page)
 	}
-	if err := s.MarkSwept(ctx, "w#sweep", nil); err != nil {
+	if err := s.MarkSwept(ctx, "w#sweep", nil, true); err != nil {
 		t.Fatalf("marking none: %v", err)
+	}
+
+	if _, _, found, err := s.SweepState(ctx, "w#sweep"); err != nil || found {
+		t.Fatalf("state of a new sweep: %v %v", found, err)
+	}
+	due := time.Now().Add(time.Hour).Truncate(time.Second)
+	if err := s.SetSweepState(ctx, "w#sweep", due, "132"); err != nil {
+		t.Fatal(err)
+	}
+	got, after, found, err := s.SweepState(ctx, "w#sweep")
+	if err != nil || !found || !got.Equal(due) || after != "132" {
+		t.Fatalf("state %v %q %v %v", got, after, found, err)
 	}
 }

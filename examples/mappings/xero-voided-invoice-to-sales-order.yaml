@@ -12,8 +12,9 @@ spec:
     - { target: salesOrderRef, expression: "InvoiceID",     origin: human, confidence: 1.0 }
     - { target: erpNumber,     expression: "InvoiceNumber", origin: human, confidence: 1.0 }
     - { target: erpSystem,     expression: "'Xero'",        origin: human, confidence: 1.0 }
-    # UpdatedDateUTC is a Microsoft JSON date ("/Date(1794322945192+0000)/"), UTC.
+    # UpdatedDateUTC is a Microsoft JSON date ("/Date(1794322945192+0000)/",
+    # the offset optional), UTC: its first run of digits is the time.
     - target: voidedOn
-      expression: "$substring($fromMillis($number($substringBefore($substringAfter(UpdatedDateUTC, '/Date('), '+'))), 0, 10)"
+      expression: "$substring($fromMillis($number($match(UpdatedDateUTC, /\\d+/)[0].match)), 0, 10)"
       origin: human
       confidence: 1.0

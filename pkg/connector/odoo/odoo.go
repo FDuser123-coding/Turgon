@@ -1041,7 +1041,10 @@ func (c *Conn) Missing(ctx context.Context, event string, ids []string) ([]conne
 	}
 	var recs []map[string]any
 	if err := c.call(ctx, e.Model, "search_read", map[string]any{
+		// An archived record (active false) still exists: the search
+		// must not leave it out as gone.
 		"domain": []any{[]any{"id", "in", asked}}, "fields": []string{"id"}, "limit": len(asked),
+		"context": map[string]any{"active_test": false},
 	}, &recs); err != nil {
 		return nil, err
 	}

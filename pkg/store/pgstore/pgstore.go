@@ -100,12 +100,23 @@ CREATE TABLE IF NOT EXISTS turgon_mapping_reviews (
 );
 
 -- Linked records a sweep found gone, so later sweeps do not ask about
--- them again (pkg/engine Dispatcher, connector.Sweeper).
+-- them again (pkg/engine Dispatcher, connector.Sweeper). A pending one was
+-- found gone once and is started if a later round still finds it gone;
+-- the others were started, by the sweep or by their own event.
 CREATE TABLE IF NOT EXISTS turgon_swept (
 	sweep     text NOT NULL,
 	source_id text NOT NULL,
 	found_at  timestamptz NOT NULL DEFAULT now(),
 	PRIMARY KEY (sweep, source_id)
+);
+ALTER TABLE turgon_swept ADD COLUMN IF NOT EXISTS pending boolean NOT NULL DEFAULT false;
+
+-- Each sweep's progress: when it is next due, and the source ID a round
+-- has reached ('' for a new round).
+CREATE TABLE IF NOT EXISTS turgon_sweeps (
+	sweep  text PRIMARY KEY,
+	due_at timestamptz NOT NULL,
+	after  text NOT NULL DEFAULT ''
 );
 
 -- Identity matching models trained on the deployment's own links.
@@ -343,12 +354,12 @@ func (s *Store) DeleteXref(ctx context.Context, entity, system, sourceID, master
 
 // SweepLinks lists, in order after the source ID after, up to limit IDs
 // of the records linked under (entity, system) that the sweep has not
-// found gone yet.
+// started yet (pending ones included).
 func (s *Store) SweepLinks(ctx context.Context, sweep, entity, system, after string, limit int) ([]string, error) {
 	rows, err := s.pool.Query(ctx, `
 		SELECT x.source_id FROM turgon_xref x
 		WHERE x.entity = $1 AND x.system = $2 AND x.source_id > $3
-		  AND NOT EXISTS (SELECT 1 FROM turgon_swept w WHERE w.sweep = $4 AND w.source_id = x.source_id)
+		  AND NOT EXISTS (SELECT 1 FROM turgon_swept w WHERE w.sweep = $4 AND w.source_id = x.source_id AND NOT w.pending)
 		ORDER BY x.source_id LIMIT $5`, entity, system, after, sweep, limit)
 	if err != nil {
 		return nil, err
@@ -356,9 +367,62 @@ func (s *Store) SweepLinks(ctx context.Context, sweep, entity, system, after str
 	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
-// MarkSwept records that the sweep found these linked records gone.
-func (s *Store) MarkSwept(ctx context.Context, sweep string, ids []string) error {
-	_, err := s.pool.Exec(ctx, `INSERT INTO turgon_swept (sweep, source_id) SELECT $1, unnest($2::text[]) ON CONFLICT DO NOTHING`, sweep, ids)
+// MarkSwept records records the sweep found gone: pending, to start if a
+// later round still finds them gone (a started record stays started), or
+// started.
+func (s *Store) MarkSwept(ctx context.Context, sweep string, ids []string, pending bool) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	q := `INSERT INTO turgon_swept (sweep, source_id, pending) SELECT $1, unnest($2::text[]), false
+		ON CONFLICT (sweep, source_id) DO UPDATE SET pending = false`
+	if pending {
+		q = `INSERT INTO turgon_swept (sweep, source_id, pending) SELECT $1, unnest($2::text[]), true
+			ON CONFLICT DO NOTHING`
+	}
+	_, err := s.pool.Exec(ctx, q, sweep, ids)
+	return err
+}
+
+// SweepPending reports which of ids the sweep found gone in an earlier
+// round and has not started.
+func (s *Store) SweepPending(ctx context.Context, sweep string, ids []string) (map[string]bool, error) {
+	rows, err := s.pool.Query(ctx, `SELECT source_id FROM turgon_swept WHERE sweep = $1 AND pending AND source_id = ANY($2)`, sweep, ids)
+	if err != nil {
+		return nil, err
+	}
+	found, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	out := make(map[string]bool, len(found))
+	for _, id := range found {
+		out[id] = true
+	}
+	return out, err
+}
+
+// ClearPending forgets pending records the sweep found there again.
+func (s *Store) ClearPending(ctx context.Context, sweep string, ids []string) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	_, err := s.pool.Exec(ctx, `DELETE FROM turgon_swept WHERE sweep = $1 AND pending AND source_id = ANY($2)`, sweep, ids)
+	return err
+}
+
+// SweepState is when a sweep is next due and where its round stopped;
+// found is false for a sweep that never ran.
+func (s *Store) SweepState(ctx context.Context, sweep string) (due time.Time, after string, found bool, err error) {
+	err = s.pool.QueryRow(ctx, `SELECT due_at, after FROM turgon_sweeps WHERE sweep = $1`, sweep).Scan(&due, &after)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return time.Time{}, "", false, nil
+	}
+	return due, after, err == nil, err
+}
+
+// SetSweepState records when a sweep is next due and where its round
+// stopped.
+func (s *Store) SetSweepState(ctx context.Context, sweep string, due time.Time, after string) error {
+	_, err := s.pool.Exec(ctx, `INSERT INTO turgon_sweeps (sweep, due_at, after) VALUES ($1, $2, $3)
+		ON CONFLICT (sweep) DO UPDATE SET due_at = $2, after = $3`, sweep, due, after)
 	return err
 }
 

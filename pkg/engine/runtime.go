@@ -222,13 +222,28 @@ type Dispatcher struct {
 	lastPolled map[string]time.Time
 }
 
-// SweepStore lists the records Turgon linked, for sweeps (pgstore.Store).
+// SweepStore keeps what sweeps need: the records Turgon linked, those
+// found gone, and each sweep's progress (pgstore.Store).
 type SweepStore interface {
 	// SweepLinks lists up to limit IDs after after, in order, of records
-	// linked under (entity, system) that the sweep has not found gone.
+	// linked under (entity, system) that the sweep has not started.
 	SweepLinks(ctx context.Context, sweep, entity, system, after string, limit int) ([]string, error)
-	// MarkSwept records that the sweep found these records gone.
-	MarkSwept(ctx context.Context, sweep string, ids []string) error
+	// MarkSwept records records found gone: pending, or started.
+	MarkSwept(ctx context.Context, sweep string, ids []string, pending bool) error
+	// SweepPending reports which of ids an earlier round found gone.
+	SweepPending(ctx context.Context, sweep string, ids []string) (map[string]bool, error)
+	// ClearPending forgets pending records found there again.
+	ClearPending(ctx context.Context, sweep string, ids []string) error
+	// SweepState and SetSweepState keep when a sweep is next due and where
+	// its round stopped.
+	SweepState(ctx context.Context, sweep string) (due time.Time, after string, found bool, err error)
+	SetSweepState(ctx context.Context, sweep string, due time.Time, after string) error
+}
+
+// NewStarter is implemented by starters that can refuse an ID that ever
+// ran, failed runs included (TemporalStarter).
+type NewStarter interface {
+	StartNew(ctx context.Context, id string, in RunInput) error
 }
 
 // RunID is the workflow ID for an event.
@@ -313,60 +328,127 @@ func (d *Dispatcher) Poll(ctx context.Context) (int, error) {
 	return started, errors.Join(errs...)
 }
 
-// sweep asks, once every period the source sets, which of the records
-// Turgon linked for a workflow's trigger the source no longer has, and
-// starts the workflow for each one gone, as its event would have. The
-// run ID is the event's, so a deletion both read and swept starts one
-// run. Records found gone are not asked about again.
-func (d *Dispatcher) sweep(ctx context.Context, wf compiler.Workflow, now time.Time) (int, error) {
+// Sweep pacing: a pass reads at most sweepBatchesPerPass batches, so a
+// sweep of many records spreads over passes and never holds up the other
+// workflows' events; a failed sweep is tried again after sweepRetry (or its
+// period, if shorter), from where it stopped.
+const (
+	sweepBatchesPerPass = 10
+	sweepRetry          = 10 * time.Minute
+)
+
+// sweepName names a workflow's sweep in the store.
+func sweepName(wf compiler.Workflow) string {
+	return wf.Name + "@" + wf.Trigger.Endpoint + "/" + wf.Trigger.Event + "#sweep"
+}
+
+// sweeper returns the workflow's source as a Sweeper, when its trigger
+// sweeps and there is a store for it.
+func (d *Dispatcher) sweeper(wf compiler.Workflow) (connector.Sweeper, string, time.Duration, bool) {
 	sw, ok := d.Runtime.Sources[wf.Trigger.Endpoint].(connector.Sweeper)
 	if !ok || d.Links == nil {
-		return 0, nil
+		return nil, "", 0, false
 	}
 	entity, every, ok := sw.Sweeps(wf.Trigger.Event)
+	return sw, entity, every, ok
+}
+
+// markHandled records that a record's own event started its run, so a
+// sweep that finds the record gone does not start another.
+func (d *Dispatcher) markHandled(ctx context.Context, wf compiler.Workflow, ev connector.Event) error {
+	if _, _, _, ok := d.sweeper(wf); !ok {
+		return nil
+	}
+	return d.Links.MarkSwept(ctx, sweepName(wf), []string{connector.RecordID(ev.ID)}, false)
+}
+
+// sweep asks, once every period the source sets, which of the records
+// Turgon linked for a workflow's trigger the source no longer has. A
+// record found gone is noted; if the next round still finds it gone, and
+// its own event has not started its run meanwhile (a deletion the source
+// reports after its settle, or after a poll that failed), the sweep starts
+// the workflow for it, as its event would have. A record started either
+// way is not asked about again.
+func (d *Dispatcher) sweep(ctx context.Context, wf compiler.Workflow, now time.Time) (int, error) {
+	sw, entity, every, ok := d.sweeper(wf)
 	if !ok {
 		return 0, nil
 	}
-	name := wf.Name + "@" + wf.Trigger.Endpoint + "/" + wf.Trigger.Event + "#sweep"
-	last, err := d.Cursors.Cursor(ctx, name)
+	name := sweepName(wf)
+	due, after, found, err := d.Links.SweepState(ctx, name)
 	if err != nil {
 		return 0, err
 	}
-	if last > 0 && now.Sub(time.UnixMilli(last)) < every {
+	if found && now.Before(due) {
 		return 0, nil
 	}
 	system := compiler.SystemOf(wf.Trigger.System, wf.Trigger.Endpoint)
 	batch := sw.SweepBatch(wf.Trigger.Event)
-	started, after := 0, ""
-	for {
+	started := 0
+	fail := func(err error) (int, error) {
+		retry := min(every, sweepRetry)
+		if serr := d.Links.SetSweepState(ctx, name, now.Add(retry), after); serr != nil {
+			err = errors.Join(err, serr)
+		}
+		return started, fmt.Errorf("%s: %w", name, err)
+	}
+	for i := 0; i < sweepBatchesPerPass; i++ {
 		ids, err := d.Links.SweepLinks(ctx, name, entity, system, after, batch)
 		if err != nil {
-			return started, fmt.Errorf("%s: %w", name, err)
+			return fail(err)
 		}
 		if len(ids) == 0 {
-			break
+			// The round is over: the next is due a period from now.
+			return started, d.Links.SetSweepState(ctx, name, now.Add(every), "")
 		}
 		gone, err := sw.Missing(ctx, wf.Trigger.Event, ids)
 		if err != nil {
-			return started, fmt.Errorf("%s: %w", name, err)
+			return fail(err)
 		}
-		var swept []string
+		isGone := map[string]bool{}
+		var goneIDs []string
 		for _, ev := range gone {
+			isGone[ev.ID], goneIDs = true, append(goneIDs, ev.ID)
+		}
+		var present []string
+		for _, id := range ids {
+			if !isGone[id] {
+				present = append(present, id)
+			}
+		}
+		if err := d.Links.ClearPending(ctx, name, present); err != nil {
+			return fail(err)
+		}
+		pending, err := d.Links.SweepPending(ctx, name, goneIDs)
+		if err != nil {
+			return fail(err)
+		}
+		var noted []string
+		for _, ev := range gone {
+			if !pending[ev.ID] {
+				noted = append(noted, ev.ID)
+				continue
+			}
 			in := RunInput{SpecDigest: d.Runtime.Spec.Metadata.Digest, Workflow: wf, Event: ev, ApprovalTimeout: d.ApprovalTimeout}
-			if err := d.Starter.Start(ctx, RunID(wf.Name, ev), in); err != nil {
-				_ = d.Links.MarkSwept(ctx, name, swept)
-				return started, fmt.Errorf("%s: start %s: %w", name, ev.ID, err)
+			start := d.Starter.Start
+			if ns, ok := d.Starter.(NewStarter); ok {
+				start = ns.StartNew
+			}
+			if err := start(ctx, RunID(wf.Name, ev), in); err != nil {
+				return fail(fmt.Errorf("start %s: %w", ev.ID, err))
 			}
 			started++
-			swept = append(swept, ev.ID)
+			if err := d.Links.MarkSwept(ctx, name, []string{ev.ID}, false); err != nil {
+				return fail(err)
+			}
 		}
-		if err := d.Links.MarkSwept(ctx, name, swept); err != nil {
-			return started, fmt.Errorf("%s: %w", name, err)
+		if err := d.Links.MarkSwept(ctx, name, noted, true); err != nil {
+			return fail(err)
 		}
 		after = ids[len(ids)-1]
 	}
-	// The next sweep is due a period after this one finished.
-	return started, d.Cursors.SetCursor(ctx, name, now.UnixMilli())
+	// More to read: the next pass carries on from here.
+	return started, d.Links.SetSweepState(ctx, name, now, after)
 }
 
 // polled records a poll of a workflow's source.
@@ -439,6 +521,9 @@ func (d *Dispatcher) drain(ctx context.Context, wf compiler.Workflow, cursor str
 			return started, fmt.Errorf("%s: start %s: %w", cursor, ev.ID, err) // keep the cursor before it
 		}
 		started++
+		if err := d.markHandled(ctx, wf, ev); err != nil {
+			return started, fmt.Errorf("%s: %w", cursor, err)
+		}
 		if err := d.Cursors.SetCursor(ctx, cursor, ev.Position); err != nil {
 			return started, err
 		}
