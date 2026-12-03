@@ -80,6 +80,25 @@ type Sweeper interface {
 	Missing(ctx context.Context, event string, ids []string) ([]Event, error)
 }
 
+// SweepStatus is how a sweep stands, for the console and `turgon sweeps`.
+type SweepStatus struct {
+	// Sweep names it: workflow@endpoint/event#sweep.
+	Sweep string `json:"sweep"`
+	// Due is when the next pass works on it; InRound, whether a round is
+	// under way (it stopped after a pass's batches, or after an error).
+	Due     time.Time `json:"due"`
+	InRound bool      `json:"inRound"`
+	// LastRound is when the last round ended, if one did.
+	LastRound *time.Time `json:"lastRound,omitempty"`
+	// Error is the last pass's error, if it failed.
+	Error string `json:"error,omitempty"`
+	// Pending are the records found gone once, to start if the next round
+	// still finds them gone; Started, those started, by the sweep or by
+	// their own event.
+	Pending int `json:"pending"`
+	Started int `json:"started"`
+}
+
 // Streamer is implemented by sources that push some events over a
 // subscription the source system keeps open (Salesforce's Pub/Sub API),
 // resuming from an opaque position of the system's own rather than an

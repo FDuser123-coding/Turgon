@@ -1,7 +1,7 @@
 import { useCallback, useState } from "react";
 import { api } from "../api";
 import { Empty, ErrorBanner, Json, Link, Pill, Status } from "../components";
-import { ago, display, duration } from "../format";
+import { ago, display, duration, until } from "../format";
 import { refreshAll, usePoll, useSearch } from "../hooks";
 import type { User } from "../types";
 
@@ -72,7 +72,71 @@ export function Runs() {
         </table>
           </div>
       )}
+      <Sweeps />
     </section>
+  );
+}
+
+// Sweeps look up now and then the records Turgon linked, for deletions the
+// source cannot always report; a record gone two rounds running starts the
+// deletion recipe.
+function Sweeps() {
+  const { data, error } = usePoll(api.sweeps);
+  if (!error && (!data || data.length === 0)) return null;
+  return (
+    <>
+      <h2>Sweeps</h2>
+      <p className="muted">
+        Each looks up the records Turgon linked, for deletions its source cannot always report. A record found gone is
+        pending; if the next round still finds it gone, and its own event has not started a run meanwhile, the sweep
+        starts the deletion recipe for it.
+      </p>
+      <ErrorBanner error={error} />
+      {data && data.length > 0 && (
+        <div className="table-wrap">
+          <table className="list">
+            <thead>
+              <tr>
+                <th>Workflow</th>
+                <th>Found gone</th>
+                <th className="hide-sm">Last round</th>
+                <th>Next</th>
+              </tr>
+            </thead>
+            <tbody>
+              {data.map((s) => (
+                <tr key={s.sweep}>
+                  <td>
+                    <Link to={`/runs?flow=${encodeURIComponent(s.workflow)}`} className="mono">
+                      {s.workflow}
+                    </Link>
+                    <div className="muted small">
+                      {s.endpoint} · {s.event}
+                    </div>
+                    {s.error && <div className="small text-bad">{s.error}</div>}
+                  </td>
+                  <td>
+                    {s.started} started
+                    {s.pending > 0 && (
+                      <>
+                        {" "}
+                        <Pill tone="info">{s.pending} pending</Pill>
+                      </>
+                    )}
+                  </td>
+                  <td className="hide-sm" title={s.lastRound}>
+                    {s.lastRound ? ago(s.lastRound) : "—"}
+                  </td>
+                  <td title={s.due}>
+                    {s.error ? <Pill tone="warn">retry {until(s.due)}</Pill> : s.inRound ? "in a round" : until(s.due)}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </>
   );
 }
 

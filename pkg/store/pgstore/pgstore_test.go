@@ -373,11 +373,38 @@ func TestSweepLinksSkipsWhatWasStarted(t *testing.T) {
 		t.Fatalf("state of a new sweep: %v %v", found, err)
 	}
 	due := time.Now().Add(time.Hour).Truncate(time.Second)
-	if err := s.SetSweepState(ctx, "w#sweep", due, "132"); err != nil {
+	if err := s.SetSweepState(ctx, "w#sweep", due, "132", "", false); err != nil {
 		t.Fatal(err)
 	}
 	got, after, found, err := s.SweepState(ctx, "w#sweep")
 	if err != nil || !found || !got.Equal(due) || after != "132" {
 		t.Fatalf("state %v %q %v %v", got, after, found, err)
+	}
+
+	// The console's view: a round under way with its last error, then one
+	// ended; the records it found gone, pending and started.
+	if err := s.SetSweepState(ctx, "w#sweep", due, "132", "HTTP 429", false); err != nil {
+		t.Fatal(err)
+	}
+	sts, err := s.SweepStatuses(ctx)
+	if err != nil || len(sts) != 1 {
+		t.Fatalf("statuses %+v %v", sts, err)
+	}
+	st := sts[0]
+	if st.Sweep != "w#sweep" || !st.InRound || st.Error != "HTTP 429" || st.LastRound != nil || st.Pending != 0 || st.Started != 2 {
+		t.Fatalf("status during a round: %+v", st)
+	}
+	_ = s.MarkSwept(ctx, "w#sweep", []string{"133"}, true)
+	if err := s.SetSweepState(ctx, "w#sweep", due, "", "", true); err != nil {
+		t.Fatal(err)
+	}
+	sts, _ = s.SweepStatuses(ctx)
+	if st := sts[0]; st.InRound || st.Error != "" || st.LastRound == nil || st.Pending != 1 || st.Started != 2 {
+		t.Fatalf("status after a round: %+v", st)
+	}
+	// A pass that carries on keeps the last round's end.
+	_ = s.SetSweepState(ctx, "w#sweep", due, "130", "", false)
+	if sts, _ = s.SweepStatuses(ctx); sts[0].LastRound == nil {
+		t.Fatal("a pass in a round forgot when the last round ended")
 	}
 }

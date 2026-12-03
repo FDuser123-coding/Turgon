@@ -52,6 +52,22 @@ export interface HeldRequest {
   orphaned: boolean;
 }
 
+// How a sweep stands (console.Sweep): it looks up now and then the records
+// Turgon linked, and starts the deletion event for those gone two rounds
+// running.
+export interface Sweep {
+  sweep: string;
+  workflow: string;
+  endpoint: string;
+  event: string;
+  due: string;
+  inRound: boolean;
+  lastRound?: string;
+  error?: string;
+  pending: number;
+  started: number;
+}
+
 export interface RunSummary {
   id: string;
   runId: string;

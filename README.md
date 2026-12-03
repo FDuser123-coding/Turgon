@@ -744,6 +744,10 @@ which is not a deletion.
   - **Where it runs:** the dispatcher sweeps after it reads events. Each sweep's progress, when
     it is next due and where its round stopped, is kept in `turgon_sweeps`, so a restarted
     worker carries on rather than starting over.
+  - **Watching them:** the console's Runs page lists the sweeps, and so does `turgon sweeps`. Each
+    shows its workflow and event, the records pending and started, when its last round ended,
+    when it is next due (or that a round is under way), and its last pass's error until a pass
+    works again.
   - **Records that are only hidden** do not count as gone. The Odoo sweep searches with
     `active_test: false`, so an archived record is still there.
 - **The shared note mapping:** `deleted-sales-order-to-shopify-note` (1.1) names the ERP from the

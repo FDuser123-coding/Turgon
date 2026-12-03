@@ -13,6 +13,19 @@ export function ago(iso: string | undefined, now: Date = new Date()): string {
   return `${Math.round(h / 24)} days ago`;
 }
 
+// until says how far ahead a time is ("in 5 min"), or "now" once it passed.
+export function until(iso: string | undefined, now: Date = new Date()): string {
+  if (!iso) return "";
+  const s = Math.round((new Date(iso).getTime() - now.getTime()) / 1000);
+  if (s <= 0) return "now";
+  if (s < 60) return `in ${s}s`;
+  const m = Math.round(s / 60);
+  if (m < 60) return `in ${m} min`;
+  const h = Math.round(m / 60);
+  if (h < 48) return `in ${h} h`;
+  return `in ${Math.round(h / 24)} days`;
+}
+
 export function duration(start: string, end?: string, now: Date = new Date()): string {
   const ms = (end ? new Date(end) : now).getTime() - new Date(start).getTime();
   if (ms < 1000) return `${Math.max(ms, 0)} ms`;

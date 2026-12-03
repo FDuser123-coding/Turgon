@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ago, breaks, duration, flags, toPreview, values, where } from "./format";
+import { ago, breaks, duration, flags, toPreview, until, values, where } from "./format";
 
 describe("toPreview", () => {
   it("lists the row of a rolled-back insert", () => {
@@ -63,5 +63,19 @@ describe("metadata changes", () => {
     expect(flags({ name: "tags", type: "", required: true, requiredBy: "operation update-order was refused without it on 2026-11-01" })).toEqual([
       "required (learned from a refused write)",
     ]);
+  });
+});
+
+describe("until", () => {
+  const now = new Date("2026-12-03T12:00:00Z");
+  it("says how far ahead a time is", () => {
+    expect(until("2026-12-03T12:00:30Z", now)).toBe("in 30s");
+    expect(until("2026-12-03T12:05:00Z", now)).toBe("in 5 min");
+    expect(until("2026-12-03T18:00:00Z", now)).toBe("in 6 h");
+    expect(until("2026-12-06T12:00:00Z", now)).toBe("in 3 days");
+  });
+  it("says now once the time has passed", () => {
+    expect(until("2026-12-03T11:59:00Z", now)).toBe("now");
+    expect(until(undefined, now)).toBe("");
   });
 });

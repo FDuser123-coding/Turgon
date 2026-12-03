@@ -118,6 +118,9 @@ CREATE TABLE IF NOT EXISTS turgon_sweeps (
 	due_at timestamptz NOT NULL,
 	after  text NOT NULL DEFAULT ''
 );
+-- The last pass's error, and when the last round ended, for the console.
+ALTER TABLE turgon_sweeps ADD COLUMN IF NOT EXISTS last_error text NOT NULL DEFAULT '';
+ALTER TABLE turgon_sweeps ADD COLUMN IF NOT EXISTS round_done_at timestamptz;
 
 -- Identity matching models trained on the deployment's own links.
 CREATE TABLE IF NOT EXISTS turgon_match_models (
@@ -418,12 +421,32 @@ func (s *Store) SweepState(ctx context.Context, sweep string) (due time.Time, af
 	return due, after, err == nil, err
 }
 
-// SetSweepState records when a sweep is next due and where its round
-// stopped.
-func (s *Store) SetSweepState(ctx context.Context, sweep string, due time.Time, after string) error {
-	_, err := s.pool.Exec(ctx, `INSERT INTO turgon_sweeps (sweep, due_at, after) VALUES ($1, $2, $3)
-		ON CONFLICT (sweep) DO UPDATE SET due_at = $2, after = $3`, sweep, due, after)
+// SetSweepState records when a sweep is next due, where its round
+// stopped (” when it ended), the pass's error (” when it worked), and
+// whether the pass ended a round.
+func (s *Store) SetSweepState(ctx context.Context, sweep string, due time.Time, after, lastErr string, roundDone bool) error {
+	_, err := s.pool.Exec(ctx, `INSERT INTO turgon_sweeps (sweep, due_at, after, last_error, round_done_at)
+		VALUES ($1, $2, $3, $4, CASE WHEN $5 THEN now() END)
+		ON CONFLICT (sweep) DO UPDATE SET due_at = $2, after = $3, last_error = $4,
+			round_done_at = CASE WHEN $5 THEN now() ELSE turgon_sweeps.round_done_at END`, sweep, due, after, lastErr, roundDone)
 	return err
+}
+
+// SweepStatuses lists every sweep that ran, with its records found gone.
+func (s *Store) SweepStatuses(ctx context.Context) ([]connector.SweepStatus, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT s.sweep, s.due_at, s.after <> '', s.round_done_at, s.last_error,
+			count(w.source_id) FILTER (WHERE w.pending), count(w.source_id) FILTER (WHERE NOT w.pending)
+		FROM turgon_sweeps s LEFT JOIN turgon_swept w ON w.sweep = s.sweep
+		GROUP BY s.sweep ORDER BY s.sweep`)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (connector.SweepStatus, error) {
+		var st connector.SweepStatus
+		err := row.Scan(&st.Sweep, &st.Due, &st.InRound, &st.LastRound, &st.Error, &st.Pending, &st.Started)
+		return st, err
+	})
 }
 
 // MoveXref moves a source record's link, with its attributes, from one
