@@ -867,6 +867,14 @@ which is not a deletion.
     shows its workflow and event, the records pending, started and skipped (gone another way,
     such as a posted order), when its last round ended, when it is next due (or that a round is
     under way), and its last pass's error until a pass works again.
+  - **Their last 14 days:** each pass is logged in `turgon_sweep_passes`, kept 14 days. It records
+    the records asked about, those found gone for the first time, started or skipped, and the
+    error. Under each sweep, the Runs page charts them by UTC day:
+    - stacked bars of started, skipped and found gone;
+    - a tick on a day whose passes found nothing;
+    - a cross under a day with a failed pass.
+    Hovering a day shows its numbers, and a table view lists them. `GET /api/sweeps` returns
+    the days as `history`.
   - **Records that are only hidden** do not count as gone. The Odoo sweep searches with
     `active_test: false`, so an archived record is still there.
 - **The shared note mapping:** `deleted-sales-order-to-shopify-note` (1.1) names the ERP from the

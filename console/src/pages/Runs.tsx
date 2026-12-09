@@ -1,8 +1,9 @@
-import { useCallback, useState } from "react";
+import { Fragment, useCallback, useState } from "react";
 import { api } from "../api";
 import { Empty, ErrorBanner, Json, Link, Pill, Status } from "../components";
 import { ago, display, duration, until } from "../format";
 import { refreshAll, usePoll, useSearch } from "../hooks";
+import { SweepChart, SweepLegend } from "../SweepChart";
 import type { User } from "../types";
 
 // Runs in these states can be started again (console.Retryable).
@@ -92,6 +93,7 @@ function Sweeps() {
         starts the deletion recipe for it.
       </p>
       <ErrorBanner error={error} />
+      {data && data.length > 0 && <SweepLegend />}
       {data && data.length > 0 && (
         <div className="table-wrap">
           <table className="list">
@@ -105,38 +107,45 @@ function Sweeps() {
             </thead>
             <tbody>
               {data.map((s) => (
-                <tr key={s.sweep}>
-                  <td>
-                    <Link to={`/runs?flow=${encodeURIComponent(s.workflow)}`} className="mono">
-                      {s.workflow}
-                    </Link>
-                    <div className="muted small">
-                      {s.endpoint} · {s.event}
-                    </div>
-                    {s.error && <div className="small text-bad">{s.error}</div>}
-                  </td>
-                  <td>
-                    {s.started} started
-                    {s.skipped > 0 && (
-                      <span className="muted" title="Gone another way than the event reports (an order posted as an invoice): no run">
-                        {" "}
-                        · {s.skipped} skipped
-                      </span>
-                    )}
-                    {s.pending > 0 && (
-                      <>
-                        {" "}
-                        <Pill tone="info">{s.pending} pending</Pill>
-                      </>
-                    )}
-                  </td>
-                  <td className="hide-sm" title={s.lastRound}>
-                    {s.lastRound ? ago(s.lastRound) : "—"}
-                  </td>
-                  <td title={s.due}>
-                    {s.error ? <Pill tone="warn">retry {until(s.due)}</Pill> : s.inRound ? "in a round" : until(s.due)}
-                  </td>
-                </tr>
+                <Fragment key={s.sweep}>
+                  <tr className="no-rule">
+                    <td>
+                      <Link to={`/runs?flow=${encodeURIComponent(s.workflow)}`} className="mono">
+                        {s.workflow}
+                      </Link>
+                      <div className="muted small">
+                        {s.endpoint} · {s.event}
+                      </div>
+                      {s.error && <div className="small text-bad">{s.error}</div>}
+                    </td>
+                    <td>
+                      {s.started} started
+                      {s.skipped > 0 && (
+                        <span className="muted" title="Gone another way than the event reports (an order posted as an invoice): no run">
+                          {" "}
+                          · {s.skipped} skipped
+                        </span>
+                      )}
+                      {s.pending > 0 && (
+                        <>
+                          {" "}
+                          <Pill tone="info">{s.pending} pending</Pill>
+                        </>
+                      )}
+                    </td>
+                    <td className="hide-sm" title={s.lastRound}>
+                      {s.lastRound ? ago(s.lastRound) : "—"}
+                    </td>
+                    <td title={s.due}>
+                      {s.error ? <Pill tone="warn">retry {until(s.due)}</Pill> : s.inRound ? "in a round" : until(s.due)}
+                    </td>
+                  </tr>
+                  <tr>
+                    <td colSpan={4}>
+                      <SweepChart history={s.history ?? []} />
+                    </td>
+                  </tr>
+                </Fragment>
               ))}
             </tbody>
           </table>

@@ -125,6 +125,18 @@ CREATE TABLE IF NOT EXISTS turgon_sweeps (
 ALTER TABLE turgon_sweeps ADD COLUMN IF NOT EXISTS last_error text NOT NULL DEFAULT '';
 ALTER TABLE turgon_sweeps ADD COLUMN IF NOT EXISTS round_done_at timestamptz;
 
+-- What each sweep pass did, for the console's history; kept 14 days.
+CREATE TABLE IF NOT EXISTS turgon_sweep_passes (
+	sweep   text NOT NULL,
+	at      timestamptz NOT NULL DEFAULT now(),
+	asked   int NOT NULL,
+	found   int NOT NULL,
+	started int NOT NULL,
+	skipped int NOT NULL,
+	error   text NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS turgon_sweep_passes_at ON turgon_sweep_passes (sweep, at);
+
 -- Identity matching models trained on the deployment's own links.
 CREATE TABLE IF NOT EXISTS turgon_match_models (
 	entity     text PRIMARY KEY,
@@ -459,7 +471,43 @@ func (s *Store) SetSweepState(ctx context.Context, sweep string, due time.Time, 
 	return err
 }
 
-// SweepStatuses lists every sweep that ran, with its records found gone.
+// RecordSweepPass logs what a pass of a sweep did, and forgets the passes
+// older than connector.SweepHistoryDays.
+func (s *Store) RecordSweepPass(ctx context.Context, sweep string, p connector.SweepPass) error {
+	_, err := s.pool.Exec(ctx, `INSERT INTO turgon_sweep_passes (sweep, asked, found, started, skipped, error)
+		VALUES ($1, $2, $3, $4, $5, $6)`, sweep, p.Asked, p.Found, p.Started, p.Skipped, p.Error)
+	if err != nil {
+		return err
+	}
+	_, err = s.pool.Exec(ctx, `DELETE FROM turgon_sweep_passes WHERE sweep = $1 AND at < now() - make_interval(days => $2)`,
+		sweep, connector.SweepHistoryDays)
+	return err
+}
+
+// sweepHistory sums each sweep's passes by UTC day, over the days kept.
+func (s *Store) sweepHistory(ctx context.Context) (map[string][]connector.SweepDay, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT sweep, to_char(at AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS day, count(*),
+			sum(asked), sum(found), sum(started), sum(skipped), count(*) FILTER (WHERE error <> '')
+		FROM turgon_sweep_passes
+		WHERE at >= date_trunc('day', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' - make_interval(days => $1 - 1)
+		GROUP BY sweep, day ORDER BY sweep, day`, connector.SweepHistoryDays)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string][]connector.SweepDay{}
+	_, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (struct{}, error) {
+		var sweep string
+		var d connector.SweepDay
+		err := row.Scan(&sweep, &d.Day, &d.Passes, &d.Asked, &d.Found, &d.Started, &d.Skipped, &d.Errors)
+		out[sweep] = append(out[sweep], d)
+		return struct{}{}, err
+	})
+	return out, err
+}
+
+// SweepStatuses lists every sweep that ran, with its records found gone
+// and the history of its passes.
 func (s *Store) SweepStatuses(ctx context.Context) ([]connector.SweepStatus, error) {
 	rows, err := s.pool.Query(ctx, `
 		SELECT s.sweep, s.due_at, s.after <> '', s.round_done_at, s.last_error,
@@ -470,11 +518,25 @@ func (s *Store) SweepStatuses(ctx context.Context) ([]connector.SweepStatus, err
 	if err != nil {
 		return nil, err
 	}
-	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (connector.SweepStatus, error) {
+	sts, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (connector.SweepStatus, error) {
 		var st connector.SweepStatus
 		err := row.Scan(&st.Sweep, &st.Due, &st.InRound, &st.LastRound, &st.Error, &st.Pending, &st.Started, &st.Skipped)
 		return st, err
 	})
+	if err != nil {
+		return nil, err
+	}
+	history, err := s.sweepHistory(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for i := range sts {
+		sts[i].History = history[sts[i].Sweep]
+		if sts[i].History == nil {
+			sts[i].History = []connector.SweepDay{}
+		}
+	}
+	return sts, nil
 }
 
 // MoveXref moves a source record's link, with its attributes, from one

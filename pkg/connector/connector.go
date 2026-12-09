@@ -101,6 +101,37 @@ type SweepStatus struct {
 	Pending int `json:"pending"`
 	Started int `json:"started"`
 	Skipped int `json:"skipped"`
+	// History is what the sweep's passes did, day by day (UTC), oldest
+	// first, over the last SweepHistoryDays days; days without a pass are
+	// left out.
+	History []SweepDay `json:"history"`
+}
+
+// SweepHistoryDays is how many days of a sweep's passes are kept.
+const SweepHistoryDays = 14
+
+// SweepPass is what one pass of a sweep did: the linked records it asked
+// about, those it found gone for the first time (pending), those it started
+// or skipped (gone another way), and its error, if it failed.
+type SweepPass struct {
+	Asked   int
+	Found   int
+	Started int
+	Skipped int
+	Error   string
+}
+
+// SweepDay sums a day's passes of a sweep.
+type SweepDay struct {
+	// Day is the UTC date, 2026-12-09.
+	Day     string `json:"day"`
+	Passes  int    `json:"passes"`
+	Asked   int    `json:"asked"`
+	Found   int    `json:"found"`
+	Started int    `json:"started"`
+	Skipped int    `json:"skipped"`
+	// Errors counts the passes that failed.
+	Errors int `json:"errors"`
 }
 
 // Streamer is implemented by sources that push some events over a

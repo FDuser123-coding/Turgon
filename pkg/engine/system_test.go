@@ -432,6 +432,13 @@ func TestBusinessCentralDeletedOrderIsSwept(t *testing.T) {
 	if runs := g.dispatch(); len(runs) != 0 || bc.Requests["GET salesOrders"] != asked+1 {
 		t.Fatalf("third round: %d runs, %d queries (only the order that exists is asked about)", len(runs), bc.Requests["GET salesOrders"]-asked)
 	}
+	// The console's history: three passes today, which asked about 3, 2
+	// and 1 orders; the deleted one found once, then started; the posted
+	// one skipped.
+	sts, _ = f.store.SweepStatuses(context.Background())
+	if h := sts[0].History; len(h) != 1 || h[0].Passes != 3 || h[0].Asked != 6 || h[0].Found != 1 || h[0].Started != 1 || h[0].Skipped != 1 || h[0].Errors != 0 {
+		t.Fatalf("history: %+v", h)
+	}
 }
 
 // A NetSuite order closed or cancelled is read with SuiteQL and noted on

@@ -14,6 +14,10 @@
   --info: #3b3a8c;
   --info-bg: #ecebfb;
   --changed: #fff6d6;
+  /* Chart series (categorical slots 1-3; validated for CVD separation). */
+  --series-1: #257de0;
+  --series-2: #f47230;
+  --series-3: #00b894;
   --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   color-scheme: light;
 }
@@ -34,6 +38,9 @@
     --info: #b9b8ff;
     --info-bg: #26254a;
     --changed: #3a3414;
+    --series-1: #338ced;
+    --series-2: #e76624;
+    --series-3: #00a888;
     color-scheme: dark;
   }
 }
@@ -247,3 +254,22 @@ ol.pipeline { list-style: none; display: flex; flex-wrap: wrap; align-items: str
 
 /* Wide tables keep their columns on a phone and scroll inside .table-wrap. */
 table.wide { min-width: 640px; }
+
+/* Sweep history chart */
+.viz { position: relative; margin: 6px 0 2px 16px; }
+.viz svg { display: block; overflow: visible; }
+.viz-axis { stroke: var(--border); stroke-width: 1; }
+.viz-tick { fill: var(--muted); font-size: 10px; }
+.viz-none { fill: var(--border); }
+.viz-hover { fill: var(--text); opacity: 0.06; pointer-events: none; }
+.viz-fail { fill: var(--bad); color: var(--bad); font-size: 11px; font-weight: 700; }
+.viz-legend { display: flex; flex-wrap: wrap; gap: 6px 14px; margin: 4px 0 8px; }
+.viz-swatch { display: inline-block; width: 10px; height: 10px; border-radius: 2px; vertical-align: -1px; }
+tr.no-rule td { border-bottom: 0; padding-bottom: 0; }
+.viz-tip {
+  position: absolute; top: 0; z-index: 2; min-width: 150px; line-height: 1.35;
+  background: var(--surface); border: 1px solid var(--border); border-radius: 8px;
+  padding: 6px 8px; box-shadow: 0 2px 8px rgba(0, 0, 0, 0.12); pointer-events: none;
+}
+.viz details { margin-top: 2px; }
+.viz-table { margin-top: 6px; }
