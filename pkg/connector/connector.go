@@ -96,9 +96,11 @@ type SweepStatus struct {
 	Error string `json:"error,omitempty"`
 	// Pending are the records found gone once, to start if the next round
 	// still finds them gone; Started, those started, by the sweep or by
-	// their own event.
+	// their own event; Skipped, those gone another way than the event
+	// reports (an order posted as an invoice), with no run.
 	Pending int `json:"pending"`
 	Started int `json:"started"`
+	Skipped int `json:"skipped"`
 }
 
 // Streamer is implemented by sources that push some events over a

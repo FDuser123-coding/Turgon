@@ -408,3 +408,30 @@ func TestSweepLinksSkipsWhatWasStarted(t *testing.T) {
 		t.Fatal("a pass in a round forgot when the last round ended")
 	}
 }
+
+// A record its own event started is marked only if it is linked: the sweep
+// asks about no other. A record gone another way is counted skipped, not
+// started.
+func TestMarkHandledAndSkipped(t *testing.T) {
+	ctx := context.Background()
+	s := newStore(t)
+	_ = s.PutXref(ctx, "SalesOrder", "netsuite-erp", "5000", "1")
+	_ = s.PutXref(ctx, "SalesOrder", "netsuite-erp", "5001", "2")
+	if err := s.MarkHandled(ctx, "w#sweep", "SalesOrder", "netsuite-erp", []string{"5000", "9999"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.MarkSkipped(ctx, "w#sweep", []string{"5001"}); err != nil {
+		t.Fatal(err)
+	}
+	if page, _ := s.SweepLinks(ctx, "w#sweep", "SalesOrder", "netsuite-erp", "", 10); len(page) != 0 {
+		t.Fatalf("links still swept: %v", page)
+	}
+	_ = s.SetSweepState(ctx, "w#sweep", time.Now(), "", "", true)
+	sts, err := s.SweepStatuses(ctx)
+	if err != nil || len(sts) != 1 || sts[0].Started != 1 || sts[0].Skipped != 1 || sts[0].Pending != 0 {
+		t.Fatalf("statuses %+v %v (the unlinked 9999 is not counted)", sts, err)
+	}
+	if err := s.MarkHandled(ctx, "w#sweep", "SalesOrder", "netsuite-erp", nil); err != nil {
+		t.Fatalf("marking none: %v", err)
+	}
+}

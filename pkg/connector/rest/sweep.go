@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -47,8 +48,15 @@ type Sweep struct {
 	// is the field naming each one's ID (default: the event's id field).
 	Items string `json:"items"`
 	ID    string `json:"id,omitempty"`
-	// Batch is the most IDs asked about at once (default 100).
+	// Batch is the most IDs asked about at once (default 100). The answer
+	// must fit one page: a sweep reads no further, so an answer that says
+	// it has more fails the pass rather than take the rest for gone.
 	Batch int `json:"batch,omitempty"`
+	// IDPattern is a regular expression every ID put in the request must
+	// match, for a query that takes them unquoted ("^[0-9]+$" for NetSuite,
+	// a GUID for Business Central): one that does not is left out, as an ID
+	// holding a quote always is, rather than break its whole batch.
+	IDPattern string `json:"idPattern,omitempty"`
 	// Unless finds, among the records gone, those that went another way
 	// than the event reports: Business Central deletes a sales order once
 	// it is posted, as an invoice naming it. Those are reported as skips:
@@ -103,6 +111,11 @@ func (s *Sweep) validate(name string, e Event) error {
 	if s.Each != "" && !strings.Contains(s.Each, "{{id}}") {
 		return fmt.Errorf("event %s: sweep.each must contain {{id}}", name)
 	}
+	if s.IDPattern != "" {
+		if _, err := regexp.Compile(s.IDPattern); err != nil {
+			return fmt.Errorf("event %s: sweep.idPattern: %v", name, err)
+		}
+	}
 	if s.Batch < 0 || s.Batch > 1000 {
 		return fmt.Errorf("event %s: sweep.batch must be between 1 and 1000 (0 or none: 100)", name)
 	}
@@ -144,7 +157,8 @@ func (c *Conn) SweepBatch(event string) int {
 }
 
 // Missing returns an event for each of ids the API no longer has. An ID
-// that cannot be put in the request (it holds a quote) is left out.
+// that cannot be put in the request (it holds a quote, or does not match
+// IDPattern) is left out.
 func (c *Conn) Missing(ctx context.Context, event string, ids []string) ([]connector.Event, error) {
 	e, ok := c.cfg.Events[event]
 	if !ok || e.Sweep == nil {
@@ -152,9 +166,13 @@ func (c *Conn) Missing(ctx context.Context, event string, ids []string) ([]conne
 	}
 	s := e.Sweep
 	idField := or(e.ID, "id")
+	var pattern *regexp.Regexp
+	if s.IDPattern != "" {
+		pattern = regexp.MustCompile(s.IDPattern) // validated
+	}
 	var asked []string
 	for _, id := range ids {
-		if id != "" && !strings.ContainsAny(id, `'"\`) {
+		if id != "" && !strings.ContainsAny(id, `'"\`) && (pattern == nil || pattern.MatchString(id)) {
 			asked = append(asked, id)
 		}
 	}
@@ -258,6 +276,11 @@ func (c *Conn) findIDs(ctx context.Context, r findReq, ids []string) (map[string
 	if !ok && !emptyList(resp, r.items) {
 		return nil, fmt.Errorf("rest: %s: response has no item array at %q", r.path, r.items)
 	}
+	if morePages(resp) {
+		// The records on the next page are there too: taking them for
+		// gone would report deletions that never happened.
+		return nil, fmt.Errorf("rest: %s: the answer for %d IDs has more pages than the sweep reads; lower sweep.batch", r.path, len(ids))
+	}
 	found := map[string]bool{}
 	for _, it := range list {
 		if item, ok := it.(map[string]any); ok {
@@ -265,6 +288,26 @@ func (c *Conn) findIDs(ctx context.Context, r findReq, ids []string) (map[string
 		}
 	}
 	return found, nil
+}
+
+// morePages reports whether an answer says it has another page: NetSuite's
+// "hasMore", OData v4's "@odata.nextLink" or v2's "d.__next".
+func morePages(resp any) bool {
+	m, ok := resp.(map[string]any)
+	if !ok {
+		return false
+	}
+	if more, _ := m["hasMore"].(bool); more {
+		return true
+	}
+	if next, _ := m["@odata.nextLink"].(string); next != "" {
+		return true
+	}
+	if next, _ := m["odata.nextLink"].(string); next != "" {
+		return true
+	}
+	next, _ := lookup(resp, "d.__next").(string)
+	return next != ""
 }
 
 // setDotted sets a dotted field in a record, making the objects on its way.

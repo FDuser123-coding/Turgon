@@ -613,7 +613,8 @@ Measured against a Temporal dev server, Postgres, `fakeshop` and `fakebc`, with 
     deleted in Business Central on 2026-12-03`.
   - 125442's note stayed `ERP order 125442`, and 125443 was left alone.
   - `turgon sweeps` showed 0 pending and 2 started (the deletion, and the posted order counted
-    as handled).
+    as handled). Posted orders are now counted apart, as skipped: this run would show 1 started
+    and 1 skipped.
 
 #### Orders closed, cancelled or deleted in NetSuite: back to the Shopify order
 
@@ -624,15 +625,23 @@ order deleted in NetSuite on 2026-12-03`.
 - **Closed or cancelled:** `SalesOrder.Closed` reads with SuiteQL the sales orders in status H
   (every line closed) or C (cancelled before approval), by `lastmodifieddate`. It is
   `versioned: false`: each order starts one run, however often it changes after that.
+  - Its positions are to the second, so it reads only orders a minute old (`settle: 60s`), as
+    `SalesOrder.Changed` now does too. An order stamped in the second last read, but committed
+    after the poll, is not skipped.
+  - SuiteQL answers dates in the time zone of the integration user's preferences. Set it to UTC
+    (GMT): the queries label `lastmodifieddate` as UTC, and the notes take their day from it.
 - **Deleted:** a deleted order leaves the `transaction` table. NetSuite also records deletions
   in SuiteQL's `DeletedRecord`, but what it shows depends on the account's features and the
   role, so the event sweeps instead.
   - Every 6 hours the orders Turgon linked are looked up, 200 at a time, with SuiteQL
-    (`… WHERE id IN (5000, 5001)`).
+    (`… WHERE id IN (5000, 5001)`). The IDs go in unquoted, so the sweep asks only about those
+    matching `idPattern: "^[0-9]+$"`. Business Central's sweep asks only about GUIDs in the same
+    way.
   - An order gone two rounds running starts the event with `status: deleted`, dated when it
     was found gone.
   - An order closed and then deleted starts one run, the first: its own event marked it
-    handled, and the sweep no longer asks about it.
+    handled, and the sweep no longer asks about it. An event marks only orders Turgon linked, so
+    orders closed by hand add nothing to the sweep's state.
 - **Sweeps can POST:** a sweep takes `method: POST`, a `body` whose strings render `{{ids}}`
   and `{{limit}}`, and `headers` (here `Prefer: transient`, which SuiteQL requires).
 - **Notes for any ERP:** `netsuite-closed-order-to-sales-order` names how the order ended
@@ -810,6 +819,11 @@ which is not a deletion.
     - the `missing` fields of the event made for a gone record. There, `{{now}}` is the time it
       was found gone, and `{{nowMillis}}` the same time in Unix milliseconds, for a Microsoft
       JSON date: `/Date({{nowMillis}})/`.
+    - `batch`, the most IDs asked about at once (default 100). The answer must fit one page: a
+      sweep that is answered with more pages (`hasMore`, `@odata.nextLink`, `d.__next`) fails
+      the pass, rather than take the records on the next page for gone;
+    - `idPattern`, for a query that takes the IDs unquoted: an ID that does not match it is left
+      out, as an ID holding a quote always is, rather than break its whole batch.
     - The event must not be versioned.
   - **Exact Online, Odoo and Business Central sweep too,** in their own sections. Business
     Central's deletion event is swept only, and its sweep leaves out orders that were posted
@@ -818,9 +832,9 @@ which is not a deletion.
     it is next due and where its round stopped, is kept in `turgon_sweeps`, so a restarted
     worker carries on rather than starting over.
   - **Watching them:** the console's Runs page lists the sweeps, and so does `turgon sweeps`. Each
-    shows its workflow and event, the records pending and started, when its last round ended,
-    when it is next due (or that a round is under way), and its last pass's error until a pass
-    works again.
+    shows its workflow and event, the records pending, started and skipped (gone another way,
+    such as a posted order), when its last round ended, when it is next due (or that a round is
+    under way), and its last pass's error until a pass works again.
   - **Records that are only hidden** do not count as gone. The Odoo sweep searches with
     `active_test: false`, so an archived record is still there.
 - **The shared note mapping:** `deleted-sales-order-to-shopify-note` (1.1) names the ERP from the

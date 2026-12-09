@@ -5,7 +5,10 @@
 # (PUT .../salesOrder/eid:<key>), so a retried write finds its order;
 # NetSuite answers 204 and the order's URL, whose ID becomes the result.
 # Changed sales orders are read with SuiteQL, and so are closed or
-# cancelled ones; deleted ones are found by a sweep.
+# cancelled ones; deleted ones are found by a sweep. SuiteQL answers dates
+# in the time zone of the integration user's preferences: set it to UTC
+# (GMT), as the queries label lastmodifieddate "Z", and the notes take
+# their day from it.
 apiVersion: turgon.dev/v1alpha1
 kind: Connection
 metadata:
@@ -45,6 +48,7 @@ spec:
         items: items
         position: modified
         positionFormat: rfc3339
+        settle: 60s
       # Sales orders closed (status H: every line closed) or cancelled
       # (status C: Cancel Order, before approval). Each order starts one
       # run (versioned: false), however often it changes after that.
@@ -63,6 +67,9 @@ spec:
         items: items
         position: modified
         positionFormat: rfc3339
+        # Positions are to the second: an order stamped in the second last
+        # read, but committed after the poll, would be skipped.
+        settle: 60s
         versioned: false
         # A deleted order leaves the transaction table. NetSuite records
         # deletions in SuiteQL's DeletedRecord too, but what it shows varies
@@ -81,6 +88,9 @@ spec:
           body:
             q: "SELECT id FROM transaction WHERE type = 'SalesOrd' AND id IN ({{ids}})"
           each: "{{id}}"
+          # IDs go in unquoted: a linked ID that is not an internal ID is
+          # left out, rather than break its batch.
+          idPattern: "^[0-9]+$"
           batch: 200
           items: items
           missing: { status: deleted, modified: "{{now}}" }

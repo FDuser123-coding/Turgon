@@ -110,6 +110,9 @@ CREATE TABLE IF NOT EXISTS turgon_swept (
 	PRIMARY KEY (sweep, source_id)
 );
 ALTER TABLE turgon_swept ADD COLUMN IF NOT EXISTS pending boolean NOT NULL DEFAULT false;
+-- Skipped records went another way than the event reports (an order
+-- posted as an invoice): handled, with no run started.
+ALTER TABLE turgon_swept ADD COLUMN IF NOT EXISTS skipped boolean NOT NULL DEFAULT false;
 
 -- Each sweep's progress: when it is next due, and the source ID a round
 -- has reached ('' for a new round).
@@ -387,6 +390,30 @@ func (s *Store) MarkSwept(ctx context.Context, sweep string, ids []string, pendi
 	return err
 }
 
+// MarkHandled records that the records' own event started their runs, for
+// those of ids linked under (entity, system): only those are swept.
+func (s *Store) MarkHandled(ctx context.Context, sweep, entity, system string, ids []string) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	_, err := s.pool.Exec(ctx, `INSERT INTO turgon_swept (sweep, source_id, pending)
+		SELECT $1, x.source_id, false FROM turgon_xref x
+		WHERE x.entity = $2 AND x.system = $3 AND x.source_id = ANY($4)
+		ON CONFLICT (sweep, source_id) DO UPDATE SET pending = false`, sweep, entity, system, ids)
+	return err
+}
+
+// MarkSkipped records records the sweep found gone another way than the
+// event reports: handled, with no run started.
+func (s *Store) MarkSkipped(ctx context.Context, sweep string, ids []string) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	_, err := s.pool.Exec(ctx, `INSERT INTO turgon_swept (sweep, source_id, pending, skipped) SELECT $1, unnest($2::text[]), false, true
+		ON CONFLICT (sweep, source_id) DO UPDATE SET pending = false, skipped = true`, sweep, ids)
+	return err
+}
+
 // SweepPending reports which of ids the sweep found gone in an earlier
 // round and has not started.
 func (s *Store) SweepPending(ctx context.Context, sweep string, ids []string) (map[string]bool, error) {
@@ -436,7 +463,8 @@ func (s *Store) SetSweepState(ctx context.Context, sweep string, due time.Time, 
 func (s *Store) SweepStatuses(ctx context.Context) ([]connector.SweepStatus, error) {
 	rows, err := s.pool.Query(ctx, `
 		SELECT s.sweep, s.due_at, s.after <> '', s.round_done_at, s.last_error,
-			count(w.source_id) FILTER (WHERE w.pending), count(w.source_id) FILTER (WHERE NOT w.pending)
+			count(w.source_id) FILTER (WHERE w.pending), count(w.source_id) FILTER (WHERE NOT w.pending AND NOT w.skipped),
+			count(w.source_id) FILTER (WHERE w.skipped)
 		FROM turgon_sweeps s LEFT JOIN turgon_swept w ON w.sweep = s.sweep
 		GROUP BY s.sweep ORDER BY s.sweep`)
 	if err != nil {
@@ -444,7 +472,7 @@ func (s *Store) SweepStatuses(ctx context.Context) ([]connector.SweepStatus, err
 	}
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (connector.SweepStatus, error) {
 		var st connector.SweepStatus
-		err := row.Scan(&st.Sweep, &st.Due, &st.InRound, &st.LastRound, &st.Error, &st.Pending, &st.Started)
+		err := row.Scan(&st.Sweep, &st.Due, &st.InRound, &st.LastRound, &st.Error, &st.Pending, &st.Started, &st.Skipped)
 		return st, err
 	})
 }

@@ -423,8 +423,8 @@ func TestBusinessCentralDeletedOrderIsSwept(t *testing.T) {
 		t.Fatalf("the posted order's note changed: %v", got)
 	}
 	sts, err := f.store.SweepStatuses(context.Background())
-	if err != nil || len(sts) != 1 || sts[0].Started != 2 || sts[0].Pending != 0 {
-		t.Fatalf("status: %+v %v (the deleted order started, the posted one handled)", sts, err)
+	if err != nil || len(sts) != 1 || sts[0].Started != 1 || sts[0].Skipped != 1 || sts[0].Pending != 0 {
+		t.Fatalf("status: %+v %v (the deleted order started, the posted one skipped)", sts, err)
 	}
 	at = at.Add(7 * time.Hour)
 	asked := bc.Requests["GET salesOrders"]
@@ -439,6 +439,9 @@ func TestBusinessCentralDeletedOrderIsSwept(t *testing.T) {
 // that is still open starts nothing.
 func TestNetSuiteClosedOrDeletedOrderIsNotedOnShopify(t *testing.T) {
 	f, shop, ns, first, closed := newNetSuiteFixtures(t)
+	// The events settle a minute: NetSuite stamps the orders two minutes
+	// back, so a poll now reads them.
+	ns.StartAt(5000, func() time.Time { return time.Now().Add(-2 * time.Minute) })
 	orders := []int64{first}
 	for _, name := range []string{"#1002", "#1003", "#1004"} {
 		orders = append(orders, shop.AddOrder(map[string]any{

@@ -61,6 +61,8 @@ spec:
           params: { $filter: "{{ids}}", $select: id }
           each: "id eq {{id}}"
           join: " or "
+          # IDs go in unquoted: only GUIDs are asked about.
+          idPattern: "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
           batch: 20
           items: value
           unless:
