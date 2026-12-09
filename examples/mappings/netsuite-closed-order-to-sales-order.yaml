@@ -1,0 +1,22 @@
+# A NetSuite sales order closed (status H), cancelled (C) or found deleted
+# by a sweep ({"id", "status": "deleted", "modified"}): its ID, to resolve
+# back to the order it was made for, its number when it still has one, how
+# it ended and the day it was seen so.
+apiVersion: turgon.dev/v1alpha1
+kind: Mapping
+metadata:
+  name: netsuite-closed-order-to-sales-order
+  version: 1.0.0
+spec:
+  from: netsuite-erp.SalesOrder
+  to: model.SalesOrder
+  fields:
+    - { target: salesOrderRef, expression: "$string(id)",                 origin: human, confidence: 1.0 }
+    - { target: erpNumber,     expression: "tranid",                      origin: human, confidence: 1.0 }
+    - { target: erpSystem,     expression: "'NetSuite'",                  origin: human, confidence: 1.0 }
+    - target: endedAs
+      expression: "status = 'deleted' ? 'deleted' : status = 'C' ? 'cancelled' : 'closed'"
+      origin: human
+      confidence: 1.0
+    # modified is UTC (RFC 3339).
+    - { target: endedOn,       expression: "$substring(modified, 0, 10)", origin: human, confidence: 1.0 }

@@ -300,6 +300,9 @@ func (c Config) validate() error {
 			if err := e.Sweep.validate(name, e); err != nil {
 				return err
 			}
+			if err := c.checkHeaders("event "+name+": sweep: ", e.Sweep.Headers); err != nil {
+				return err
+			}
 		}
 		if e.MaxItems < 0 {
 			return fmt.Errorf("event %s: maxItems must not be negative", name)

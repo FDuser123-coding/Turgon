@@ -615,6 +615,45 @@ Measured against a Temporal dev server, Postgres, `fakeshop` and `fakebc`, with 
   - `turgon sweeps` showed 0 pending and 2 started (the deletion, and the posted order counted
     as handled).
 
+#### Orders closed, cancelled or deleted in NetSuite: back to the Shopify order
+
+`netsuite-erp-closed-orders-to-shopify-note` notes on the Shopify order when the NetSuite order the
+saga made ends: `ERP order SO5000 closed in NetSuite on 2026-12-03`, `… cancelled …`, or `ERP
+order deleted in NetSuite on 2026-12-03`.
+
+- **Closed or cancelled:** `SalesOrder.Closed` reads with SuiteQL the sales orders in status H
+  (every line closed) or C (cancelled before approval), by `lastmodifieddate`. It is
+  `versioned: false`: each order starts one run, however often it changes after that.
+- **Deleted:** a deleted order leaves the `transaction` table. NetSuite also records deletions
+  in SuiteQL's `DeletedRecord`, but what it shows depends on the account's features and the
+  role, so the event sweeps instead.
+  - Every 6 hours the orders Turgon linked are looked up, 200 at a time, with SuiteQL
+    (`… WHERE id IN (5000, 5001)`).
+  - An order gone two rounds running starts the event with `status: deleted`, dated when it
+    was found gone.
+  - An order closed and then deleted starts one run, the first: its own event marked it
+    handled, and the sweep no longer asks about it.
+- **Sweeps can POST:** a sweep takes `method: POST`, a `body` whose strings render `{{ids}}`
+  and `{{limit}}`, and `headers` (here `Prefer: transient`, which SuiteQL requires).
+- **Notes for any ERP:** `netsuite-closed-order-to-sales-order` names how the order ended
+  (`endedAs`) and `ended-sales-order-to-shopify-note` writes it.
+- **The fake:** `netsuitetest` answers SuiteQL's `status IN (…)` and `id IN (…)`.
+  `close <internal ID>`, `cancel <internal ID>` and `delete <internal ID>` on `fakenetsuite`'s
+  standard input do the same as a person would in NetSuite.
+
+Measured against a Temporal dev server, Postgres, `fakeshop` and `fakenetsuite`, with both recipes
+and `every: 1m`:
+- **The orders:** four Shopify orders became sales orders 3044920 to 3044923.
+- **Closed and cancelled:** 3044920 was closed and 3044921 cancelled. At the next poll their
+  Shopify orders read `ERP order SO3044920 closed in NetSuite on 2026-12-03` and `ERP order
+  SO3044921 cancelled in NetSuite on 2026-12-03`.
+- **Deleted:** 3044922 was deleted. 66 seconds later, at the sweep's second round, its Shopify
+  order read `ERP order deleted in NetSuite on 2026-12-03`.
+- **Closed, then deleted:** 3044920 was then deleted too. Two more rounds started nothing, and
+  its note stayed `closed`.
+- **Left alone:** 3044923 was never touched, and its note stayed `ERP order 3044923`.
+- **Sweep status:** `turgon sweeps` showed 0 pending and 3 started.
+
 ### QuickBooks Online: refresh tokens that rotate
 
 QuickBooks Online needs no new connector either (`examples/connections/quickbooks.yaml`), but its
