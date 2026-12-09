@@ -7,7 +7,7 @@
 # POST; the Service Layer has no upsert by an external key, so the
 # idempotency key goes into NumAtCard (the customer's reference) and a
 # retried create finds the order by it. A saga's undo cancels the order.
-# New orders are polled on DocEntry.
+# New orders are polled on DocEntry; cancelled ones are found by a sweep.
 apiVersion: turgon.dev/v1alpha1
 kind: Connection
 metadata:
@@ -22,6 +22,7 @@ spec:
   limits: { maxConcurrentCalls: 2, requestsPerSecond: 5 }
   events:
     - { name: SalesOrder.Created, entity: SalesOrder, interface: polling }
+    - { name: SalesOrder.Cancelled, entity: SalesOrder, interface: polling }
   operations:
     - { name: create-sales-order, entity: SalesOrder, direction: write, interface: rest-api, risk: high, compensation: cancel-sales-order }
     - { name: cancel-sales-order, entity: SalesOrder, direction: write, interface: rest-api, risk: high }
@@ -43,6 +44,28 @@ spec:
         items: value
         id: DocEntry
         position: DocEntry
+      # Business One keeps every order it added: a person cancels one
+      # (Cancelled tYES) rather than delete it, and the Service Layer lists
+      # no changes by time. So this event is swept only: every hour the
+      # orders Turgon linked are asked about, 20 at a time (the Service
+      # Layer's page), among those not cancelled, and one missing two
+      # rounds running starts the event, dated when it was found cancelled.
+      # An order closed (delivered, or closed by hand) is not cancelled, and
+      # starts nothing.
+      SalesOrder.Cancelled:
+        id: DocEntry
+        versioned: false
+        sweep:
+          entity: SalesOrder
+          every: 1h
+          path: /Orders
+          params: { $filter: "({{ids}}) and Cancelled eq 'tNO'", $select: DocEntry }
+          each: "DocEntry eq {{id}}"
+          join: " or "
+          idPattern: "^[0-9]+$"
+          batch: 20
+          items: value
+          missing: { Cancelled: tYES, CancelledAt: "{{now}}" }
     operations:
       create-sales-order:
         method: POST

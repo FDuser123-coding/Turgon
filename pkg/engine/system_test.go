@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -506,5 +507,75 @@ func TestNetSuiteClosedOrDeletedOrderIsNotedOnShopify(t *testing.T) {
 	sts, err := f.store.SweepStatuses(context.Background())
 	if err != nil || len(sts) != 1 || sts[0].Started != 3 || sts[0].Pending != 0 {
 		t.Fatalf("status: %+v %v", sts, err)
+	}
+}
+
+// Business One keeps every order and lists no changes by time: a sweep asks
+// which linked orders are still not cancelled. One cancelled, and still so
+// at the next round, is noted on its Shopify order; one still open starts
+// nothing; the saga's own undo, which cancels its order, is never swept.
+func TestBusinessOneCancelledOrderIsSwept(t *testing.T) {
+	f, shop, b1, cancelled := newBusinessOneFixtures(t)
+	var orders []int64
+	for _, name := range []string{"#1001", "#1002"} {
+		orders = append(orders, shop.AddOrder(map[string]any{
+			"name": name, "email": "Ada@Example.com", "created_at": "2026-11-05T09:30:00-04:00",
+			"subtotal_price": "420.00", "currency": "eur", "line_items": []any{map[string]any{"sku": "M-1", "quantity": 2, "price": "210.00"}},
+		}))
+	}
+	made := f.dispatch()
+	if len(made) != 2 {
+		t.Fatalf("%d runs", len(made))
+	}
+	for _, in := range made {
+		if _, err, _ := f.run(in, approve("04-write")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A third order's note is refused: the saga cancels its order.
+	shop.FailUpdates = true
+	shop.AddOrder(map[string]any{
+		"name": "#1003", "email": "Ada@Example.com", "created_at": "2026-11-05T09:30:00-04:00",
+		"subtotal_price": "420.00", "currency": "eur", "line_items": []any{map[string]any{"sku": "M-1", "quantity": 2, "price": "210.00"}},
+	})
+	if _, err, _ := f.run(f.dispatch()[0], approve("04-write")); err == nil {
+		t.Fatal("the refused note did not fail the saga")
+	}
+	shop.FailUpdates = false
+	entry := func(i int) int { return int(b1.OrderByRef(fmt.Sprintf("SHOPIFY-%d", orders[i]))["DocEntry"].(float64)) }
+	gone := entry(0)
+	if !b1.Cancel(gone) {
+		t.Fatal("cancel")
+	}
+
+	g := cancelled()
+	g.sweeps = true
+	at := time.Now()
+	g.now = func() time.Time { return at }
+	if runs := g.dispatch(); len(runs) != 0 {
+		t.Fatalf("first round: %+v (an order found cancelled once waits)", runs)
+	}
+	at = at.Add(2 * time.Hour)
+	runs := g.dispatch()
+	if len(runs) != 1 || runs[0].Event.ID != strconv.Itoa(gone) {
+		t.Fatalf("second round: %+v", runs)
+	}
+	if res, err, _ := g.run(runs[0]); err != nil || len(res.Writes) != 1 {
+		t.Fatalf("swept cancellation: %+v, %v", res, err)
+	}
+	want := "ERP order cancelled in Business One on " + time.Now().UTC().Format("2006-01-02")
+	if got := shop.Order(orders[0])["note"]; got != want {
+		t.Fatalf("Shopify note = %v, want %q", got, want)
+	}
+	if got := shop.Order(orders[1])["note"]; got != fmt.Sprintf("ERP order %v", b1.OrderByRef(fmt.Sprintf("SHOPIFY-%d", orders[1]))["DocNum"]) {
+		t.Fatalf("the open order's note changed: %v", got)
+	}
+	at = at.Add(2 * time.Hour)
+	if runs := g.dispatch(); len(runs) != 0 {
+		t.Fatalf("third round: %+v", runs)
+	}
+	sts, err := f.store.SweepStatuses(context.Background())
+	if err != nil || len(sts) != 1 || sts[0].Started != 1 || sts[0].Pending != 0 || sts[0].Skipped != 0 {
+		t.Fatalf("status: %+v %v (only the cancelled order; the saga's own undo is unlinked)", sts, err)
 	}
 }

@@ -1,0 +1,17 @@
+# A Business One sales order found cancelled by a sweep ({"DocEntry",
+# "Cancelled": "tYES", "CancelledAt"}): its DocEntry, to resolve back to the
+# order it was made for, and the day it was found cancelled.
+apiVersion: turgon.dev/v1alpha1
+kind: Mapping
+metadata:
+  name: business-one-cancelled-order-to-sales-order
+  version: 1.0.0
+spec:
+  from: business-one.SalesOrder
+  to: model.SalesOrder
+  fields:
+    - { target: salesOrderRef, expression: "$string(DocEntry)",              origin: human, confidence: 1.0 }
+    - { target: erpSystem,     expression: "'Business One'",                 origin: human, confidence: 1.0 }
+    - { target: endedAs,       expression: "'cancelled'",                    origin: human, confidence: 1.0 }
+    # CancelledAt is UTC (RFC 3339).
+    - { target: endedOn,       expression: "$substring(CancelledAt, 0, 10)", origin: human, confidence: 1.0 }

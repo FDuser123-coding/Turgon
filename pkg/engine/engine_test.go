@@ -1316,22 +1316,32 @@ func TestShopifyRejectionCancelsTheOdooQuotation(t *testing.T) {
 // newBusinessOneFixture runs the shopify-store-orders-to-business-one recipe
 // against the fake Shopify store and the fake Service Layer.
 func newBusinessOneFixture(t *testing.T) (*fixture, *shoptest.Shop, *b1test.B1) {
+	f, shop, b1, _ := newBusinessOneFixtures(t)
+	return f, shop, b1
+}
+
+// newBusinessOneFixtures also returns a fixture for the recipe on cancelled
+// Business One orders, on the same database and systems.
+func newBusinessOneFixtures(t *testing.T) (*fixture, *shoptest.Shop, *b1test.B1, func() *fixture) {
 	t.Helper()
 	shop := shoptest.New("shpat_test")
 	t.Cleanup(shop.Close)
 	b1 := b1test.New("SBODEMOUS", "turgon", "s3cret")
 	t.Cleanup(b1.Close)
-	f := newFixtureFor(t, "shopify-store-orders-to-business-one", connector.StaticSecrets{
+	secrets := connector.StaticSecrets{
 		"openbao://shopify-store/token":        "shpat_test",
 		"openbao://business-one/service-layer": `{"CompanyDB": "SBODEMOUS", "UserName": "turgon", "Password": "s3cret"}`,
-	}, func(cfg string) string {
+	}
+	rewrite := func(cfg string) string {
 		cfg = strings.ReplaceAll(cfg, "https://turgon-demo.myshopify.com/admin/api/"+shoptest.Version, shop.URL())
 		return strings.ReplaceAll(cfg, "https://b1.acme.internal:50000", b1.URL())
-	})
+	}
+	f := newFixtureFor(t, "shopify-store-orders-to-business-one", secrets, rewrite)
 	if err := f.store.PutXref(context.Background(), "Customer", "shopify-store", "ada@example.com", b1test.Maxi); err != nil {
 		t.Fatal(err)
 	}
-	return f, shop, b1
+	cancelled := func() *fixture { return f.also("business-one-cancelled-orders-to-shopify-note", secrets, rewrite) }
+	return f, shop, b1, cancelled
 }
 
 // A shop order becomes a Business One sales order at the shop's prices, and
