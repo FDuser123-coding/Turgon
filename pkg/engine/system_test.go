@@ -446,7 +446,7 @@ func TestBusinessCentralDeletedOrderIsSwept(t *testing.T) {
 // running. An order closed and then deleted is noted once, as closed; one
 // that is still open starts nothing.
 func TestNetSuiteClosedOrDeletedOrderIsNotedOnShopify(t *testing.T) {
-	f, shop, ns, first, closed := newNetSuiteFixtures(t)
+	f, shop, ns, first, closed, _ := newNetSuiteFixtures(t)
 	// The events settle a minute: NetSuite stamps the orders two minutes
 	// back, so a poll now reads them.
 	ns.StartAt(5000, func() time.Time { return time.Now().Add(-2 * time.Minute) })
@@ -584,5 +584,116 @@ func TestBusinessOneCancelledOrderIsSwept(t *testing.T) {
 	sts, err := f.store.SweepStatuses(context.Background())
 	if err != nil || len(sts) != 1 || sts[0].Started != 1 || sts[0].Pending != 0 || sts[0].Skipped != 0 {
 		t.Fatalf("status: %+v %v (only the cancelled order; the saga's own undo is unlinked)", sts, err)
+	}
+}
+
+// Where the account's role can read SuiteQL's DeletedRecord, a deleted
+// NetSuite order is noted within a minute, without waiting for the sweep's
+// two rounds. The closed-orders recipe writes with the same idempotency
+// key: an order closed and then deleted keeps its one "closed" note, and
+// the sweep, finding a deleted order later, writes nothing more. The saga's
+// own undo deletes its order unlinked, and that run writes nothing.
+func TestNetSuiteDeletedRecordNotesDeletionsOnce(t *testing.T) {
+	f, shop, ns, first, closed, deleted := newNetSuiteFixtures(t)
+	ns.StartAt(5000, func() time.Time { return time.Now().Add(-2 * time.Minute) })
+	orders := []int64{first}
+	for _, name := range []string{"#1002", "#1003"} {
+		orders = append(orders, shop.AddOrder(map[string]any{
+			"name": name, "email": "Ada@Example.com", "created_at": "2026-11-05T09:30:00-04:00",
+			"subtotal_price": "235.00", "currency": "eur", "line_items": []any{map[string]any{"sku": "M-2", "quantity": 1}},
+		}))
+	}
+	for _, in := range f.dispatch() {
+		if _, err, _ := f.run(in, approve("04-write")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	nsOrder := func(i int) string { return ns.OrderByExternalID(fmt.Sprintf("SHOPIFY-%d", orders[i]))["id"].(string) }
+	deletedID, closedID := nsOrder(0), nsOrder(1)
+	notes := func(i int) int { return shop.Requests[fmt.Sprintf("PUT /orders/%d.json", orders[i])] }
+	before := []int{notes(0), notes(1)}
+
+	// The second order is closed, and its note says so.
+	ns.CloseOrder(closedID, false)
+	g := closed()
+	g.sweeps = true
+	at := time.Now()
+	g.now = func() time.Time { return at }
+	runs := g.dispatch()
+	if len(runs) != 1 || runs[0].Event.ID != closedID {
+		t.Fatalf("closed: %+v", runs)
+	}
+	if _, err, _ := g.run(runs[0]); err != nil {
+		t.Fatal(err)
+	}
+	// Both orders are deleted: DeletedRecord lists them.
+	ns.Remove(deletedID)
+	ns.Remove(closedID)
+	h := deleted()
+	runs = h.dispatch()
+	if len(runs) != 2 || runs[0].Event.ID != deletedID || runs[1].Event.ID != closedID {
+		t.Fatalf("deleted: %+v", runs)
+	}
+	for _, in := range runs {
+		if _, err, _ := h.run(in); err != nil {
+			t.Fatal(err)
+		}
+	}
+	today := time.Now().UTC().Format("2006-01-02")
+	if got, want := shop.Order(orders[0])["note"], "ERP order deleted in NetSuite on "+today; got != want {
+		t.Fatalf("deleted order's note = %v, want %q", got, want)
+	}
+	if got := fmt.Sprint(shop.Order(orders[1])["note"]); !strings.Contains(got, " closed in NetSuite") {
+		t.Fatalf("closed, then deleted order's note = %v (the first note stays)", got)
+	}
+	if notes(0) != before[0]+1 || notes(1) != before[1]+1 {
+		t.Fatalf("notes written: %d and %d, want one each", notes(0)-before[0], notes(1)-before[1])
+	}
+
+	// The sweep finds the deleted order gone two rounds running, and starts
+	// its run; the write is the one DeletedRecord's run made.
+	at = at.Add(7 * time.Hour)
+	g.dispatch()
+	at = at.Add(7 * time.Hour)
+	runs = g.dispatch()
+	if len(runs) != 1 || runs[0].Event.ID != deletedID {
+		t.Fatalf("sweep: %+v", runs)
+	}
+	if _, err, _ := g.run(runs[0]); err != nil {
+		t.Fatal(err)
+	}
+	if notes(0) != before[0]+1 {
+		t.Fatalf("the sweep wrote the note again: %d writes", notes(0)-before[0])
+	}
+
+	// The saga's own undo: Shopify refuses a note, the saga deletes its
+	// order, unlinked first; DeletedRecord lists it, and its run writes
+	// nothing. The fake's clock moves on a few seconds: the cursor reads
+	// after the second it last read, and the stamps are still old enough
+	// to have settled.
+	ns.StartAt(6000, func() time.Time { return time.Now().Add(-2*time.Minute + 5*time.Second) })
+	shop.FailUpdates = true
+	shop.AddOrder(map[string]any{
+		"name": "#1004", "email": "Ada@Example.com", "created_at": "2026-11-05T09:30:00-04:00",
+		"subtotal_price": "235.00", "currency": "eur", "line_items": []any{map[string]any{"sku": "M-2", "quantity": 1}},
+	})
+	if _, err, _ := f.run(f.dispatch()[0], approve("04-write")); err == nil {
+		t.Fatal("the refused note did not fail the saga")
+	}
+	shop.FailUpdates = false
+	runs = h.dispatch()
+	if len(runs) != 1 {
+		t.Fatalf("the undone order: %+v", runs)
+	}
+	if res, err, _ := h.run(runs[0]); err != nil || len(res.Writes) != 0 {
+		t.Fatalf("the undone order's run: %+v, %v", res, err)
+	}
+
+	// An account whose role cannot read DeletedRecord: the poll fails, and
+	// says why; the sweep still covers deletions.
+	ns.NoDeletedRecord = true
+	ns.Remove(nsOrder(2))
+	if _, err := h.tryDispatch(); err == nil || !strings.Contains(err.Error(), "DeletedRecord") {
+		t.Fatalf("no access: %v", err)
 	}
 }

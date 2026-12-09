@@ -305,3 +305,34 @@ func TestNetSuiteClosedOrdersAndSweep(t *testing.T) {
 		t.Fatalf("%d SuiteQL queries", ns.Requests["POST /services/rest/query/v1/suiteql"])
 	}
 }
+
+// Deleted NetSuite orders are read from SuiteQL's DeletedRecord, as the
+// closed-orders mapping reads them; an account whose role cannot read it
+// fails the poll with NetSuite's message.
+func TestNetSuiteDeletedRecord(t *testing.T) {
+	ns, c := newNetSuite(t, nsSecret)
+	ns.StartAt(5000, func() time.Time { return time.Now().Add(-2 * time.Minute) })
+	ctx := context.Background()
+	res, err := c.Commit(ctx, "create-sales-order", "SHOPIFY-1", json.RawMessage(nsOrder))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var created struct{ ID string }
+	_ = json.Unmarshal(res, &created)
+	ns.Remove(created.ID)
+	evs, err := c.Poll(ctx, "SalesOrder.Deleted", 0, 50)
+	if err != nil || len(evs) != 1 || evs[0].ID != created.ID {
+		t.Fatalf("deleted: %+v, %v", evs, err)
+	}
+	var rec struct{ ID, Status, Modified string }
+	if err := json.Unmarshal(evs[0].Payload, &rec); err != nil || rec.ID != created.ID || rec.Status != "deleted" || rec.Modified == "" {
+		t.Fatalf("payload %s", evs[0].Payload)
+	}
+	if later, err := c.Poll(ctx, "SalesOrder.Deleted", evs[0].Position, 50); err != nil || len(later) != 0 {
+		t.Fatalf("after the cursor: %+v, %v", later, err)
+	}
+	ns.NoDeletedRecord = true
+	if _, err := c.Poll(ctx, "SalesOrder.Deleted", 0, 50); err == nil || !strings.Contains(err.Error(), "DeletedRecord") {
+		t.Fatalf("no access: %v", err)
+	}
+}

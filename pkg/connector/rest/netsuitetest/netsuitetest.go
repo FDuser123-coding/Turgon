@@ -1,7 +1,8 @@
 // Package netsuitetest is a fake NetSuite REST web services account for
 // tests and demos: sales orders upserted by external ID (eid:), customers
 // and items, and SuiteQL queries over sales orders: changed ones, closed
-// or cancelled ones, and those among some IDs. Like NetSuite
+// or cancelled ones, those among some IDs, and the deleted ones that
+// DeletedRecord lists. Like NetSuite
 // it authenticates every request with token-based authentication (OAuth
 // 1.0a signed with HMAC-SHA256, the account ID as realm), refuses reused
 // nonces and stale timestamps, answers a write with 204 and a Location
@@ -44,6 +45,11 @@ type Account struct {
 	// FailWrites makes sales order writes fail, as a user event script
 	// that rejects them would.
 	FailWrites bool
+	// NoDeletedRecord refuses SuiteQL on DeletedRecord, as an account whose
+	// role cannot see it does.
+	NoDeletedRecord bool
+	// deleted lists the deleted records, as DeletedRecord does.
+	deleted []map[string]any
 	// Requests counts requests by "METHOD path".
 	Requests map[string]int
 }
@@ -213,7 +219,7 @@ func (a *Account) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusMethodNotAllowed)
 			return
 		}
-		delete(a.orders, m[2])
+		a.forget(m[2])
 		w.WriteHeader(http.StatusNoContent)
 	default:
 		w.WriteHeader(http.StatusMethodNotAllowed)
@@ -324,7 +330,15 @@ func (a *Account) suiteql(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Q string `json:"q"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&in); err != nil || !strings.Contains(strings.ToLower(in.Q), "from transaction") {
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+		fail(w, http.StatusBadRequest, "INVALID_PARAMETER", "Invalid search query.")
+		return
+	}
+	if strings.Contains(strings.ToLower(in.Q), "from deletedrecord") {
+		a.deletedRecords(w, r, in.Q)
+		return
+	}
+	if !strings.Contains(strings.ToLower(in.Q), "from transaction") {
 		fail(w, http.StatusBadRequest, "INVALID_PARAMETER", "Invalid search query.")
 		return
 	}
@@ -374,6 +388,37 @@ func (a *Account) suiteql(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(map[string]any{"count": len(rows), "hasMore": false, "items": rows})
 }
 
+// deletedRecords answers a query on DeletedRecord: the sales orders deleted
+// after the TO_TIMESTAMP literal, oldest first, limited by ?limit, as
+// {"id", "status": "deleted", "modified"} (the query's aliases).
+func (a *Account) deletedRecords(w http.ResponseWriter, r *http.Request, q string) {
+	if a.NoDeletedRecord {
+		fail(w, http.StatusBadRequest, "INVALID_PARAMETER", "Invalid search query. Detailed unprocessed description follows. Search error occurred: Record 'DeletedRecord' was not found.")
+		return
+	}
+	var after time.Time
+	if m := sinceExpr.FindStringSubmatch(q); m != nil {
+		t, err := time.Parse(time.RFC3339Nano, m[1])
+		if err != nil {
+			fail(w, http.StatusBadRequest, "INVALID_PARAMETER", "Invalid timestamp: "+m[1])
+			return
+		}
+		after = t
+	}
+	rows := []map[string]any{}
+	for _, d := range a.deleted {
+		t, _ := time.Parse(time.RFC3339, d["deleteddate"].(string))
+		if t.After(after) {
+			rows = append(rows, map[string]any{"id": d["recordid"], "status": "deleted", "modified": d["deleteddate"]})
+		}
+	}
+	if n, err := strconv.Atoi(r.URL.Query().Get("limit")); err == nil && n < len(rows) {
+		rows = rows[:n]
+	}
+	w.Header().Set("Content-Type", "application/vnd.oracle.resource+json; type=collection")
+	_ = json.NewEncoder(w).Encode(map[string]any{"count": len(rows), "hasMore": false, "items": rows})
+}
+
 // CloseOrder closes a sales order, as closing every line of it does in
 // NetSuite (status H); cancel (status C) cancels it instead, as Cancel
 // Order does to an order pending approval. It reports whether the order
@@ -399,8 +444,17 @@ func (a *Account) Remove(id string) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	_, ok := a.orders[id]
-	delete(a.orders, id)
+	if ok {
+		a.forget(id)
+	}
 	return ok
+}
+
+// forget deletes a sales order and lists it in DeletedRecord.
+func (a *Account) forget(id string) {
+	delete(a.orders, id)
+	a.deleted = append(a.deleted, map[string]any{"recordid": id, "type": "salesorder",
+		"deleteddate": a.now().UTC().Format("2006-01-02T15:04:05Z"), "deletedby": "-4"})
 }
 
 // OrderIDs lists the sales orders' internal IDs.
