@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/fduser123-coding/turgon/pkg/connector/rest"
 	"github.com/fduser123-coding/turgon/pkg/connector/rest/b1test"
@@ -121,5 +123,62 @@ func TestSessionAuthRefusesBadLogins(t *testing.T) {
 		Operations: map[string]rest.Operation{"op": {Method: "POST", Path: "/x", BodyFormat: "none", Fields: map[string]string{"a": "b"}}}}
 	if _, err := rest.New(body, "", http.DefaultClient); err == nil {
 		t.Error("a request without a body that maps fields was accepted")
+	}
+}
+
+// A cancelled Business One order is found by the sweep: it asks which
+// linked orders are still not cancelled. The event is swept only, and an
+// answer cut by the Service Layer's page fails rather than report the rest
+// as cancelled.
+func TestBusinessOneCancelledOrdersAreSwept(t *testing.T) {
+	b1, c := newBusinessOne(t, b1Login)
+	ctx := context.Background()
+	var entries []string
+	for _, key := range []string{"SHOPIFY-1", "SHOPIFY-2", "SHOPIFY-3"} {
+		res, err := c.Commit(ctx, "create-sales-order", key, json.RawMessage(strings.ReplaceAll(b1Order, "SHOPIFY-1", key)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var created struct{ DocEntry int }
+		_ = json.Unmarshal(res, &created)
+		entries = append(entries, strconv.Itoa(created.DocEntry))
+	}
+	n, _ := strconv.Atoi(entries[1])
+	if !b1.Cancel(n) {
+		t.Fatal("cancel")
+	}
+	if evs, err := c.Poll(ctx, "SalesOrder.Cancelled", 0, 10); err != nil || len(evs) != 0 {
+		t.Fatalf("a swept-only event polled: %v, %v", evs, err)
+	}
+	entity, every, ok := c.Sweeps("SalesOrder.Cancelled")
+	if !ok || entity != "SalesOrder" || every != time.Hour || c.SweepBatch("SalesOrder.Cancelled") != b1test.PageSize {
+		t.Fatalf("sweeps: %s %s %v", entity, every, ok)
+	}
+	gone, err := c.Missing(ctx, "SalesOrder.Cancelled", append(entries, "x"))
+	if err != nil || len(gone) != 1 || gone[0].ID != entries[1] {
+		t.Fatalf("missing: %+v, %v", gone, err)
+	}
+	var rec struct {
+		DocEntry    json.Number
+		Cancelled   string
+		CancelledAt string
+	}
+	if err := json.Unmarshal(gone[0].Payload, &rec); err != nil || rec.DocEntry.String() != entries[1] || rec.Cancelled != "tYES" || rec.CancelledAt == "" {
+		t.Fatalf("payload %s", gone[0].Payload)
+	}
+	// More orders than a page: the answer says it has more, and the pass
+	// fails rather than take the rest for cancelled.
+	for i := 4; len(entries) <= b1test.PageSize+1; i++ { // one is cancelled
+		key := "SHOPIFY-" + strconv.Itoa(i)
+		res, err := c.Commit(ctx, "create-sales-order", key, json.RawMessage(strings.ReplaceAll(b1Order, "SHOPIFY-1", key)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var created struct{ DocEntry int }
+		_ = json.Unmarshal(res, &created)
+		entries = append(entries, strconv.Itoa(created.DocEntry))
+	}
+	if _, err := c.Missing(ctx, "SalesOrder.Cancelled", entries); err == nil || !strings.Contains(err.Error(), "more pages") {
+		t.Fatalf("a paged answer: %v", err)
 	}
 }

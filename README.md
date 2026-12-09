@@ -663,6 +663,38 @@ and `every: 1m`:
 - **Left alone:** 3044923 was never touched, and its note stayed `ERP order 3044923`.
 - **Sweep status:** `turgon sweeps` showed 0 pending and 3 started.
 
+#### Orders cancelled in SAP Business One: back to the Shopify order
+
+`business-one-cancelled-orders-to-shopify-note` notes on the Shopify order when a person cancels in
+Business One the order the saga made: `ERP order cancelled in Business One on 2026-12-09`.
+
+- **Swept, with a filter:** Business One keeps every order it added. A person cancels one
+  (`Cancelled: tYES`) rather than delete it, and the Service Layer lists no changes by time. So
+  `SalesOrder.Cancelled` has no `path`, only a `sweep`.
+  - Every hour the orders Turgon linked are asked about among those not cancelled, 20 at a
+    time: `(DocEntry eq 5 or DocEntry eq 6) and Cancelled eq 'tNO'`.
+  - An order missing from the answer two rounds running starts the event, dated when it was
+    found cancelled (`CancelledAt`).
+  - IDs go in unquoted, so only numbers are asked about (`idPattern`). The batch matches the
+    Service Layer's page (20 by default), and an answer with an `@odata.nextLink` fails the
+    pass.
+- **Closed is not cancelled:** an order closed when it is delivered, or closed by hand, stays in
+  the answer, and starts nothing.
+- **The saga's own undo** cancels its order, and removes the order's link first, so the sweep
+  never sees it.
+- **The note:** `business-one-cancelled-order-to-sales-order` maps the event, and
+  `ended-sales-order-to-shopify-note` (from the NetSuite recipe) writes it.
+- **The fake:** `b1test` answers the sweep's filter and pages at 20, as the Service Layer does.
+  `cancel <document number>` on `fakeb1`'s standard input cancels an order, as a person would.
+
+Measured against a Temporal dev server, Postgres, `fakeshop` and `fakeb1`, with both recipes and
+`every: 1m`:
+- **The orders:** two Shopify orders became sales orders 170640 and 170641.
+- **Cancelled:** 170640 was cancelled. 92 seconds later, at the sweep's second round, its Shopify
+  order read `ERP order cancelled in Business One on 2026-12-09`.
+- **Left alone:** 170641's note stayed `ERP order 170641`.
+- **Sweep status:** `turgon sweeps` showed 0 pending, 1 started and 0 skipped.
+
 ### QuickBooks Online: refresh tokens that rotate
 
 QuickBooks Online needs no new connector either (`examples/connections/quickbooks.yaml`), but its

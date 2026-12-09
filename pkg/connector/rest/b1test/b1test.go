@@ -6,7 +6,10 @@
 // without use, creates an order with its DocumentLines in one POST (201 and
 // the order), prices a line without a UnitPrice from the item's price list,
 // cancels an order with POST /Orders(<DocEntry>)/Cancel, filters orders by
-// NumAtCard or DocEntry, and reports errors as {"error": {"code", "message"}}.
+// NumAtCard, DocEntry, or "(DocEntry eq <n> or ...) and Cancelled eq 'tNO'"
+// (a sweep), answers at most PageSize orders a page with an
+// "@odata.nextLink" for the rest, and reports errors as
+// {"error": {"code", "message"}}.
 //
 // Like the Service Layer it has no upsert by an external key: a retried
 // create finds its order by NumAtCard (the rest connector's existing lookup).
@@ -362,12 +365,33 @@ func (b *B1) create(w http.ResponseWriter, r *http.Request) {
 	reply(w, http.StatusCreated, o)
 }
 
+// PageSize is the most orders a list answers at once, as the Service
+// Layer's default page size (B1S_PageSize) is 20.
+const PageSize = 20
+
 var (
-	refRE   = regexp.MustCompile(`^NumAtCard eq '((?:[^']|'')*)'$`)
-	entryRE = regexp.MustCompile(`^DocEntry gt (\d+)$`)
+	refRE    = regexp.MustCompile(`^NumAtCard eq '((?:[^']|'')*)'$`)
+	entryRE  = regexp.MustCompile(`^DocEntry gt (\d+)$`)
+	openInRE = regexp.MustCompile(`^\(((?:DocEntry eq \d+)(?: or DocEntry eq \d+)*)\) and Cancelled eq 'tNO'$`)
+	entryEq  = regexp.MustCompile(`DocEntry eq (\d+)`)
 )
 
-// list answers $filter=NumAtCard eq '<x>' or DocEntry gt <n>, by DocEntry, with $top.
+// Cancel cancels an order, as a person would in Business One. It reports
+// whether the order was open.
+func (b *B1) Cancel(entry int) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	o := b.orders[entry]
+	if o == nil || o["Cancelled"] == "tYES" {
+		return false
+	}
+	o["Cancelled"], o["DocumentStatus"], o["UpdateDate"] = "tYES", "bost_Close", b.now().UTC().Format("2006-01-02")
+	return true
+}
+
+// list answers $filter=NumAtCard eq '<x>', DocEntry gt <n>, or "(DocEntry
+// eq <n> or ...) and Cancelled eq 'tNO'", by DocEntry, with $top, at most
+// PageSize a page.
 func (b *B1) list(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	keep := func(map[string]any) bool { return true }
@@ -379,6 +403,13 @@ func (b *B1) list(w http.ResponseWriter, r *http.Request) {
 		case entryRE.MatchString(f):
 			after, _ := strconv.Atoi(entryRE.FindStringSubmatch(f)[1])
 			keep = func(o map[string]any) bool { return o["DocEntry"].(int) > after }
+		case openInRE.MatchString(f):
+			want := map[int]bool{}
+			for _, m := range entryEq.FindAllStringSubmatch(openInRE.FindStringSubmatch(f)[1], -1) {
+				n, _ := strconv.Atoi(m[1])
+				want[n] = true
+			}
+			keep = func(o map[string]any) bool { return want[o["DocEntry"].(int)] && o["Cancelled"] == "tNO" }
 		default:
 			fail(w, http.StatusBadRequest, "-1000", "The fake supports no filter "+f)
 			return
@@ -394,9 +425,15 @@ func (b *B1) list(w http.ResponseWriter, r *http.Request) {
 	if n, err := strconv.Atoi(q.Get("$top")); err == nil && n < len(entries) {
 		entries = entries[:n]
 	}
+	resp := map[string]any{"odata.metadata": "$metadata#Orders"}
+	if len(entries) > PageSize {
+		entries = entries[:PageSize]
+		resp["@odata.nextLink"] = "Orders?$skip=" + strconv.Itoa(PageSize)
+	}
 	out := make([]any, len(entries))
 	for i, e := range entries {
 		out[i] = b.orders[e]
 	}
-	reply(w, http.StatusOK, map[string]any{"odata.metadata": "$metadata#Orders", "value": out})
+	resp["value"] = out
+	reply(w, http.StatusOK, resp)
 }

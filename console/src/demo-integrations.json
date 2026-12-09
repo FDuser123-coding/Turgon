@@ -26,12 +26,19 @@
       "description": "SAP Business One, through the Service Layer (OData v4, session login).",
       "connector": "rest",
       "product": "HTTP JSON APIs",
-      "role": "target",
-      "events": [],
+      "role": "both",
+      "events": [
+        {
+          "name": "SalesOrder.Cancelled",
+          "entity": "SalesOrder",
+          "delivery": "polling"
+        }
+      ],
       "operations": [
         "create-sales-order"
       ],
       "flows": [
+        "business-one-cancelled-orders-to-shopify-note",
         "shopify-store-orders-to-business-one"
       ]
     },
@@ -370,6 +377,7 @@
       ],
       "flows": [
         "business-central-deleted-orders-to-shopify-note",
+        "business-one-cancelled-orders-to-shopify-note",
         "exact-online-deleted-orders-to-shopify-note",
         "netsuite-erp-closed-orders-to-shopify-note",
         "odoo-erp-cancelled-orders-to-shopify-note",
@@ -475,6 +483,53 @@
         {
           "kind": "map",
           "mapping": "deleted-sales-order-to-shopify-note@1.1.0",
+          "from": "model.SalesOrder",
+          "to": "model.Order",
+          "fields": 2
+        },
+        {
+          "kind": "write",
+          "entity": "Order",
+          "system": "shopify-store",
+          "operation": "update-order",
+          "risk": "low",
+          "approval": "policy",
+          "simulation": "preview",
+          "compensation": "restore-order"
+        }
+      ],
+      "targets": [
+        "shopify-store"
+      ],
+      "slo": "p95 10s"
+    },
+    {
+      "name": "business-one-cancelled-orders-to-shopify-note",
+      "version": "1.0.0",
+      "description": "A Business One sales order made for a Shopify order is cancelled; the Shopify order's note says so.",
+      "level": "L1",
+      "deployable": true,
+      "trigger": {
+        "system": "business-one",
+        "event": "SalesOrder.Cancelled",
+        "delivery": "polling"
+      },
+      "steps": [
+        {
+          "kind": "map",
+          "mapping": "business-one-cancelled-order-to-sales-order@1.0.0",
+          "from": "business-one.SalesOrder",
+          "to": "model.SalesOrder",
+          "fields": 4
+        },
+        {
+          "kind": "resolve",
+          "entity": "model.SalesOrder",
+          "strategy": "exact"
+        },
+        {
+          "kind": "map",
+          "mapping": "ended-sales-order-to-shopify-note@1.0.0",
           "from": "model.SalesOrder",
           "to": "model.Order",
           "fields": 2
