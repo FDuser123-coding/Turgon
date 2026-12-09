@@ -230,6 +230,11 @@ type SweepStore interface {
 	SweepLinks(ctx context.Context, sweep, entity, system, after string, limit int) ([]string, error)
 	// MarkSwept records records found gone: pending, or started.
 	MarkSwept(ctx context.Context, sweep string, ids []string, pending bool) error
+	// MarkHandled records records started by their own event, for those
+	// linked under (entity, system); MarkSkipped, records found gone
+	// another way than the event reports, with no run.
+	MarkHandled(ctx context.Context, sweep, entity, system string, ids []string) error
+	MarkSkipped(ctx context.Context, sweep string, ids []string) error
 	// SweepPending reports which of ids an earlier round found gone.
 	SweepPending(ctx context.Context, sweep string, ids []string) (map[string]bool, error)
 	// ClearPending forgets pending records found there again.
@@ -355,11 +360,14 @@ func (d *Dispatcher) sweeper(wf compiler.Workflow) (connector.Sweeper, string, t
 
 // markHandled records that a record's own event started its run, so a
 // sweep that finds the record gone does not start another.
+// Only a linked record is marked: the sweep asks about no other.
 func (d *Dispatcher) markHandled(ctx context.Context, wf compiler.Workflow, ev connector.Event) error {
-	if _, _, _, ok := d.sweeper(wf); !ok {
+	_, entity, _, ok := d.sweeper(wf)
+	if !ok {
 		return nil
 	}
-	return d.Links.MarkSwept(ctx, sweepName(wf), []string{connector.RecordID(ev.ID)}, false)
+	system := compiler.SystemOf(wf.Trigger.System, wf.Trigger.Endpoint)
+	return d.Links.MarkHandled(ctx, sweepName(wf), entity, system, []string{connector.RecordID(ev.ID)})
 }
 
 // sweep asks, once every period the source sets, which of the records
@@ -451,7 +459,7 @@ func (d *Dispatcher) sweep(ctx context.Context, wf compiler.Workflow, now time.T
 		if err := d.Links.MarkSwept(ctx, name, noted, true); err != nil {
 			return fail(err)
 		}
-		if err := d.Links.MarkSwept(ctx, name, other, false); err != nil {
+		if err := d.Links.MarkSkipped(ctx, name, other); err != nil {
 			return fail(err)
 		}
 		after = ids[len(ids)-1]

@@ -24,7 +24,7 @@ func sweepsCmd() *cobra.Command {
 		Long: "A sweep looks up now and then the records Turgon linked, for a deletion event its\n" +
 			"source cannot always report, and starts the event for those gone two rounds\n" +
 			"running. Sweeps lists each one: its workflow, endpoint and event, the records\n" +
-			"pending (found gone once) and started, when its last round ended, when it is next\n" +
+			"pending (found gone once), started and skipped (gone another way), when its last round ended, when it is next\n" +
 			"due, and the error of its last pass, if it failed.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -46,7 +46,7 @@ func sweepsCmd() *cobra.Command {
 				return nil
 			}
 			w := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
-			fmt.Fprintln(w, "WORKFLOW\tEVENT\tPENDING\tSTARTED\tLAST ROUND\tNEXT\tERROR")
+			fmt.Fprintln(w, "WORKFLOW\tEVENT\tPENDING\tSTARTED\tSKIPPED\tLAST ROUND\tNEXT\tERROR")
 			for _, st := range sts {
 				sw := console.SplitSweep(st)
 				last := "-"
@@ -57,7 +57,7 @@ func sweepsCmd() *cobra.Command {
 				if sw.InRound && sw.Error == "" {
 					next = "in a round"
 				}
-				fmt.Fprintf(w, "%s\t%s/%s\t%d\t%d\t%s\t%s\t%s\n", sw.Workflow, sw.Endpoint, sw.Event, sw.Pending, sw.Started, last, next, sw.Error)
+				fmt.Fprintf(w, "%s\t%s/%s\t%d\t%d\t%d\t%s\t%s\t%s\n", sw.Workflow, sw.Endpoint, sw.Event, sw.Pending, sw.Started, sw.Skipped, last, next, sw.Error)
 			}
 			return w.Flush()
 		},

@@ -289,6 +289,7 @@ export function createDemoApi() {
       error: "GET /salesorder/SalesOrders: HTTP 429: Too many requests",
       pending: 0,
       started: 1,
+      skipped: 0,
     },
     {
       sweep: "quickbooks-deleted-receipts-to-shopify-note@quickbooks/SalesReceipt.Deleted#sweep",
@@ -300,6 +301,19 @@ export function createDemoApi() {
       lastRound: at(60 * 2),
       pending: 1,
       started: 2,
+      skipped: 0,
+    },
+    {
+      sweep: "business-central-deleted-orders-to-shopify-note@business-central/SalesOrder.Deleted#sweep",
+      workflow: "business-central-deleted-orders-to-shopify-note",
+      endpoint: "business-central",
+      event: "SalesOrder.Deleted",
+      due: at(-60 * 5),
+      inRound: false,
+      lastRound: at(60),
+      pending: 0,
+      started: 1,
+      skipped: 3,
     },
   ];
 

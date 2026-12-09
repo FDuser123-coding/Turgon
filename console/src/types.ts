@@ -66,6 +66,9 @@ export interface Sweep {
   error?: string;
   pending: number;
   started: number;
+  /** Gone another way than the event reports (an order posted as an
+   * invoice): handled, with no run. */
+  skipped: number;
 }
 
 export interface RunSummary {

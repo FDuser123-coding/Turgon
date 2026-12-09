@@ -117,6 +117,12 @@ function Sweeps() {
                   </td>
                   <td>
                     {s.started} started
+                    {s.skipped > 0 && (
+                      <span className="muted" title="Gone another way than the event reports (an order posted as an invoice): no run">
+                        {" "}
+                        · {s.skipped} skipped
+                      </span>
+                    )}
                     {s.pending > 0 && (
                       <>
                         {" "}

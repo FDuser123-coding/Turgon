@@ -270,6 +270,8 @@ func TestNetSuiteRefusesReplayedRequests(t *testing.T) {
 // "Prefer: transient").
 func TestNetSuiteClosedOrdersAndSweep(t *testing.T) {
 	ns, c := newNetSuite(t, nsSecret)
+	// The events settle a minute: stamp the orders two minutes back.
+	ns.StartAt(5000, func() time.Time { return time.Now().Add(-2 * time.Minute) })
 	ctx := context.Background()
 	var ids []string
 	for _, key := range []string{"SHOPIFY-1", "SHOPIFY-2", "SHOPIFY-3"} {
