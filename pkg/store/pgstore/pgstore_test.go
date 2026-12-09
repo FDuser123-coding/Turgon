@@ -435,3 +435,57 @@ func TestMarkHandledAndSkipped(t *testing.T) {
 		t.Fatalf("marking none: %v", err)
 	}
 }
+
+// A sweep's passes are summed by UTC day for the console; passes older
+// than the days kept are forgotten.
+func TestSweepHistory(t *testing.T) {
+	ctx := context.Background()
+	s := newStore(t)
+	_ = s.SetSweepState(ctx, "w#sweep", time.Now(), "", "", true)
+	_ = s.SetSweepState(ctx, "quiet#sweep", time.Now(), "", "", true)
+	for _, p := range []connector.SweepPass{
+		{Asked: 20, Found: 2},
+		{Asked: 20, Started: 1, Skipped: 1},
+		{Asked: 5, Error: "HTTP 429"},
+	} {
+		if err := s.RecordSweepPass(ctx, "w#sweep", p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A pass from long ago, and one from yesterday.
+	if _, err := s.pool.Exec(ctx, `INSERT INTO turgon_sweep_passes (sweep, at, asked, found, started, skipped)
+		VALUES ('w#sweep', now() - interval '20 days', 9, 9, 9, 9), ('w#sweep', now() - interval '1 day', 3, 1, 0, 0)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RecordSweepPass(ctx, "w#sweep", connector.SweepPass{Asked: 1}); err != nil {
+		t.Fatal(err)
+	}
+	var old int
+	_ = s.pool.QueryRow(ctx, `SELECT count(*) FROM turgon_sweep_passes WHERE at < now() - interval '15 days'`).Scan(&old)
+	if old != 0 {
+		t.Fatalf("%d passes older than the days kept", old)
+	}
+	sts, err := s.SweepStatuses(ctx)
+	if err != nil || len(sts) != 2 {
+		t.Fatalf("statuses %+v %v", sts, err)
+	}
+	if h := sts[0].History; sts[0].Sweep != "quiet#sweep" || h == nil || len(h) != 0 {
+		t.Fatalf("a sweep without passes: %+v", sts[0])
+	}
+	h := sts[1].History
+	today := time.Now().UTC().Format("2006-01-02")
+	if len(h) < 1 || h[len(h)-1].Day != today {
+		t.Fatalf("history %+v", h)
+	}
+	d := h[len(h)-1]
+	if d.Passes != 4 || d.Asked != 46 || d.Found != 2 || d.Started != 1 || d.Skipped != 1 || d.Errors != 1 {
+		t.Fatalf("today %+v", d)
+	}
+	var total int
+	for _, d := range h {
+		total += d.Passes
+	}
+	if total != 5 {
+		t.Fatalf("history %+v: the pass from yesterday is kept, the one from 20 days ago is not", h)
+	}
+}

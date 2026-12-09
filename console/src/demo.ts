@@ -3,7 +3,7 @@ import demoMeta from "./demo-meta.json";
 
 // Sample data for the demo build (Vercel). It mirrors what the real API
 // returns for the example recipes, and keeps decisions in memory only.
-import type { Integrations, MetaDetail, MetaOverview, AuditEntry, AuditLog, CatalogReport, HeldRequest, Link, LinkResult, PendingApproval, RunDetail, RunSummary, StewardItem, Sweep, User } from "./types";
+import type { Integrations, MetaDetail, MetaOverview, AuditEntry, AuditLog, CatalogReport, HeldRequest, Link, LinkResult, PendingApproval, RunDetail, RunSummary, StewardItem, Sweep, SweepDay, User } from "./types";
 
 // createDemoApi builds the sample state. Only the demo build calls it, so
 // production bundles drop it entirely.
@@ -274,6 +274,16 @@ export function createDemoApi() {
     },
   ];
 
+  // A sweep's last 14 days: passes every `every` hours, asking about
+  // `asked` records each; `marks` sets what some days found (days ago ->
+  // found, started, skipped, failed passes).
+  const history = (every: number, asked: number, marks: Record<number, [number, number, number, number]>): SweepDay[] =>
+    Array.from({ length: 14 }, (_, i) => 13 - i).map((ago) => {
+      const [found, started, skipped, errors] = marks[ago] ?? [0, 0, 0, 0];
+      const passes = Math.round(24 / every);
+      return { day: at(ago * 24 * 60).slice(0, 10), passes, asked: passes * asked, found, started, skipped, errors };
+    });
+
   // The QuickBooks deletion recipe's sweep, two receipts started (one
   // whose deletion change data capture no longer showed) and one found
   // gone once; Exact Online's last pass failed and will be tried again.
@@ -290,6 +300,7 @@ export function createDemoApi() {
       pending: 0,
       started: 1,
       skipped: 0,
+      history: history(6, 40, { 9: [1, 0, 0, 0], 8: [0, 1, 0, 0], 3: [0, 0, 0, 2], 0: [0, 0, 0, 1] }),
     },
     {
       sweep: "quickbooks-deleted-receipts-to-shopify-note@quickbooks/SalesReceipt.Deleted#sweep",
@@ -302,6 +313,7 @@ export function createDemoApi() {
       pending: 1,
       started: 2,
       skipped: 0,
+      history: history(6, 120, { 12: [1, 0, 0, 0], 11: [0, 1, 0, 0], 5: [1, 0, 0, 0], 4: [0, 1, 0, 0], 0: [1, 0, 0, 0] }),
     },
     {
       sweep: "business-central-deleted-orders-to-shopify-note@business-central/SalesOrder.Deleted#sweep",
@@ -314,6 +326,7 @@ export function createDemoApi() {
       pending: 0,
       started: 1,
       skipped: 3,
+      history: history(6, 20, { 10: [0, 0, 1, 0], 6: [1, 0, 2, 0], 5: [0, 1, 0, 0] }),
     },
   ];
 

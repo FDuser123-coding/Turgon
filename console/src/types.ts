@@ -69,6 +69,21 @@ export interface Sweep {
   /** Gone another way than the event reports (an order posted as an
    * invoice): handled, with no run. */
   skipped: number;
+  /** What the sweep's passes did, by UTC day, oldest first, over the last
+   * 14 days; days without a pass are left out. */
+  history: SweepDay[];
+}
+
+export interface SweepDay {
+  day: string;
+  passes: number;
+  asked: number;
+  /** Found gone for the first time (pending until the next round). */
+  found: number;
+  started: number;
+  skipped: number;
+  /** Passes that failed. */
+  errors: number;
 }
 
 export interface RunSummary {

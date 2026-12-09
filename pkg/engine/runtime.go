@@ -235,6 +235,8 @@ type SweepStore interface {
 	// another way than the event reports, with no run.
 	MarkHandled(ctx context.Context, sweep, entity, system string, ids []string) error
 	MarkSkipped(ctx context.Context, sweep string, ids []string) error
+	// RecordSweepPass logs what a pass did, for the console's history.
+	RecordSweepPass(ctx context.Context, sweep string, p connector.SweepPass) error
 	// SweepPending reports which of ids an earlier round found gone.
 	SweepPending(ctx context.Context, sweep string, ids []string) (map[string]bool, error)
 	// ClearPending forgets pending records found there again.
@@ -393,12 +395,28 @@ func (d *Dispatcher) sweep(ctx context.Context, wf compiler.Workflow, now time.T
 	system := compiler.SystemOf(wf.Trigger.System, wf.Trigger.Endpoint)
 	batch := sw.SweepBatch(wf.Trigger.Event)
 	started := 0
-	fail := func(err error) (int, error) {
-		retry := min(every, sweepRetry)
-		if serr := d.Links.SetSweepState(ctx, name, now.Add(retry), after, err.Error(), false); serr != nil {
+	var pass connector.SweepPass
+	// done records the pass and its state; a pass's log failing fails the
+	// pass, as its state failing does.
+	done := func(due time.Time, after string, roundDone bool, err error) (int, error) {
+		lastErr := ""
+		if err != nil {
+			lastErr = err.Error()
+		}
+		pass.Started, pass.Error = started, lastErr
+		if serr := d.Links.SetSweepState(ctx, name, due, after, lastErr, roundDone); serr != nil {
 			err = errors.Join(err, serr)
 		}
-		return started, fmt.Errorf("%s: %w", name, err)
+		if rerr := d.Links.RecordSweepPass(ctx, name, pass); rerr != nil {
+			err = errors.Join(err, rerr)
+		}
+		if err != nil {
+			return started, fmt.Errorf("%s: %w", name, err)
+		}
+		return started, nil
+	}
+	fail := func(err error) (int, error) {
+		return done(now.Add(min(every, sweepRetry)), after, false, err)
 	}
 	for i := 0; i < sweepBatchesPerPass; i++ {
 		ids, err := d.Links.SweepLinks(ctx, name, entity, system, after, batch)
@@ -407,8 +425,9 @@ func (d *Dispatcher) sweep(ctx context.Context, wf compiler.Workflow, now time.T
 		}
 		if len(ids) == 0 {
 			// The round is over: the next is due a period from now.
-			return started, d.Links.SetSweepState(ctx, name, now.Add(every), "", "", true)
+			return done(now.Add(every), "", true, nil)
 		}
+		pass.Asked += len(ids)
 		gone, err := sw.Missing(ctx, wf.Trigger.Event, ids)
 		if err != nil {
 			return fail(err)
@@ -459,13 +478,15 @@ func (d *Dispatcher) sweep(ctx context.Context, wf compiler.Workflow, now time.T
 		if err := d.Links.MarkSwept(ctx, name, noted, true); err != nil {
 			return fail(err)
 		}
+		pass.Found += len(noted)
 		if err := d.Links.MarkSkipped(ctx, name, other); err != nil {
 			return fail(err)
 		}
+		pass.Skipped += len(other)
 		after = ids[len(ids)-1]
 	}
 	// More to read: the next pass carries on from here.
-	return started, d.Links.SetSweepState(ctx, name, now, after, "", false)
+	return done(now, after, false, nil)
 }
 
 // polled records a poll of a workflow's source.
