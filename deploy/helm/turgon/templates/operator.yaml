@@ -128,6 +128,7 @@ spec:
             - --worker-arg=--reconcile={{ .Values.workers.webhooks.reconcile }}
             {{- if .Values.monitoring.rules.enabled }}
             - --slo-rules
+            - --runbook-base-url={{ .Values.monitoring.rules.runbookBaseURL }}
             {{- end }}
             {{- if .Values.specSigning.trustedKeys }}
             - --trusted-keys=/etc/turgon/trusted-keys/keys.pem

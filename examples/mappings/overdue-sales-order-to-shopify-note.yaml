@@ -1,0 +1,17 @@
+# When the ERP's order for a Shopify order is still open after openDays
+# days, say so on the Shopify order, so the shop can tell the customer or
+# chase the warehouse.
+apiVersion: turgon.dev/v1alpha1
+kind: Mapping
+metadata:
+  name: overdue-sales-order-to-shopify-note
+  version: 1.0.0
+spec:
+  from: model.SalesOrder
+  to: model.Order
+  fields:
+    - { target: orderId, expression: "salesOrderId", origin: human, confidence: 1.0 }
+    - target: note
+      expression: "'ERP order ' & erpNumber & ' still open in ' & erpSystem & ' after ' & $string(openDays) & ' days (made on ' & openSince & ')'"
+      origin: human
+      confidence: 1.0

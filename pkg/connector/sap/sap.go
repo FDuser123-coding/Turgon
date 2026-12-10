@@ -89,6 +89,10 @@ type Event struct {
 	// first polled, not from the beginning: for an event such as "orders
 	// rejected", whose history would start a run per order ever rejected.
 	Start string `json:"start,omitempty"`
+	// Versioned false names each event by the entity's key alone, not the
+	// change (default true): for an event such as "orders rejected", where
+	// later changes to an order already rejected should start no run.
+	Versioned *bool `json:"versioned,omitempty"`
 }
 
 // Operation binds a manifest operation to an entity set.
@@ -774,7 +778,11 @@ func toEvent(name string, e Event, rec map[string]any) (connector.Event, error) 
 	if err != nil {
 		return connector.Event{}, err
 	}
-	return connector.Event{ID: connector.VersionID(id, t.UnixMilli()), Position: t.UnixMilli(), Name: name, Payload: payload}, nil
+	evID := connector.VersionID(id, t.UnixMilli())
+	if e.Versioned != nil && !*e.Versioned {
+		evID = id
+	}
+	return connector.Event{ID: evID, Position: t.UnixMilli(), Name: name, Payload: payload}, nil
 }
 
 func contains(list []string, s string) bool {

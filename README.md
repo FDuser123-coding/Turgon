@@ -719,6 +719,34 @@ Business One the order the saga made: `ERP order cancelled in Business One on 20
 - **The fake:** `b1test` answers the sweep's filter and pages at 20, as the Service Layer does.
   `cancel <document number>` on `fakeb1`'s standard input cancels an order, as a person would.
 
+#### Orders left open in SAP Business One: a warning on the Shopify order
+
+`business-one-overdue-orders-to-shopify-note` notes on the Shopify order when the order the saga
+made is still open in Business One ten days after it was made: `ERP order 42 still open in Business
+One after 10 days (made on 2026-12-01)`. The shop can then tell the customer, or chase the
+warehouse.
+
+- **Polled by age:** `SalesOrder.Overdue` lists the orders still open (`DocumentStatus eq
+  'bost_Open'`, not cancelled) and made on or before the cutoff (`CreationDate le
+  '{{cutoffDate}}'`), after the cursor (`DocEntry`). An order made later has a higher
+  `DocEntry`, and comes once it is ten days old, at the poll after.
+  - Each order comes once. One delivered, closed or cancelled before then never comes.
+  - `CreationDate` is the day the order was added (`DocDate` can be backdated), in the
+    company's time zone. The cutoff is UTC, so an order can come up to a day early or late.
+  - On its first poll the event reads every order still open and older than ten days, not only
+    those made from then on.
+- **`age`, a new `rest` event setting:** with `age: 240h`, the event's params and body may use
+  `{{cutoffDate}}` (`2026-12-01`) and `{{cutoffTime}}` (RFC 3339): the poll's time less the age,
+  in UTC.
+- **Only Turgon's orders:** the event's `DocEntry` resolves to the Shopify order through the
+  saga's link; an order Turgon did not make resolves to nothing, and its run is skipped.
+- **The note:** `business-one-overdue-order-to-sales-order` maps the event, and
+  `overdue-sales-order-to-shopify-note` writes it. A later note, such as the order cancelled,
+  replaces it.
+- **The fake:** `b1test` stores each order's `CreationDate` and answers the event's filter. On
+  `fakeb1`'s standard input, `close <document number>` closes an order (delivered), and `age
+  <document number> <days>` makes it that many days old.
+
 Measured against a Temporal dev server, Postgres, `fakeshop` and `fakeb1`, with both recipes and
 `every: 1m`:
 - **The orders:** two Shopify orders became sales orders 170640 and 170641.
@@ -895,7 +923,8 @@ which is not a deletion.
       sweep that is answered with more pages (`hasMore`, `@odata.nextLink`, `d.__next`) fails
       the pass, rather than take the records on the next page for gone;
     - `idPattern`, for a query that takes the IDs unquoted: an ID that does not match it is left
-      out, as an ID holding a quote always is, rather than break its whole batch.
+      out, as an ID holding a quote always is, rather than break its whole batch. It is taken as
+      present (never gone), and still counts in the pass's `asked`.
     - The event must not be versioned.
   - **Exact Online, Odoo and Business Central sweep too,** in their own sections. Business
     Central's deletion event is swept only, and its sweep leaves out orders that were posted
@@ -1400,9 +1429,12 @@ Errors are status codes:
     `currency`. `salesforce-won-deals-to-ecc` checks it against the deal's amount
     (`checkAmount: { preview: netValue, tolerance: 0.01 }`), so a deal priced off SAP's price
     list waits for a person. The simulation takes no manual conditions, so it cannot be combined
-    with `priceCondition`, and the connection is refused if both are set. A connection with
-    `priceCondition` therefore shows no `netValue`, and a write with `checkAmount` always waits
-    for a person.
+    with `priceCondition` itself, but both can be set (as in `ecc-prod`): the order keeps the
+    source's prices, and the preview shows SAP's own price as `netValue` and what the order will
+    be worth as `manualValue` (each manual price times its quantity, plus SAP's net value for
+    the lines without one). `shopify-store-orders-to-ecc` (version 1.1) sends the shop's prices
+    and checks its subtotal against SAP's (`checkAmount: { preview: netValue, tolerance: 0.01 }`),
+    so an order discounted in the shop, or priced off an outdated price list, waits for a person.
   - **Currency and quantities in the dry run:** the order's `currency` goes into the simulation's
     header. If SAP still prices in another currency (the customer's), the preview shows that
     `currency` and a `pricingNote` instead of a `netValue`, so the check asks a person rather
@@ -2171,7 +2203,9 @@ to what, drawn from `--catalog`:
 - a map of the systems that send events, linked through Turgon to the systems it writes to;
 - each flow step by step: the event and how it arrives (webhook, polling, outbox, change capture
   or subscription), the customer match, and each write with its risk, dry run, approval and undo;
-- the flow's live runs, approvals waiting and failures.
+- the flow's live runs, approvals waiting and failures;
+- with `--prometheus-url`, the flow's alerts pending or firing, each with its runbook (see
+  "Alerts in the console" under monitoring).
 
 `turgon integrations -c <catalog>` prints the same map in a terminal.
 
@@ -2755,7 +2789,19 @@ the `slo.p95Latency` compiled into its spec, plus these alerts:
 [`docs/runbooks`](docs/runbooks/README.md), one per alert, each with what it means, its impact, how
 to investigate and what to do. `monitoring.rules.runbookBaseURL` defaults to this repository's
 copy; point it at your own to add your team's steps. The operator's per-Integration SLO rules
-carry the same link.
+carry the same link: the chart passes the value to the operator as `--runbook-base-url`.
+
+**Alerts in the console:** with `--prometheus-url` (chart value `console.prometheusURL`), the
+console reads Turgon's alerts pending or firing from Prometheus (`/api/v1/alerts`, alert names
+starting with `Turgon`). The Integrations page shows them on each recipe's card, with their
+summary, how long they have been active and a link to their runbook:
+- an alert with a `workflow` label (most of them), on that recipe;
+- an open circuit breaker (`target`), on the recipes that write to that system;
+- webhook rejections (`endpoint`), on the recipes that system triggers.
+Others, such as change capture holding write-ahead log, are listed under "Other alerts". A tile
+counts the alerts firing. Only `http(s)` runbook links are kept. If Prometheus cannot be read,
+the page says so and shows the rest. `GET /api/alerts` returns them. With `allowAllEgress: false`,
+add Prometheus to `networkPolicy.egressRules`.
 
 CI checks the rules with `promtool` and tests the alerts against synthetic series
 (`deploy/helm/turgon/ci/alerts-test.yaml`).

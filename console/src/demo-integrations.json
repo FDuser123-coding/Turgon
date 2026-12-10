@@ -32,6 +32,11 @@
           "name": "SalesOrder.Cancelled",
           "entity": "SalesOrder",
           "delivery": "polling"
+        },
+        {
+          "name": "SalesOrder.Overdue",
+          "entity": "SalesOrder",
+          "delivery": "polling"
         }
       ],
       "operations": [
@@ -39,6 +44,7 @@
       ],
       "flows": [
         "business-one-cancelled-orders-to-shopify-note",
+        "business-one-overdue-orders-to-shopify-note",
         "shopify-store-orders-to-business-one"
       ]
     },
@@ -402,6 +408,7 @@
       "flows": [
         "business-central-deleted-orders-to-shopify-note",
         "business-one-cancelled-orders-to-shopify-note",
+        "business-one-overdue-orders-to-shopify-note",
         "ecc-prod-ended-orders-to-shopify-note",
         "exact-online-deleted-orders-to-shopify-note",
         "netsuite-erp-closed-orders-to-shopify-note",
@@ -559,6 +566,53 @@
         {
           "kind": "map",
           "mapping": "ended-sales-order-to-shopify-note@1.0.0",
+          "from": "model.SalesOrder",
+          "to": "model.Order",
+          "fields": 2
+        },
+        {
+          "kind": "write",
+          "entity": "Order",
+          "system": "shopify-store",
+          "operation": "update-order",
+          "risk": "low",
+          "approval": "policy",
+          "simulation": "preview",
+          "compensation": "restore-order"
+        }
+      ],
+      "targets": [
+        "shopify-store"
+      ],
+      "slo": "p95 10s"
+    },
+    {
+      "name": "business-one-overdue-orders-to-shopify-note",
+      "version": "1.0.0",
+      "description": "A Business One sales order made for a Shopify order is still open after ten days; the Shopify order's note says so.",
+      "level": "L1",
+      "deployable": true,
+      "trigger": {
+        "system": "business-one",
+        "event": "SalesOrder.Overdue",
+        "delivery": "polling"
+      },
+      "steps": [
+        {
+          "kind": "map",
+          "mapping": "business-one-overdue-order-to-sales-order@1.0.0",
+          "from": "business-one.SalesOrder",
+          "to": "model.SalesOrder",
+          "fields": 5
+        },
+        {
+          "kind": "resolve",
+          "entity": "model.SalesOrder",
+          "strategy": "exact"
+        },
+        {
+          "kind": "map",
+          "mapping": "overdue-sales-order-to-shopify-note@1.0.0",
           "from": "model.SalesOrder",
           "to": "model.Order",
           "fields": 2
@@ -1806,8 +1860,8 @@
     },
     {
       "name": "shopify-store-orders-to-ecc",
-      "version": "1.0.0",
-      "description": "A Shopify order becomes an SAP ECC sales order through BAPIs; its number is added to the Shopify order as a note.",
+      "version": "1.1.0",
+      "description": "A Shopify order becomes an SAP ECC sales order at the shop's prices, checked against SAP's own pricing; its number is added to the Shopify order as a note.",
       "level": "L1",
       "deployable": true,
       "trigger": {

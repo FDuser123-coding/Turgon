@@ -534,6 +534,8 @@ func TestSweepValidation(t *testing.T) {
 		"id pattern":    {rest.Event{Path: "/things", Versioned: &no, Sweep: &rest.Sweep{Entity: "E", Every: "6h", Path: "/q", Items: "i", IDPattern: "[0-9"}}, "idPattern"},
 		"start number":  {rest.Event{Path: "/things", Versioned: &no, Start: "now", Sweep: sweep("6h")}, "start: now needs a time position"},
 		"start other":   {rest.Event{Path: "/things", Position: "t", PositionFormat: "rfc3339", Versioned: &no, Start: "later", Sweep: sweep("6h")}, "start must be now"},
+		"age":           {rest.Event{Path: "/things", Age: "ten days"}, "age must be a positive duration"},
+		"negative age":  {rest.Event{Path: "/things", Age: "-1h"}, "age must be a positive duration"},
 		"missing field": {rest.Event{Path: "/things", Versioned: &no, Sweep: &rest.Sweep{Entity: "E", Every: "6h", Path: "/q", Items: "i", Missing: map[string]string{"a b": "x"}}}, "invalid missing field"},
 	} {
 		cfg := rest.Config{BaseURL: "https://api.example.com", Auth: rest.Auth{Type: "header", Header: "X-Key"}, Events: map[string]rest.Event{"Thing.Deleted": c.e}}

@@ -49,6 +49,9 @@ spec:
         filter: "SalesOrderType eq 'OR' and OverallSDDocumentRejectionSts eq 'C'"
         select: [SalesOrder, OverallSDDocumentRejectionSts, PurchaseOrderByCustomer]
         start: now
+        # One run per order: later changes to an order already rejected
+        # start none.
+        versioned: false
     # The Event Mesh instance's service key: the httprest messaging uri,
     # oa2.tokenendpoint, and its oa2 section as the secret.
     eventMesh:

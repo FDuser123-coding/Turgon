@@ -441,6 +441,19 @@ func (s *Store) SweepPending(ctx context.Context, sweep string, ids []string) (m
 	return out, err
 }
 
+// SweepLastRound is when the sweep's last round ended, if one did.
+func (s *Store) SweepLastRound(ctx context.Context, sweep string) (time.Time, bool, error) {
+	var at *time.Time
+	err := s.pool.QueryRow(ctx, `SELECT round_done_at FROM turgon_sweeps WHERE sweep = $1`, sweep).Scan(&at)
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && at == nil) {
+		return time.Time{}, false, nil
+	}
+	if err != nil {
+		return time.Time{}, false, err
+	}
+	return *at, true, nil
+}
+
 // SweepPendingCount counts the records the sweep found gone once.
 func (s *Store) SweepPendingCount(ctx context.Context, sweep string) (int, error) {
 	var n int

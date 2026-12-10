@@ -153,7 +153,7 @@ func (c *Conn) Discover(ctx context.Context, _ []string) (meta.Catalog, error) {
 // first: one page, from the start of the list, or the newest for a list
 // in descending order.
 func (c *Conn) sample(ctx context.Context, name string, e Event) (meta.Object, []map[string]any, error) {
-	method, q, body := e.listRequest(0, sampleSize)
+	method, q, body := e.listRequest(0, sampleSize, c.now())
 	var resp any
 	if err := c.do(ctx, method, e.Path, q, headerOf(e.Headers), body, &resp); err != nil {
 		return meta.Object{}, nil, fmt.Errorf("rest: discover %s: %w", name, err)

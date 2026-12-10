@@ -1,7 +1,8 @@
 // Command fakeb1 runs the test fake of SAP Business One's Service Layer for
 // local demos, and prints each sales order as it is created or cancelled.
 // On stdin, "cancel <document number>" cancels an order, as a person would
-// in Business One.
+// in Business One, "close <document number>" closes it (delivered), and
+// "age <document number> <days>" makes it that many days old.
 package main
 
 import (
@@ -29,18 +30,36 @@ func main() {
 	go func() {
 		in := bufio.NewScanner(os.Stdin)
 		for in.Scan() {
-			cmd, number, _ := strings.Cut(strings.TrimSpace(in.Text()), " ")
-			if cmd != "cancel" {
-				fmt.Fprintln(os.Stderr, "usage: cancel <document number>")
+			f := strings.Fields(in.Text())
+			if len(f) < 2 || (f[0] != "cancel" && f[0] != "close" && f[0] != "age") || (f[0] == "age") != (len(f) == 3) {
+				fmt.Fprintln(os.Stderr, "usage: cancel|close <document number>, or age <document number> <days>")
 				continue
 			}
+			cmd, number := f[0], f[1]
 			found := false
 			for _, e := range b1.OrderEntries() {
-				if fmt.Sprint(b1.Order(e)["DocNum"]) == number {
-					found = true
+				if fmt.Sprint(b1.Order(e)["DocNum"]) != number {
+					continue
+				}
+				found = true
+				switch cmd {
+				case "cancel":
 					if !b1.Cancel(e) {
 						fmt.Fprintf(os.Stderr, "sales order %s is already cancelled\n", number)
 					}
+				case "close":
+					if !b1.CloseOrder(e) {
+						fmt.Fprintf(os.Stderr, "sales order %s is not open\n", number)
+					}
+				case "age":
+					var days int
+					if _, err := fmt.Sscan(f[2], &days); err != nil || days < 0 {
+						fmt.Fprintln(os.Stderr, "age: days must be a number")
+						break
+					}
+					day := time.Now().UTC().AddDate(0, 0, -days).Format("2006-01-02")
+					b1.Backdate(e, day)
+					fmt.Fprintf(os.Stderr, "sales order %s made on %s\n", number, day)
 				}
 			}
 			if !found {

@@ -363,7 +363,7 @@ final class EccEndpoint extends CamelEndpoint {
                 ChangePointers probe = new ChangePointers(rfc, new EccConfig.ChangePointerConfig(1, 0, Map.of()), java.time.Instant::now);
                 probe.complete(e.getValue().messageType(), Long.MAX_VALUE / 2);
                 if (e.getValue().ended()) {
-                    probe.ended("0"); // reads VBUK, the orders' status
+                    probe.ended(List.of("0")); // reads VBUK, the orders' status
                 }
                 out.add(CheckResult.pass("change pointers", e.getKey() + " from message type " + e.getValue().messageType()
                         + (e.getValue().ended() ? ", orders deleted or rejected (VBUK)" : "")
@@ -561,13 +561,16 @@ final class EccEndpoint extends CamelEndpoint {
             Bapi.failOnError(r, "the pricing simulation");
             BigDecimal net = BigDecimal.ZERO;
             String currency = "";
+            Map<String, BigDecimal> byItem = new LinkedHashMap<>();
             List<Map<String, String>> priced = Rfc.table(r, "ORDER_ITEMS_OUT");
             if (priced.isEmpty()) {
                 throw new ConnectorException.Rejected("SAP priced no items in the simulation");
             }
             for (Map<String, String> it : priced) {
                 try {
-                    net = net.add(new BigDecimal(it.getOrDefault("NET_VALUE1", "").trim()));
+                    BigDecimal v = new BigDecimal(it.getOrDefault("NET_VALUE1", "").trim());
+                    net = net.add(v);
+                    byItem.merge(it.getOrDefault("ITM_NUMBER", "").trim(), v, BigDecimal::add);
                 } catch (NumberFormatException e) {
                     throw new ConnectorException.Rejected("SAP gave item " + it.get("ITM_NUMBER") + " no net value in the simulation");
                 }
@@ -589,6 +592,26 @@ final class EccEndpoint extends CamelEndpoint {
                 return;
             }
             out.put("netValue", net.toPlainString());
+            @SuppressWarnings("unchecked")
+            List<Map<String, String>> conditions = (List<Map<String, String>>) p.get("ORDER_CONDITIONS_IN");
+            if (conditions != null) {
+                // The order keeps the source's prices: what it will be worth,
+                // each manual price times its quantity and SAP's net value for
+                // the lines without one. netValue stays SAP's own price, so
+                // checkAmount asks a person when the two differ.
+                Map<String, BigDecimal> manual = new LinkedHashMap<>();
+                for (Map<String, String> c : conditions) {
+                    manual.put(c.get("ITM_NUMBER"), new BigDecimal(c.get("COND_VALUE")));
+                }
+                BigDecimal value = BigDecimal.ZERO;
+                for (Map<String, String> it : items) {
+                    String item = it.get("ITM_NUMBER");
+                    BigDecimal rate = manual.get(item);
+                    value = value.add(rate != null ? rate.multiply(new BigDecimal(it.get("TARGET_QTY")))
+                            : byItem.getOrDefault(item.replaceFirst("^0+", ""), byItem.getOrDefault(item, BigDecimal.ZERO)));
+                }
+                out.put("manualValue", value.setScale(2, java.math.RoundingMode.HALF_UP).toPlainString());
+            }
         }
 
         void create(Exchange ex) throws Exception {

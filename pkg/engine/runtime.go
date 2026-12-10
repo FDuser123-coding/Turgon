@@ -237,8 +237,10 @@ type SweepStore interface {
 	MarkSkipped(ctx context.Context, sweep string, ids []string) error
 	// RecordSweepPass logs what a pass did, for the console's history.
 	RecordSweepPass(ctx context.Context, sweep string, p connector.SweepPass) error
-	// SweepPendingCount counts the records the sweep found gone once.
+	// SweepPendingCount counts the records the sweep found gone once;
+	// SweepLastRound is when its last round ended, if one did.
 	SweepPendingCount(ctx context.Context, sweep string) (int, error)
+	SweepLastRound(ctx context.Context, sweep string) (time.Time, bool, error)
 	// SweepPending reports which of ids an earlier round found gone.
 	SweepPending(ctx context.Context, sweep string, ids []string) (map[string]bool, error)
 	// ClearPending forgets pending records found there again.
@@ -506,13 +508,15 @@ func (d *Dispatcher) seedCursor(ctx context.Context, src connector.Source, wf co
 	if !ok {
 		return nil
 	}
-	pos, err := d.Cursors.Cursor(ctx, cursor)
-	if err != nil || pos != 0 {
-		return err
-	}
+	// Asked first: most events read from the beginning, and need no
+	// look at their cursor.
 	start, ok := st.StartPosition(wf.Trigger.Event, now)
 	if !ok {
 		return nil
+	}
+	pos, err := d.Cursors.Cursor(ctx, cursor)
+	if err != nil || pos != 0 {
+		return err
 	}
 	return d.Cursors.SetCursor(ctx, cursor, start)
 }
@@ -531,6 +535,10 @@ func sweepMetrics(ctx context.Context, links SweepStore, workflow, sweep string,
 	metrics.SweepEvery.WithLabelValues(workflow).Set(every.Seconds())
 	if roundDone && err == nil {
 		metrics.SweepLastRound.WithLabelValues(workflow).SetToCurrentTime()
+	} else if last, ok, lerr := links.SweepLastRound(ctx, sweep); lerr == nil && ok {
+		// From the store, so a restarted worker reports it from its first
+		// pass, not only once a round ends again.
+		metrics.SweepLastRound.WithLabelValues(workflow).Set(float64(last.UnixNano()) / 1e9)
 	}
 	if n, perr := links.SweepPendingCount(ctx, sweep); perr == nil {
 		metrics.SweepPending.WithLabelValues(workflow).Set(float64(n))

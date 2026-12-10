@@ -1,0 +1,41 @@
+# When a sales order that shopify-store-orders-to-business-one made is still
+# open in Business One ten days after it was made (not delivered, closed or
+# cancelled), the Shopify order it was made for says so. The saga links
+# each order to its Shopify order (write link); orders Turgon did not make
+# resolve to nothing and are skipped. Each order comes once: a later note
+# (cancelled) replaces this one.
+apiVersion: turgon.dev/v1alpha1
+kind: Recipe
+metadata:
+  name: business-one-overdue-orders-to-shopify-note
+  version: 1.0.0
+  description: "A Business One sales order made for a Shopify order is still open after ten days; the Shopify order's note says so."
+spec:
+  trigger:
+    source: business-one
+    event: SalesOrder.Overdue
+  steps:
+    - map:
+        from: business-one.SalesOrder
+        to: model.SalesOrder
+        mapping: business-one-overdue-order-to-sales-order@1
+    # salesOrderRef (the DocEntry) -> salesOrderId (the Shopify order).
+    - resolve:
+        entity: model.SalesOrder
+        strategy: exact
+        autoMatchAbove: 1
+        ifUnknown: skip
+    - map:
+        from: model.SalesOrder
+        to: model.Order
+        mapping: overdue-sales-order-to-shopify-note@1
+    - write:
+        target: shopify-store
+        operation: update-order
+        idempotencyKey: "B1-OVERDUE-{{ source.DocEntry }}"
+        simulate: true
+  policies: [writeback-default]
+  capacity:
+    peakPerSecond: 1
+  slo:
+    p95Latency: 10s

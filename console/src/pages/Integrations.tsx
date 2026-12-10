@@ -1,8 +1,9 @@
+import { alertsFor, unattached } from "../alerts";
 import { api } from "../api";
 import { Empty, ErrorBanner, Link, Pill } from "../components";
 import { ago } from "../format";
 import { usePoll } from "../hooks";
-import type { Flow, FlowStep, IntegrationSystem, RunSummary } from "../types";
+import type { Alert, Flow, FlowStep, IntegrationSystem, RunSummary } from "../types";
 
 // Integrations is the map of what is connected to what: every flow from the
 // event that starts it to the writes it makes, and the systems involved,
@@ -10,6 +11,8 @@ import type { Flow, FlowStep, IntegrationSystem, RunSummary } from "../types";
 export function Integrations() {
   const map = usePoll(api.integrations, 30000);
   const runs = usePoll(api.runs);
+  const alerts = usePoll(api.alerts, 30000);
+  const active = alerts.data?.alerts ?? [];
   const systems = new Map((map.data?.systems ?? []).map((s) => [s.name, s]));
   const all = runs.data ?? [];
   const activity = (f: Flow) => all.filter((r) => r.workflow === f.name).length;
@@ -36,7 +39,9 @@ export function Integrations() {
         <Tile value={running.length} label="runs in progress" />
         <Tile value={all.filter((r) => r.pending).length} label="waiting for approval" tone="info" to="/approvals" />
         <Tile value={all.filter((r) => r.status === "failed").length} label="failed runs" tone="bad" to="/runs" />
+        {alerts.data?.configured && <Tile value={active.filter((a) => a.state === "firing").length} label="alerts firing" tone="bad" />}
       </div>
+      {alerts.data?.error && <p className="muted small">Alerts could not be read from Prometheus: {alerts.data.error}</p>}
 
       {flows.length > 0 && <ConnectionMap flows={flows} runs={all} />}
 
@@ -45,8 +50,14 @@ export function Integrations() {
         <Empty>No flows. Start the console with --catalog pointing at the catalog your specs are compiled from.</Empty>
       )}
       {flows.map((f) => (
-        <FlowCard key={f.name} flow={f} systems={systems} runs={all.filter((r) => r.workflow === f.name)} />
+        <FlowCard key={f.name} flow={f} systems={systems} runs={all.filter((r) => r.workflow === f.name)} alerts={alertsFor(f, active)} />
       ))}
+      {unattached(flows, active).length > 0 && (
+        <>
+          <h2>Other alerts</h2>
+          <AlertList alerts={unattached(flows, active)} />
+        </>
+      )}
 
       <h2>Systems</h2>
       <div className="systems">
@@ -97,7 +108,35 @@ const delivery: Record<string, string> = {
   subscription: "pushed over a subscription",
 };
 
-function FlowCard({ flow, systems, runs }: { flow: Flow; systems: Map<string, IntegrationSystem>; runs: RunSummary[] }) {
+// AlertList shows alerts pending or firing, each with its runbook: what it
+// means and what to do.
+function AlertList({ alerts }: { alerts: Alert[] }) {
+  return (
+    <ul className="alerts">
+      {alerts.map((a, i) => (
+        <li key={`${a.name}-${i}`} className={`alert alert-${a.state === "firing" ? (a.severity === "critical" ? "critical" : "warning") : "pending"}`}>
+          <span className="alert-head">
+            <Pill tone={a.state === "firing" ? (a.severity === "critical" ? "bad" : "warn") : "neutral"}>
+              {a.state === "firing" ? (a.severity ?? "firing") : "pending"}
+            </Pill>
+            <span className="mono small">{a.name}</span>
+            <span className="muted small" title={a.activeAt}>
+              since {ago(a.activeAt)}
+            </span>
+          </span>
+          {a.summary && <span className="small">{a.summary}</span>}
+          {a.runbookUrl && (
+            <a className="small" href={a.runbookUrl} target="_blank" rel="noreferrer noopener">
+              Runbook
+            </a>
+          )}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function FlowCard({ flow, systems, runs, alerts }: { flow: Flow; systems: Map<string, IntegrationSystem>; runs: RunSummary[]; alerts: Alert[] }) {
   const src = systems.get(flow.trigger.system);
   const waiting = runs.filter((r) => r.pending).length;
   const failed = runs.filter((r) => r.status === "failed").length;
@@ -111,6 +150,11 @@ function FlowCard({ flow, systems, runs }: { flow: Flow; systems: Map<string, In
           {flow.description && <p className="muted flow-desc">{flow.description}</p>}
         </div>
         <div className="flow-stats">
+          {alerts.some((a) => a.state === "firing") && (
+            <Pill tone="bad">
+              {alerts.filter((a) => a.state === "firing").length} alert{alerts.filter((a) => a.state === "firing").length > 1 ? "s" : ""} firing
+            </Pill>
+          )}
           {runs.length === 0 ? (
             <span className="muted small">no runs yet</span>
           ) : (
@@ -137,6 +181,7 @@ function FlowCard({ flow, systems, runs }: { flow: Flow; systems: Map<string, In
           <Step key={i} step={s.step} mapped={s.mapped} source={flow.trigger.system} />
         ))}
       </ol>
+      {alerts.length > 0 && <AlertList alerts={alerts} />}
     </article>
   );
 }

@@ -434,6 +434,13 @@ func TestMarkHandledAndSkipped(t *testing.T) {
 	if err := s.MarkHandled(ctx, "w#sweep", "SalesOrder", "netsuite-erp", nil); err != nil {
 		t.Fatalf("marking none: %v", err)
 	}
+	if at, ok, err := s.SweepLastRound(ctx, "w#sweep"); err != nil || !ok || time.Since(at) > time.Minute {
+		t.Fatalf("last round: %v %v %v", at, ok, err)
+	}
+	_ = s.SetSweepState(ctx, "new#sweep", time.Now(), "5", "", false)
+	if _, ok, err := s.SweepLastRound(ctx, "new#sweep"); err != nil || ok {
+		t.Fatalf("a sweep without a round: %v %v", ok, err)
+	}
 }
 
 // A sweep's passes are summed by UTC day for the console; passes older

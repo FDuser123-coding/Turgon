@@ -65,6 +65,9 @@ spec:
             {{- if .Values.console.catalogConfigMap }}
             - --catalog=/catalog
             {{- end }}
+            {{- with .Values.console.prometheusURL }}
+            - --prometheus-url={{ . }}
+            {{- end }}
           env:
             {{- include "turgon.commonEnv" . | nindent 12 }}
           {{- if eq $auth.mode "oidc" }}

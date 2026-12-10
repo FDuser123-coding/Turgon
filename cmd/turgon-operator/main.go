@@ -39,6 +39,7 @@ func main() {
 	flag.IntVar(&replicas, "default-replicas", 2, "workers per Integration unless it says")
 	flag.Var(&workerArgs, "worker-arg", "argument appended to every worker's turgon run (repeatable), e.g. --worker-arg=--poll=2s")
 	flag.BoolVar(&sloRules, "slo-rules", false, "create a PrometheusRule per Integration for its latency SLOs")
+	runbooks := flag.String("runbook-base-url", operator.RunbookBaseURL, "where the alerts' runbooks are: each rule's runbook_url is <url>/<alert>.md")
 	flag.StringVar(&metricsAddr, "metrics-bind-address", ":8080", "metrics endpoint")
 	flag.StringVar(&probeAddr, "health-probe-bind-address", ":8081", "health endpoint")
 	flag.BoolVar(&leaderElect, "leader-elect", true, "elect a leader, so replicas of the operator never act at once")
@@ -54,13 +55,13 @@ func main() {
 		}
 		return
 	}
-	if err := run(namespace, templatePath, trustedKeys, metricsAddr, probeAddr, leaderElect, sloRules, int32(replicas), workerArgs); err != nil {
+	if err := run(namespace, templatePath, trustedKeys, metricsAddr, probeAddr, leaderElect, sloRules, int32(replicas), workerArgs, *runbooks); err != nil {
 		fmt.Fprintln(os.Stderr, "turgon-operator:", err)
 		os.Exit(1)
 	}
 }
 
-func run(namespace, templatePath, trustedKeys, metricsAddr, probeAddr string, leaderElect, sloRules bool, replicas int32, workerArgs []string) error {
+func run(namespace, templatePath, trustedKeys, metricsAddr, probeAddr string, leaderElect, sloRules bool, replicas int32, workerArgs []string, runbooks string) error {
 	if namespace == "" {
 		return fmt.Errorf("--namespace (or POD_NAMESPACE) is required")
 	}
@@ -72,7 +73,7 @@ func run(namespace, templatePath, trustedKeys, metricsAddr, probeAddr string, le
 	if err != nil {
 		return err
 	}
-	cfg := &operator.Config{Template: tmpl, WorkerArgs: workerArgs, DefaultReplicas: replicas, SLORules: sloRules}
+	cfg := &operator.Config{Template: tmpl, WorkerArgs: workerArgs, DefaultReplicas: replicas, SLORules: sloRules, RunbookBaseURL: runbooks}
 	if trustedKeys != "" {
 		pem, err := os.ReadFile(trustedKeys)
 		if err != nil {

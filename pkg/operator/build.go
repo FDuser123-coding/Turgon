@@ -41,6 +41,9 @@ type Config struct {
 	DefaultReplicas int32
 	// SLORules creates a PrometheusRule per Integration for its latency SLOs.
 	SLORules bool
+	// RunbookBaseURL is where the alerts' runbooks are: each rule's
+	// runbook_url is <RunbookBaseURL>/<alert>.md. Default RunbookBaseURL.
+	RunbookBaseURL string
 }
 
 // LoadTemplate reads a pod template from YAML.
@@ -257,9 +260,12 @@ const RunbookBaseURL = "https://github.com/FDuser123-coding/Turgon/blob/main/doc
 func SLORuleName(in *turgonv1.Integration) string { return in.Name + "-slo" }
 
 // SLORules returns the spec's latency SLO alerts as PrometheusRule rules,
-// the same as the chart renders for specs in its values; nil if it has
-// none.
-func SLORules(s *compiler.RuntimeSpec) []any {
+// the same as the chart renders for specs in its values, linking their
+// runbook under runbooks (RunbookBaseURL if empty); nil if it has none.
+func SLORules(s *compiler.RuntimeSpec, runbooks string) []any {
+	if runbooks == "" {
+		runbooks = RunbookBaseURL
+	}
 	var rules []any
 	for _, m := range s.Spec.Monitors {
 		if m.Kind != "latency-p95" || m.TargetSeconds <= 0 {
@@ -275,7 +281,7 @@ func SLORules(s *compiler.RuntimeSpec) []any {
 				"summary": fmt.Sprintf("%s: p95 run time above its %s SLO", m.Workflow, m.Target),
 				"description": fmt.Sprintf("95%% of %s runs should finish within %s, not counting approvals. "+
 					"Check the target systems' latency (turgon_write_duration_seconds) and open circuit breakers.", m.Workflow, m.Target),
-				"runbook_url": RunbookBaseURL + "/TurgonRecipeLatencySLO.md",
+				"runbook_url": strings.TrimRight(runbooks, "/") + "/TurgonRecipeLatencySLO.md",
 			},
 		})
 	}

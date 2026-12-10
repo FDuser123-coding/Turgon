@@ -122,7 +122,10 @@ const SweepHistoryDays = 14
 
 // SweepPass is what one pass of a sweep did: the linked records it asked
 // about, those it found gone for the first time (pending), those it started
-// or skipped (gone another way), and its error, if it failed.
+// or skipped (gone another way), and its error, if it failed. Asked counts
+// every linked record the pass read, those whose ID the connector would not
+// put in a request (rest's sweep.idPattern) included: they are taken as
+// present, never as gone.
 type SweepPass struct {
 	Asked   int
 	Found   int
