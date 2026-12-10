@@ -1,10 +1,11 @@
 # The ERP on IBM i (AS/400): RPG programs called through a pair of data
-# queues (TURGON/REQ, and the keyed TURGON/RPY for replies). A dispatcher
-# job on the IBM i (a small CL program receiving REQ with QRCVDTAQ) calls
-# the named program with the record as its parameter and sends the record
-# it answers to RPY under the call's correlation ID. Records are EBCDIC,
-# code page 280 (Italy), from the copybooks below. The secret is the IBM i
-# user profile, "user:password", with *USE authority to the queues; IBM
+# queues (TURGON/REQ, and the keyed TURGON/RPY for replies). The dispatcher
+# job TURGONDSP (connectors/mainframe/ibmi: TURGONSET creates the queues and
+# submits it) calls the named program with the record as its parameter,
+# drops requests past their deadline, and sends the record it answers to
+# RPY under the call's correlation ID. Records are EBCDIC, code page 280
+# (Italy), from the copybooks below. The secret is the IBM i user profile,
+# "user:password", with *CHANGE authority to the queues; IBM
 # Toolbox for Java (jt400.jar) is mounted into the sidecar. Table changes
 # are read by change capture from Db2 for i journals (the debezium
 # connector) where needed.

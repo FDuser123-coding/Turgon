@@ -1937,8 +1937,11 @@ zoned and packed (COMP-3) decimals, binary (COMP), `OCCURS` and `REDEFINES`.
   (the program name, then its COMMAREA), the reply correlated by message ID. IMS transactions go
   through the OTMA bridge the same way.
 - **IBM i** (`examples/connections/ibmi-erp.yaml`): a data queue pair. Turgon puts a 16-byte
-  correlation key, the 10-character program name and the record on the request queue; a
-  dispatcher job on IBM i calls the program and answers on the keyed reply queue.
+  correlation key, the 10-character program name, a deadline and the record on the request
+  queue; the dispatcher job `TURGONDSP` (RPG, in `connectors/mainframe/ibmi`, with `TURGONSET`
+  to create the queues and submit it) calls the program and answers on the keyed reply queue,
+  drops requests past their deadline, and answers `TURGONERR` when a program fails, which Turgon
+  retries. The program answers in its parameter, so its reply cannot be longer than its request.
 
 A write's idempotency key goes into the program's `keyField` (the program must find an order it
 already made with it), a read's ID into its `idField`, and the program's return code maps to
@@ -1949,8 +1952,7 @@ format (sequence numbers) or free format, indented as they like; `OCCURS ... DEP
 `SIGN SEPARATE` and `SYNCHRONIZED` are refused rather than laid out wrong, and so are text the
 code page cannot hold and a list or object given for a single field. MQ requests expire with the
 call's timeout, so a CICS program does not run after Turgon gave up on it; a failed connection is
-opened again on the next call. On IBM i, the dispatcher job should drop requests older than the
-timeout. IBM MQ's Jakarta Messaging classes and
+opened again on the next call. On IBM i, the dispatcher drops requests past their deadline. IBM MQ's Jakarta Messaging classes and
 JTOpen (jt400) are IBM's to license and are mounted into the sidecar. For tests and demos,
 `TURGON_MAINFRAME_TRANSPORT=fake` swaps the transport for a fake mainframe
 (`connectors/mainframe-fake`). Recipes: `shopify-store-orders-to-zos-cics` and

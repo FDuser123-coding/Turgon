@@ -91,6 +91,10 @@ public record MainframeConfig(String transport, String encoding, int timeoutSeco
                 throw new ConnectorException.Invalid("programs." + op + ": a read needs idField, the field its ID goes in");
             }
             String where = "programs." + op;
+            if (transport.equals("dtaq") && rep.length() > req.length()) {
+                throw new ConnectorException.Invalid(where + ": the reply (" + rep.length() + " bytes) is longer than the request ("
+                        + req.length() + "): on IBM i the program answers in its parameter, so pad the request's copybook to the reply's length");
+            }
             if (!key.isEmpty() && (req.field(key) == null || req.field(key).kind() != Copybook.Kind.TEXT)) {
                 throw new ConnectorException.Invalid(where + ".keyField: " + key + " must be a text field (PIC X) at the request's top level: the idempotency key goes there");
             }
