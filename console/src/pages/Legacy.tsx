@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { api, demo } from "../api";
 import { Empty, ErrorBanner, Pill } from "../components";
 import { Markdown } from "../markdown";
-import type { LegacyDrafts, LegacyMappingField, User } from "../types";
+import type { LegacyDrafts, LegacyMappingField, LegacyModule, User } from "../types";
 import demoLegacy from "../demo-legacy.json";
 
 const accept = ".cbl,.cob,.cobol,.cpy,.copy,.cbx,.sql,.ddl,.rpgle,.sqlrpgle,.rpg";
@@ -23,6 +23,7 @@ export function Legacy({ user }: { user: User }) {
   const [drafts, setDrafts] = useState<LegacyDrafts | null>(null);
   const [tab, setTab] = useState<"programs" | "connection" | "mappings" | "report">("programs");
   const [over, setOver] = useState(false);
+  const [translating, setTranslating] = useState<string | null>(null);
   const input = useRef<HTMLInputElement>(null);
   const canAnalyze = user.roles.includes("operator");
 
@@ -174,7 +175,13 @@ export function Legacy({ user }: { user: User }) {
               ))}
             </div>
           </div>
-          {tab === "programs" && <Programs drafts={drafts} />}
+          {tab === "programs" && (
+            <Programs drafts={drafts} canTranslate={canAnalyze} onTranslate={(name) => setTranslating(name)} />
+          )}
+          {translating && (
+            <Translate key={translating} program={translating} files={files} aiAvailable={aiAvailable}
+              needsCopybook={!drafts.findings.programs.find((p) => p.name === translating)?.interface} onClose={() => setTranslating(null)} />
+          )}
           {tab === "connection" &&
             (drafts.connection ? (
               <Download name={`${system}.yaml`} text={drafts.connection} />
@@ -198,7 +205,7 @@ export function Legacy({ user }: { user: User }) {
   );
 }
 
-function Programs({ drafts }: { drafts: LegacyDrafts }) {
+function Programs({ drafts, canTranslate, onTranslate }: { drafts: LegacyDrafts; canTranslate: boolean; onTranslate: (name: string) => void }) {
   return (
     <div className="card list-card">
       <table>
@@ -209,6 +216,7 @@ function Programs({ drafts }: { drafts: LegacyDrafts }) {
             <th>Does</th>
             <th className="hide-sm">Key / ID</th>
             <th className="hide-sm">Notes</th>
+            {canTranslate && <th />}
           </tr>
         </thead>
         <tbody>
@@ -228,6 +236,15 @@ function Programs({ drafts }: { drafts: LegacyDrafts }) {
               </td>
               <td className="hide-sm mono small">{[p.keyField, p.idField].filter(Boolean).join(" / ") || "–"}</td>
               <td className="hide-sm small">{(p.notes ?? []).join(" ") || <span className="muted">–</span>}</td>
+              {canTranslate && (
+                <td>
+                  {p.language === "cobol" && (
+                    <button className="btn btn-soft" type="button" onClick={() => onTranslate(p.name)} title="Its logic as a Java connector module, for review">
+                      Translate
+                    </button>
+                  )}
+                </td>
+              )}
             </tr>
           ))}
         </tbody>
@@ -322,6 +339,113 @@ function MappingReview({ mapping, user }: { mapping: { name: string; yaml: strin
         </div>
       ) : (
         <p className="muted small">A data steward can approve these fields.</p>
+      )}
+    </article>
+  );
+}
+
+// Translate turns a program's logic into a Java connector module: with
+// Claude, translated; without, scaffolded around the logic kept as a
+// comment. The module is shown with its tests and review checklist, and
+// downloaded as a zip; nothing builds or deploys it here.
+function Translate({ program, files, aiAvailable, needsCopybook, onClose }: {
+  program: string; files: { name: string; content: string }[]; aiAvailable: boolean; needsCopybook: boolean; onClose: () => void;
+}) {
+  const [ai, setAi] = useState(aiAvailable);
+  const [copybook, setCopybook] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [mod, setMod] = useState<LegacyModule | null>(null);
+  const [open, setOpen] = useState("REVIEW.md");
+  const zipUrl = useMemo(() => {
+    if (!mod) return null;
+    const bytes = Uint8Array.from(atob(mod.zip), (c) => c.charCodeAt(0));
+    return URL.createObjectURL(new Blob([bytes], { type: "application/zip" }));
+  }, [mod]);
+  useEffect(() => () => {
+    if (zipUrl) URL.revokeObjectURL(zipUrl);
+  }, [zipUrl]);
+
+  async function run() {
+    setBusy(true);
+    setError(null);
+    try {
+      setMod(await api.legacyTranslate({ program, ai, files, copybook: copybook.trim() || undefined }));
+      setOpen("REVIEW.md");
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+    setBusy(false);
+  }
+
+  const paths = mod ? Object.keys(mod.files).sort((a, b) => (a === "REVIEW.md" ? -1 : b === "REVIEW.md" ? 1 : a.localeCompare(b))) : [];
+  return (
+    <article className="card translate">
+      <div className="card-head">
+        <div>
+          <div className="title">
+            Translate <span className="mono">{program}</span>
+          </div>
+          <div className="muted small">Its logic as a Java connector module, with tests and a review checklist. Nothing is built or deployed here.</div>
+        </div>
+        <button className="link-btn small" type="button" onClick={onClose}>
+          Close
+        </button>
+      </div>
+      {!mod && (
+        <>
+          {needsCopybook && (
+            <label className="stack">
+              <span className="muted small">{program} has no LINKAGE SECTION: paste the copybook of the record it works on</span>
+              <textarea className="mono" rows={5} value={copybook} onChange={(e) => setCopybook(e.target.value)} placeholder={"01  REC.\n    05  ORDER-NO  PIC X(10)."} />
+            </label>
+          )}
+          <label className={`ai-toggle${aiAvailable ? "" : " off"}`}>
+            <input type="checkbox" checked={ai} disabled={!aiAvailable} onChange={(e) => setAi(e.target.checked)} />
+            <span>
+              <strong>Translate with Claude</strong>
+              <span className="muted small">
+                {aiAvailable ? " The program's source is sent to the Claude API." : " Not enabled on this console: the module is scaffolded, its logic left to translate by hand."}
+              </span>
+            </span>
+          </label>
+          <ErrorBanner error={error} />
+          <div className="actions">
+            <button className="btn btn-ok" type="button" disabled={busy || (needsCopybook && !copybook.trim())} onClick={() => void run()}>
+              {busy ? (ai ? "Claude is translating…" : "Writing the module…") : ai ? "Translate" : "Scaffold the module"}
+            </button>
+          </div>
+        </>
+      )}
+      {mod && (
+        <>
+          <div className="module-head">
+            <span>
+              <span className="mono">{mod.name}</span>{" "}
+              <Pill tone={mod.translated ? "info" : "neutral"}>{mod.translated ? "translated by Claude" : "scaffolded"}</Pill>
+            </span>
+            {zipUrl && (
+              <a className="btn btn-ok" href={zipUrl} download={`${mod.name}.zip`}>
+                Download zip
+              </a>
+            )}
+          </div>
+          <div className="module">
+            <ul className="tree" aria-label="Files">
+              {paths.map((p) => (
+                <li key={p}>
+                  <button type="button" className={open === p ? "on" : ""} onClick={() => setOpen(p)} title={p}>
+                    {p.split("/").pop()}
+                  </button>
+                </li>
+              ))}
+            </ul>
+            <div className="module-file">
+              <div className="mono muted small">{open}</div>
+              {open.endsWith(".md") ? <Markdown text={mod.files[open] ?? ""} /> : <pre className="json yaml">{mod.files[open]}</pre>}
+            </div>
+          </div>
+        </>
       )}
     </article>
   );

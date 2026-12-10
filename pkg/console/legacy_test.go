@@ -1,7 +1,9 @@
 package console
 
 import (
+	"archive/zip"
 	"bytes"
+	"encoding/base64"
 	"context"
 	"encoding/json"
 	"os"
@@ -23,8 +25,8 @@ func (cannedAdvisor) Suggest(context.Context, *legacy.Findings) (*legacy.Suggest
 		}}}}, nil
 }
 
-func (cannedAdvisor) Translate(context.Context, legacy.Program) (*legacy.Translation, error) {
-	return nil, nil
+func (cannedAdvisor) Translate(_ context.Context, p legacy.Program) (*legacy.Translation, error) {
+	return &legacy.Translation{Body: `rec.put("RC", "00");`, Unclear: []string{"rounding of " + p.Name}}, nil
 }
 
 func legacyUpload(t *testing.T, ai bool) string {
@@ -105,5 +107,50 @@ func TestLegacyPage(t *testing.T) {
 	}
 	if !strings.Contains(log.String(), `"legacy.mapping.reviewed"`) || !strings.Contains(log.String(), "ORD-DATE is YYYYMMDD") {
 		t.Fatalf("audit: %s", log.String())
+	}
+}
+
+// An operator translates a program into a connector module: its files, its
+// review checklist and a zip to download; audited, saying whether the
+// source went to Claude.
+func TestLegacyTranslate(t *testing.T) {
+	var log bytes.Buffer
+	s := New(Config{Runs: newRuns(), Auth: operatorAuth(), Recorder: audit.New(&log), LegacyAdvisor: cannedAdvisor{}})
+	data, err := os.ReadFile(filepath.Join("..", "legacy", "testdata", "src", "cobol", "PRICECALC.cbl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := func(program string, ai bool) string {
+		b, _ := json.Marshal(LegacyTranslateRequest{Program: program, AI: ai, Files: []LegacySource{{Name: "PRICECALC.cbl", Content: string(data)}}})
+		return string(b)
+	}
+	if rec := do(t, s, "POST", "/api/legacy/translate", body("pricecalc", true), as("vera@example.com", "sales")); rec.Code != 403 {
+		t.Fatalf("a viewer translated: %d", rec.Code)
+	}
+	rec := do(t, s, "POST", "/api/legacy/translate", body("pricecalc", true), as("olga@example.com", "turgon-operators"))
+	if rec.Code != 200 {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+	var m LegacyModule
+	if err := json.Unmarshal(rec.Body.Bytes(), &m); err != nil {
+		t.Fatal(err)
+	}
+	prog := m.Files["src/main/java/dev/turgon/connector/legacy/pricecalc/PricecalcProgram.java"]
+	if m.Name != "legacy-pricecalc" || !m.Translated || !strings.Contains(prog, `rec.put("RC", "00");`) || !strings.Contains(m.Review, "rounding of PRICECALC") {
+		t.Fatalf("%+v", m)
+	}
+	zipped, err := base64.StdEncoding.DecodeString(m.Zip)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zr, err := zip.NewReader(bytes.NewReader(zipped), int64(len(zipped)))
+	if err != nil || len(zr.File) != len(m.Files) || !strings.HasPrefix(zr.File[0].Name, "legacy-pricecalc/") {
+		t.Fatalf("zip: %v %d", err, len(zr.File))
+	}
+	if !strings.Contains(log.String(), `"legacy.translated"`) || !strings.Contains(log.String(), `"sentToClaude":true`) {
+		t.Fatalf("audit: %s", log.String())
+	}
+	if rec := do(t, s, "POST", "/api/legacy/translate", body("NOPE", false), as("olga@example.com", "turgon-operators")); rec.Code != 400 || !strings.Contains(rec.Body.String(), "no program NOPE") {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
 	}
 }

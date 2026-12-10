@@ -1,6 +1,7 @@
 package console
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"os"
@@ -111,30 +112,11 @@ func (s *Server) legacyAnalyze(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "Claude is not enabled on this console (start it with --legacy-ai)")
 		return
 	}
-	dir, err := os.MkdirTemp("", "turgon-legacy-")
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+	dir, names, ok := writeSources(w, req.Files)
+	if !ok {
 		return
 	}
 	defer os.RemoveAll(dir)
-	names := map[string]bool{}
-	for _, f := range req.Files {
-		// The base name only: an upload names no directory.
-		name := filepath.Base(strings.ReplaceAll(f.Name, `\`, "/"))
-		if !legacyExt[strings.ToLower(filepath.Ext(name))] || strings.HasPrefix(name, ".") {
-			writeError(w, http.StatusBadRequest, name+": not a COBOL, copybook, SQL or RPG source (.cbl, .cpy, .sql, .rpgle...)")
-			return
-		}
-		if names[strings.ToLower(name)] {
-			writeError(w, http.StatusBadRequest, name+" is uploaded twice")
-			return
-		}
-		names[strings.ToLower(name)] = true
-		if err := os.WriteFile(filepath.Join(dir, name), []byte(f.Content), 0o600); err != nil {
-			writeError(w, http.StatusInternalServerError, err.Error())
-			return
-		}
-	}
 	findings, err := legacy.Analyze(dir)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -177,6 +159,144 @@ func (s *Server) legacyAnalyze(w http.ResponseWriter, r *http.Request) {
 		"system": req.System, "files": files, "programs": len(findings.Programs),
 		// With Claude, the programs' source left for the Claude API.
 		"sentToClaude": req.AI, "mappings": len(out.Mappings),
+	}); err != nil {
+		writeError(w, http.StatusBadGateway, "audit log: "+err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// writeSources writes uploaded sources to a new temporary directory, by
+// base name, refusing other files and duplicates; it answers the request
+// itself when it fails.
+func writeSources(w http.ResponseWriter, files []LegacySource) (string, map[string]bool, bool) {
+	dir, err := os.MkdirTemp("", "turgon-legacy-")
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return "", nil, false
+	}
+	names := map[string]bool{}
+	for _, f := range files {
+		// The base name only: an upload names no directory.
+		name := filepath.Base(strings.ReplaceAll(f.Name, `\`, "/"))
+		msg := ""
+		switch {
+		case !legacyExt[strings.ToLower(filepath.Ext(name))] || strings.HasPrefix(name, "."):
+			msg = name + ": not a COBOL, copybook, SQL or RPG source (.cbl, .cpy, .sql, .rpgle...)"
+		case names[strings.ToLower(name)]:
+			msg = name + " is uploaded twice"
+		}
+		if msg == "" {
+			names[strings.ToLower(name)] = true
+			if err := os.WriteFile(filepath.Join(dir, name), []byte(f.Content), 0o600); err != nil {
+				msg = err.Error()
+			}
+		}
+		if msg != "" {
+			os.RemoveAll(dir)
+			writeError(w, http.StatusBadRequest, msg)
+			return "", nil, false
+		}
+	}
+	return dir, names, true
+}
+
+// LegacyTranslateRequest asks for a program translated into a connector.
+type LegacyTranslateRequest struct {
+	Program string         `json:"program"`
+	AI      bool           `json:"ai"`
+	Files   []LegacySource `json:"files"`
+	// Copybook is the record's copybook, for a program without one.
+	Copybook string `json:"copybook,omitempty"`
+}
+
+// LegacyModule is a translated connector module.
+type LegacyModule struct {
+	Name       string            `json:"name"`
+	Translated bool              `json:"translated"`
+	Files      map[string]string `json:"files"`
+	Review     string            `json:"review"`
+	// Zip is the module as a zip archive, base64-encoded, to download.
+	Zip string `json:"zip"`
+}
+
+func (s *Server) legacyTranslate(w http.ResponseWriter, r *http.Request) {
+	user := userFrom(r)
+	if !user.Has(RoleOperator) {
+		writeError(w, http.StatusForbidden, "only operators can translate legacy programs")
+		return
+	}
+	if s.cfg.Recorder == nil {
+		writeError(w, http.StatusServiceUnavailable, "legacy translation is audited: start the console with --database-url")
+		return
+	}
+	var req LegacyTranslateRequest
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, legacyMaxBytes+64<<10))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request (at most 8 MB of sources): "+err.Error())
+		return
+	}
+	switch {
+	case len(req.Files) == 0 || len(req.Files) > legacyMaxFiles:
+		writeError(w, http.StatusBadRequest, "send the program's sources, and its copybooks (1 to 200 files)")
+		return
+	case req.AI && s.cfg.LegacyAdvisor == nil:
+		writeError(w, http.StatusBadRequest, "Claude is not enabled on this console (start it with --legacy-ai)")
+		return
+	}
+	dir, names, ok := writeSources(w, req.Files)
+	if !ok {
+		return
+	}
+	defer os.RemoveAll(dir)
+	findings, err := legacy.Analyze(dir)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	var p *legacy.Program
+	for i := range findings.Programs {
+		if strings.EqualFold(findings.Programs[i].Name, req.Program) {
+			p = &findings.Programs[i]
+		}
+	}
+	if p == nil {
+		writeError(w, http.StatusBadRequest, "no program "+req.Program+" in the sources")
+		return
+	}
+	if strings.TrimSpace(req.Copybook) != "" {
+		p.Interface = legacy.Source(req.Copybook)
+	}
+	var t *legacy.Translation
+	if req.AI {
+		if t, err = s.cfg.LegacyAdvisor.Translate(r.Context(), *p); err != nil {
+			writeError(w, http.StatusBadGateway, "Claude: "+err.Error())
+			return
+		}
+	}
+	m, err := legacy.Translate(*p, t)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	zipped, err := m.Zip()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	out := LegacyModule{Name: m.Name, Translated: m.Translated, Files: map[string]string{}, Review: string(m.Files["REVIEW.md"]),
+		Zip: base64.StdEncoding.EncodeToString(zipped)}
+	for path, data := range m.Files {
+		out.Files[path] = string(data)
+	}
+	files := make([]string, 0, len(names))
+	for n := range names {
+		files = append(files, n)
+	}
+	sort.Strings(files)
+	if _, err := s.record(user.ID, "legacy.translated", map[string]any{
+		"program": p.Name, "module": m.Name, "files": files, "sentToClaude": req.AI, "translated": m.Translated,
 	}); err != nil {
 		writeError(w, http.StatusBadGateway, "audit log: "+err.Error())
 		return

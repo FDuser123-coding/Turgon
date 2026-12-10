@@ -1,5 +1,5 @@
 import { createDemoApi } from "./demo";
-import type { LegacyAnalyzeRequest, LegacyDrafts, Alerts, AuditLog, CatalogReport, HeldRequest, LinkResult, MetaDetail, MetaOverview, RunDetail, RunSummary, StewardItem, Sweep, User, Integrations } from "./types";
+import type { LegacyAnalyzeRequest, LegacyDrafts, LegacyModule, Alerts, AuditLog, CatalogReport, HeldRequest, LinkResult, MetaDetail, MetaOverview, RunDetail, RunSummary, StewardItem, Sweep, User, Integrations } from "./types";
 
 export class ApiError extends Error {
   constructor(
@@ -83,6 +83,12 @@ const liveApi = {
   legacyInfo: () => request<{ aiAvailable: boolean }>("/api/legacy"),
   legacyAnalyze: (r: LegacyAnalyzeRequest) =>
     request<LegacyDrafts>("/api/legacy/analyze", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(r),
+    }),
+  legacyTranslate: (r: { program: string; ai: boolean; files: { name: string; content: string }[]; copybook?: string }) =>
+    request<LegacyModule>("/api/legacy/translate", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(r),

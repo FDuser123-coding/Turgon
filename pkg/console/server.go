@@ -104,6 +104,7 @@ func New(cfg Config) *Server {
 	s.mux.HandleFunc("GET /api/legacy", s.legacyInfo)
 	s.mux.HandleFunc("POST /api/legacy/analyze", s.legacyAnalyze)
 	s.mux.HandleFunc("POST /api/legacy/mapping", s.legacyMapping)
+	s.mux.HandleFunc("POST /api/legacy/translate", s.legacyTranslate)
 	s.mux.HandleFunc("GET /api/meta", s.metaOverview)
 	s.mux.HandleFunc("GET /api/meta/{endpoint}", s.metaDetail)
 	s.mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {

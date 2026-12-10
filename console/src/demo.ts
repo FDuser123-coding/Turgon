@@ -1,5 +1,5 @@
 import demoLegacy from "./demo-legacy.json";
-import type { LegacyAnalyzeRequest, LegacyDrafts } from "./types";
+import type { LegacyAnalyzeRequest, LegacyDrafts, LegacyModule } from "./types";
 import demoIntegrations from "./demo-integrations.json";
 import demoMeta from "./demo-meta.json";
 
@@ -371,6 +371,11 @@ export function createDemoApi() {
       if (!r.ai) d.mappings = [];
       d.ai = r.ai;
       return delay(d);
+    },
+    legacyTranslate: (r: { program: string; ai: boolean; files: { name: string; content: string }[]; copybook?: string }): Promise<LegacyModule> => {
+      if (r.program.toUpperCase() !== "PRICECALC") return Promise.reject(new Error("the demo translates the sample PRICECALC only"));
+      audit(user.id, "legacy.translated", { program: r.program, sentToClaude: r.ai }, 0);
+      return delay(demoLegacy.module as LegacyModule);
     },
     legacyMapping: (r: { yaml: string; decisions: Record<string, "approved" | "rejected">; note?: string }) => {
       const m = demoLegacy.drafts.mappings.find((x) => x.yaml === r.yaml);

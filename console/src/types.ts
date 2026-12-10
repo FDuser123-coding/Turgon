@@ -418,3 +418,11 @@ export interface LegacyAnalyzeRequest {
   ai: boolean;
   files: { name: string; content: string }[];
 }
+
+export interface LegacyModule {
+  name: string;
+  translated: boolean;
+  files: Record<string, string>;
+  review: string;
+  zip: string;
+}
