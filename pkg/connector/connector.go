@@ -349,3 +349,32 @@ func RecordID(eventID string) string {
 	}
 	return eventID
 }
+
+// AgeDaysField is the payload field an event with an age carries it in, in
+// whole days, so a recipe can say how old its records are ("still open
+// after 10 days").
+const AgeDaysField = "turgonAgeDays"
+
+// StampAge sets AgeDaysField on each event's payload (a JSON object),
+// skip markers aside.
+func StampAge(events []Event, age time.Duration) ([]Event, error) {
+	days := int(age / (24 * time.Hour))
+	for i, ev := range events {
+		if ev.Skip {
+			continue // a position read past: no record
+		}
+		var rec map[string]any
+		dec := json.NewDecoder(strings.NewReader(string(ev.Payload)))
+		dec.UseNumber() // keeps large IDs exact
+		if err := dec.Decode(&rec); err != nil || rec == nil {
+			return nil, fmt.Errorf("event %s: payload is not a JSON object", ev.ID)
+		}
+		rec[AgeDaysField] = days
+		p, err := json.Marshal(rec)
+		if err != nil {
+			return nil, err
+		}
+		events[i].Payload = p
+	}
+	return events, nil
+}

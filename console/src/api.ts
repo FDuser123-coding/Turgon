@@ -67,6 +67,12 @@ const liveApi = {
   ledger: () => request<HeldRequest[]>("/api/ledger"),
   sweeps: () => request<Sweep[]>("/api/sweeps"),
   alerts: () => request<Alerts>("/api/alerts"),
+  silence: (s: { labels: Record<string, string>; for: string; note: string }) =>
+    request<{ silenceID: string; until: string }>("/api/alerts/silence", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(s),
+    }),
   release: (r: { key: string; holder: string; note: string }) =>
     request<{ waiters: number; woken: number }>("/api/ledger/release", {
       method: "POST",

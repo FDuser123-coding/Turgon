@@ -18,7 +18,7 @@ import (
 func consoleCmd() *cobra.Command {
 	var tf temporalFlags
 	var listen, metricsAddr, authMode, devUser, approverGroup, stewardGroup, operatorGroup, viewerGroup, dbURL string
-	var oidcIssuer, oidcClientID, oidcGroupsClaim, publicURL, prometheusURL string
+	var oidcIssuer, oidcClientID, oidcGroupsClaim, publicURL, prometheusURL, alertsNamespace, alertmanagerURL string
 	var oidcScopes []string
 	var sessionTTL time.Duration
 	var catalogs, auditLogs, trusted []string
@@ -114,7 +114,16 @@ func consoleCmd() *cobra.Command {
 				if u, err := url.Parse(prometheusURL); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 					return fmt.Errorf("--prometheus-url %q: want an http(s) URL", prometheusURL)
 				}
-				cfg.Alerts = console.PrometheusAlerts{URL: prometheusURL}
+				cfg.Alerts = console.PrometheusAlerts{URL: prometheusURL, Namespace: alertsNamespace}
+			}
+			if alertmanagerURL != "" {
+				if u, err := url.Parse(alertmanagerURL); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+					return fmt.Errorf("--alertmanager-url %q: want an http(s) URL", alertmanagerURL)
+				}
+				if prometheusURL == "" {
+					return errors.New("--alertmanager-url needs --prometheus-url: the alerts silenced are those Prometheus shows")
+				}
+				cfg.Silences = console.Alertmanager{URL: alertmanagerURL}
 			}
 			s := console.New(cfg)
 			fmt.Fprintf(cmd.ErrOrStderr(), "turgon console on http://%s (auth: %s)\n", listen, authMode)
@@ -128,6 +137,8 @@ func consoleCmd() *cobra.Command {
 	cmd.Flags().StringVar(&metricsAddr, "metrics-listen", "", "serve Prometheus /metrics on this address, e.g. :9090")
 	cmd.Flags().StringVar(&listen, "listen", "127.0.0.1:8080", "address to listen on")
 	cmd.Flags().StringVar(&prometheusURL, "prometheus-url", os.Getenv("TURGON_PROMETHEUS_URL"), "Prometheus to read Turgon's alerts from, shown with the recipes they concern, e.g. http://prometheus-operated.monitoring:9090")
+	cmd.Flags().StringVar(&alertmanagerURL, "alertmanager-url", os.Getenv("TURGON_ALERTMANAGER_URL"), "Alertmanager to show silences from and let operators silence an alert in (audited; needs --prometheus-url and --database-url), e.g. http://alertmanager-operated.monitoring:9093")
+	cmd.Flags().StringVar(&alertsNamespace, "alerts-namespace", os.Getenv("POD_NAMESPACE"), "with --prometheus-url, show only the alerts of this Kubernetes namespace (their namespace label); default the console's own")
 	cmd.Flags().StringSliceVarP(&catalogs, "catalog", "c", nil, "catalog directories to show verifier reports for")
 	cmd.Flags().StringSliceVar(&auditLogs, "audit-log", nil, `audit logs to show and verify: "postgres" or file paths`)
 	cmd.Flags().StringVar(&dbURL, "database-url", os.Getenv("TURGON_DATABASE_URL"), "Postgres URL for Turgon's state (audit log and the data-steward queue)")

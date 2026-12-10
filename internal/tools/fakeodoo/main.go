@@ -2,7 +2,9 @@
 // local demos, and prints each quotation as it is created or cancelled.
 // "require <model> <field>" on stdin makes a field required, as a module
 // or Studio would, so the next discovery reports it. "cancel <id>" cancels
-// a sales order, as a person would in Odoo; "unlink <id>" deletes one.
+// a sales order, as a person would in Odoo; "unlink <id>" deletes one;
+// "deliver <id>" delivers one in full; "age <id> <days>" makes one that
+// many days old (create_date).
 package main
 
 import (
@@ -46,6 +48,27 @@ func main() {
 				fmt.Fprintf(os.Stderr, "no sales order %s\n", f[1])
 				continue
 			}
+			if len(f) == 2 && f[0] == "deliver" {
+				if id, err := strconv.ParseInt(f[1], 10, 64); err == nil && od.Order(id) != nil {
+					od.Deliver(id)
+					fmt.Fprintf(os.Stderr, "sales order %d delivered\n", id)
+					continue
+				}
+				fmt.Fprintf(os.Stderr, "no sales order %s\n", f[1])
+				continue
+			}
+			if len(f) == 3 && f[0] == "age" {
+				id, err := strconv.ParseInt(f[1], 10, 64)
+				days, derr := strconv.Atoi(f[2])
+				if err == nil && derr == nil && days >= 0 && od.Order(id) != nil {
+					at := time.Now().AddDate(0, 0, -days)
+					od.Backdate(id, at)
+					fmt.Fprintf(os.Stderr, "sales order %d made on %s\n", id, at.UTC().Format("2006-01-02"))
+					continue
+				}
+				fmt.Fprintf(os.Stderr, "no sales order %s, or days not a number\n", f[1])
+				continue
+			}
 			if len(f) == 2 && f[0] == "unlink" {
 				if id, err := strconv.ParseInt(f[1], 10, 64); err == nil && od.Unlink(id) {
 					fmt.Fprintf(os.Stderr, "sales order %d deleted\n", id)
@@ -54,7 +77,7 @@ func main() {
 				fmt.Fprintf(os.Stderr, "no sales order %s\n", f[1])
 				continue
 			}
-			fmt.Fprintln(os.Stderr, "usage: require <model> <field> | cancel <order id> | unlink <order id>")
+			fmt.Fprintln(os.Stderr, "usage: require <model> <field> | cancel <order id> | unlink <order id> | deliver <order id> | age <order id> <days>")
 		}
 	}()
 	seen := map[int64]string{}

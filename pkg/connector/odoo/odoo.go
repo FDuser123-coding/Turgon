@@ -79,6 +79,22 @@ type Event struct {
 	// first polled, not from the beginning: for an event such as "orders
 	// cancelled", whose history would start a run per order ever cancelled.
 	Start string `json:"start,omitempty"`
+	// Order is the date the records are read in: write_date (default,
+	// each change) or create_date (each record once, as it was made).
+	Order string `json:"order,omitempty"`
+	// Age reads only records whose Order date is at least this old (a Go
+	// duration, 240h), each once it is that old: with order create_date,
+	// "orders still open ten days after they were made". Each event's
+	// payload carries it in whole days (turgonAgeDays).
+	Age string `json:"age,omitempty"`
+}
+
+// dateField is the date the event's records are read in.
+func (e Event) dateField() string {
+	if e.Order == "create_date" {
+		return "create_date"
+	}
+	return "write_date"
 }
 
 // Sweep checks which linked records of the event's model still exist.
@@ -163,6 +179,17 @@ func (c Config) validate() error {
 		}
 		if e.Start != "" && e.Start != "now" {
 			return fmt.Errorf("event %s: start must be now, or none", name)
+		}
+		if e.Order != "" && e.Order != "write_date" && e.Order != "create_date" {
+			return fmt.Errorf("event %s: order must be write_date or create_date", name)
+		}
+		if e.Age != "" {
+			if d, err := time.ParseDuration(e.Age); err != nil || d <= 0 {
+				return fmt.Errorf("event %s: age must be a positive duration, such as 240h", name)
+			}
+		}
+		if e.Sweep != nil && e.Order == "create_date" {
+			return fmt.Errorf("event %s: a sweep needs order write_date", name)
 		}
 		if sw := e.Sweep; sw != nil {
 			if d, err := time.ParseDuration(sw.Every); err != nil || d < time.Minute || sw.Entity == "" || sw.Batch < 0 || sw.Batch > 1000 {
@@ -505,15 +532,25 @@ func (c *Conn) Poll(ctx context.Context, name string, after int64, limit int) ([
 	}
 	since, lastID := cursor(after)
 	stamp := since.Format("2006-01-02 15:04:05")
+	// Records are read once settled, or with an age once that old.
+	upTo := time.Duration(settle) * time.Second
+	age, aerr := time.ParseDuration(e.Age)
+	if aerr == nil && age > upTo {
+		upTo = age
+	}
+	field := e.dateField()
 	// Consecutive expressions are ANDed: the event's domain, the cursor and
-	// the settle limit.
+	// the settle (or age) limit.
 	domain := append([]any{}, e.Domain...)
-	domain = append(domain, "|", []any{"write_date", ">", stamp}, "&", []any{"write_date", "=", stamp}, []any{"id", ">", lastID},
-		[]any{"write_date", "<=", c.now().UTC().Add(-time.Duration(settle) * time.Second).Format("2006-01-02 15:04:05")})
+	domain = append(domain, "|", []any{field, ">", stamp}, "&", []any{field, "=", stamp}, []any{"id", ">", lastID},
+		[]any{field, "<=", c.now().UTC().Add(-upTo).Format("2006-01-02 15:04:05")})
 	fields := append([]string{"id", "write_date"}, e.Fields...)
+	if field != "write_date" {
+		fields = append(fields, field)
+	}
 	var recs []map[string]any
 	if err := c.call(ctx, e.Model, "search_read", map[string]any{
-		"domain": domain, "fields": fields, "order": "write_date asc, id asc", "limit": limit,
+		"domain": domain, "fields": fields, "order": field + " asc, id asc", "limit": limit,
 	}, &recs); err != nil {
 		return nil, err
 	}
@@ -527,15 +564,19 @@ func (c *Conn) Poll(ctx context.Context, name string, after int64, limit int) ([
 			events = append(events, ev)
 		}
 	}
+	if aerr == nil {
+		return connector.StampAge(events, age)
+	}
 	return events, nil
 }
 
 func toEvent(name string, e Event, rec map[string]any) (connector.Event, error) {
 	id := fmt.Sprint(rec["id"])
-	s, _ := rec["write_date"].(string)
+	field := e.dateField()
+	s, _ := rec[field].(string)
 	t, err := time.Parse("2006-01-02 15:04:05", s)
 	if err != nil {
-		return connector.Event{}, fmt.Errorf("odoo: %s record %s has no valid write_date (%q)", e.Model, id, s)
+		return connector.Event{}, fmt.Errorf("odoo: %s record %s has no valid %s (%q)", e.Model, id, field, s)
 	}
 	payload, err := json.Marshal(rec)
 	if err != nil {

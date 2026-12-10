@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/fduser123-coding/turgon/pkg/connector"
 	"github.com/fduser123-coding/turgon/pkg/connector/sap"
 	"github.com/fduser123-coding/turgon/pkg/connector/sap/saptest"
 )
@@ -150,5 +151,73 @@ func TestUnversionedEvent(t *testing.T) {
 	evs, err := conn.Poll(context.Background(), "SalesOrder.Changed", 0, 10)
 	if err != nil || len(evs) != 1 || evs[0].ID != id {
 		t.Fatalf("unversioned: %+v %v", evs, err)
+	}
+}
+
+// An event read by CreationDate (Edm.DateTime) with an age, as s4-prod's
+// SalesOrder.Overdue: orders still open come once each, a day's together,
+// the day they are old enough, with that age in days.
+func TestOverdueByCreationDate(t *testing.T) {
+	s4 := saptest.New("TURGON_COMM", "s3cret", "100")
+	now := time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)
+	s4.StartAt(1000, func() time.Time { return now })
+	srv := httptest.NewServer(s4)
+	t.Cleanup(srv.Close)
+	cfg := config(srv.URL)
+	no := false
+	cfg.Events["SalesOrder.Overdue"] = sap.Event{Service: "API_SALES_ORDER_SRV", EntitySet: "A_SalesOrder", Key: "SalesOrder",
+		Changed: "CreationDate", ChangedType: "Edm.DateTime", Age: "240h", Versioned: &no,
+		Filter: "SalesOrderType eq 'OR' and OverallSDProcessStatus ne 'C' and OverallSDDocumentRejectionSts ne 'C'",
+		Select: []string{"SalesOrder", "CreationDate", "OverallSDProcessStatus", "PurchaseOrderByCustomer"}}
+	conn, err := sap.New(cfg, "TURGON_COMM:s3cret", srv.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn.Clock = func() time.Time { return now }
+	var ids []string
+	for range 5 {
+		id, _ := s4.CreateOrder("C-100", "M-2", "1")
+		ids = append(ids, id)
+	}
+	day := func(n int) time.Time { return now.AddDate(0, 0, -n) }
+	s4.Backdate(ids[0], day(12))
+	s4.Backdate(ids[1], day(11))
+	s4.Backdate(ids[2], day(11))
+	s4.Backdate(ids[3], day(11))
+	s4.Complete(ids[2])
+	s4.Reject(ids[3])
+	s4.Backdate(ids[4], day(9))
+	poll := func(after int64) []connector.Event {
+		t.Helper()
+		evs, err := conn.Poll(context.Background(), "SalesOrder.Overdue", after, 10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return evs
+	}
+	evs := poll(0)
+	if len(evs) != 2 || evs[0].ID != ids[0] || evs[1].ID != ids[1] {
+		t.Fatalf("old and open: %+v", evs)
+	}
+	var rec struct {
+		CreationDate  string
+		TurgonAgeDays int
+	}
+	if err := json.Unmarshal(evs[1].Payload, &rec); err != nil || rec.TurgonAgeDays != 10 || rec.CreationDate != day(11).Format("2006-01-02") {
+		t.Fatalf("payload %s", evs[1].Payload)
+	}
+	if more := poll(evs[1].Position); len(more) != 0 {
+		t.Fatalf("each once: %+v", more)
+	}
+	now = now.AddDate(0, 0, 1)
+	if more := poll(evs[1].Position); len(more) != 1 || more[0].ID != ids[4] {
+		t.Fatalf("a day later: %+v", more)
+	}
+	bad := cfg
+	e := bad.Events["SalesOrder.Overdue"]
+	e.ChangedType = "Edm.Date"
+	bad.Events = map[string]sap.Event{"SalesOrder.Overdue": e}
+	if _, err := sap.New(bad, "TURGON_COMM:s3cret", srv.Client()); err == nil || !strings.Contains(err.Error(), "changedType") {
+		t.Fatalf("bad changedType: %v", err)
 	}
 }

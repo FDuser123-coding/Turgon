@@ -334,12 +334,14 @@ export function createDemoApi() {
   // breaker on SAP ECC opened after repeated write failures.
   const alerts: Alerts = {
     configured: true,
+    canSilence: true,
     alerts: [
       {
         name: "TurgonCircuitOpen",
         state: "firing",
         severity: "critical",
         target: "ecc-prod",
+        labels: { alertname: "TurgonCircuitOpen", severity: "critical", namespace: "turgon", target: "ecc-prod" },
         summary: "ecc-prod: writes are refused after repeated failures",
         runbookUrl: "https://github.com/FDuser123-coding/Turgon/blob/main/docs/runbooks/TurgonCircuitOpen.md",
         activeAt: at(12),
@@ -349,6 +351,7 @@ export function createDemoApi() {
         state: "pending",
         severity: "warning",
         workflow: "exact-online-deleted-orders-to-shopify-note",
+        labels: { alertname: "TurgonSweepFailing", severity: "warning", namespace: "turgon", workflow: "exact-online-deleted-orders-to-shopify-note" },
         summary: "exact-online-deleted-orders-to-shopify-note: its sweep has failed every pass for over 60 minutes",
         runbookUrl: "https://github.com/FDuser123-coding/Turgon/blob/main/docs/runbooks/TurgonSweepFailing.md",
         activeAt: at(4),
@@ -359,6 +362,14 @@ export function createDemoApi() {
   return {
     me: () => delay(user),
     alerts: () => delay(alerts),
+    silence: (s: { labels: Record<string, string>; for: string; note: string }) => {
+      const a = alerts.alerts.find((x) => JSON.stringify(x.labels) === JSON.stringify(s.labels));
+      if (!a) return Promise.reject(new Error("no such alert is pending or firing; reload"));
+      const until = new Date(Date.now() + parseInt(s.for, 10) * 3600_000).toISOString();
+      a.silenced = { id: `demo-${Date.now()}`, until, by: user.id, comment: s.note };
+      audit(user.id, "alert.silenced", { alert: a.name, labels: a.labels, until, reason: s.note }, 0);
+      return delay({ silenceID: a.silenced.id, until });
+    },
     ledger: () => delay(ledger.slice()),
     sweeps: () => delay(sweeps.slice()),
     release: (q: { key: string; holder: string; note: string }) => {

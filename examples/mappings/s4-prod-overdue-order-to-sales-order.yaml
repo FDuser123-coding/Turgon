@@ -1,0 +1,18 @@
+# An S/4HANA sales order still open a while after it was made ({"SalesOrder",
+# "CreationDate", "turgonAgeDays", ...}): its number, to resolve back to the
+# order it was made for, the day it was made and how old the recipe waits
+# for.
+apiVersion: turgon.dev/v1alpha1
+kind: Mapping
+metadata:
+  name: s4-prod-overdue-order-to-sales-order
+  version: 1.0.0
+spec:
+  from: s4-prod.SalesOrder
+  to: model.SalesOrder
+  fields:
+    - { target: salesOrderRef, expression: "SalesOrder", origin: human, confidence: 1.0 }
+    - { target: erpNumber, expression: "SalesOrder", origin: human, confidence: 1.0 }
+    - { target: erpSystem, expression: "'SAP S/4HANA'", origin: human, confidence: 1.0 }
+    - { target: openSince, expression: "$substring(CreationDate, 0, 10)", origin: human, confidence: 1.0 }
+    - { target: openDays, expression: "turgonAgeDays", origin: human, confidence: 1.0 }

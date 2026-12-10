@@ -74,6 +74,7 @@ func NewOdoo(apiKey string) *Odoo {
 		m["id"] = field{Type: "integer", String: "ID", Readonly: true}
 		m["display_name"] = field{Type: "char", String: "Display Name", Readonly: true}
 		m["write_date"] = field{Type: "datetime", String: "Last Updated on", Readonly: true}
+		m["create_date"] = field{Type: "datetime", String: "Created on", Readonly: true}
 		return m
 	}
 	o.models = map[string]map[string]field{
@@ -103,6 +104,8 @@ func NewOdoo(apiKey string) *Odoo {
 			"amount_untaxed":   {Type: "monetary", String: "Untaxed Amount", Readonly: true},
 			"amount_total":     {Type: "monetary", String: "Total", Readonly: true},
 			"state":            {Type: "selection", String: "Status", Readonly: true},
+			// With the Inventory app: pending, started, partial or full.
+			"delivery_status": {Type: "selection", String: "Delivery Status", Readonly: true},
 		}),
 		"sale.order.line": common(map[string]field{
 			"order_id":        {Type: "many2one", String: "Order Reference", Required: true, Relation: "sale.order"},
@@ -136,6 +139,26 @@ func (o *Odoo) StartAt(number int, now func() time.Time) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	o.next, o.now = number, now
+}
+
+// Deliver marks an order delivered in full (delivery_status full), as
+// validating its last delivery does, and stamps its write_date.
+func (o *Odoo) Deliver(id int64) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if rec := o.records["sale.order"][id]; rec != nil {
+		rec["delivery_status"], rec["write_date"] = "full", o.stamp()
+	}
+}
+
+// Backdate sets the time an order was made (create_date), for tests and
+// demos of orders left open.
+func (o *Odoo) Backdate(id int64, at time.Time) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if rec := o.records["sale.order"][id]; rec != nil {
+		rec["create_date"] = at.UTC().Format("2006-01-02 15:04:05")
+	}
 }
 
 // SetState sets an order's state, as confirming it in Odoo would, and
@@ -552,6 +575,7 @@ func (o *Odoo) createOrder(vals map[string]any) (int64, error) {
 	name := fmt.Sprintf("S%05d", o.next)
 	o.next++
 	order["id"], order["name"], order["display_name"], order["state"], order["write_date"] = id, name, name, "draft", o.stamp()
+	order["create_date"] = order["write_date"]
 	var lineIDs []int64
 	for _, l := range lines {
 		lid := o.nextID["sale.order.line"]
@@ -684,17 +708,25 @@ func match(got any, op string, want any) bool {
 		return gs <= ws
 	case "ilike":
 		return strings.Contains(strings.ToLower(gs), strings.ToLower(ws))
+	case "in":
+		list, _ := want.([]any)
+		for _, x := range list {
+			if got != nil && fmt.Sprint(x) == gs {
+				return true
+			}
+		}
 	}
 	return false
 }
 
 func (o *Odoo) order(model string, ids []int64, spec string) {
-	if !strings.HasPrefix(spec, "write_date") {
+	field, _, _ := strings.Cut(spec, " ")
+	if field != "write_date" && field != "create_date" {
 		return
 	}
 	recs := o.records[model]
 	sort.SliceStable(ids, func(i, j int) bool {
-		a, b := recs[ids[i]]["write_date"].(string), recs[ids[j]]["write_date"].(string)
+		a, b := recs[ids[i]][field].(string), recs[ids[j]][field].(string)
 		if a != b {
 			return a < b
 		}

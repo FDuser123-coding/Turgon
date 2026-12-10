@@ -61,6 +61,9 @@ type Config struct {
 	// Alerts lists Turgon's alerts pending or firing (Prometheus), shown
 	// with the recipes they concern.
 	Alerts AlertSource
+	// Silences lets operators silence an alert in Alertmanager (audited in
+	// Recorder), and shows which alerts are silenced.
+	Silences Silencer
 	// Assets overrides the embedded web app; for tests and development.
 	Assets fs.FS
 }
@@ -93,6 +96,7 @@ func New(cfg Config) *Server {
 	s.mux.HandleFunc("POST /api/ledger/release", s.releaseRequest)
 	s.mux.HandleFunc("GET /api/sweeps", s.sweeps)
 	s.mux.HandleFunc("GET /api/alerts", s.alerts)
+	s.mux.HandleFunc("POST /api/alerts/silence", s.silenceAlert)
 	s.mux.HandleFunc("GET /api/meta", s.metaOverview)
 	s.mux.HandleFunc("GET /api/meta/{endpoint}", s.metaDetail)
 	s.mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {

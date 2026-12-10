@@ -323,7 +323,10 @@ type builder struct {
 	// entityOps lists the operations each endpoint offers per entity, for
 	// plugins.
 	entityOps map[string][]entityOp
-	err       error
+	// ages are the triggers' ages, by endpoint and event, set on the
+	// connections' event configs when the spec is finished.
+	ages map[string]map[string]time.Duration
+	err  error
 }
 
 type entityOp struct {
@@ -340,6 +343,7 @@ func newBuilder(cat *catalog.Catalog) *builder {
 		tools:      map[string]Tool{},
 		policies:   map[string]PolicyRef{},
 		alias:      map[string]string{},
+		ages:       map[string]map[string]time.Duration{},
 	}
 }
 
@@ -470,6 +474,21 @@ func (b *builder) recipe(r *v1alpha1.Recipe, rep *verifier.Report) {
 	for ep, conn := range rep.Resolution.Connections {
 		if c := b.connectors[b.endpoint(ep)]; c != nil {
 			c.Connection, c.Config = conn.Metadata.Name, conn.Spec.Config
+		}
+	}
+	if a := r.Spec.Trigger.Age; a != "" {
+		age, err := v1alpha1.ParseAge(a)
+		ep := b.endpoint(r.Spec.Trigger.Source)
+		switch prev, set := b.ages[ep][ev.Name]; {
+		case err != nil:
+			b.fail(fmt.Errorf("recipe %s: %w", r.Metadata.Name, err))
+		case set && prev != age:
+			b.fail(fmt.Errorf("recipe %s: %s %s is started at two ages (%s and %s)", r.Metadata.Name, ep, ev.Name, prev, age))
+		default:
+			if b.ages[ep] == nil {
+				b.ages[ep] = map[string]time.Duration{}
+			}
+			b.ages[ep][ev.Name] = age
 		}
 	}
 	for _, p := range rep.Resolution.Policies {
@@ -635,7 +654,45 @@ func lowerFirst(s string) string {
 	return s
 }
 
+// setAges sets each trigger's age on its connection's event config
+// (events.<event>.age), replacing the connection's own.
+func (b *builder) setAges() {
+	for ep, events := range b.ages {
+		c := b.connectors[ep]
+		if c == nil {
+			continue
+		}
+		cfg := map[string]any{}
+		if len(c.Config) > 0 {
+			if err := json.Unmarshal(c.Config, &cfg); err != nil {
+				b.fail(fmt.Errorf("endpoint %s: config: %w", ep, err))
+				continue
+			}
+		}
+		evs, _ := cfg["events"].(map[string]any)
+		if evs == nil {
+			evs = map[string]any{}
+			cfg["events"] = evs
+		}
+		for name, age := range events {
+			e, _ := evs[name].(map[string]any)
+			if e == nil {
+				e = map[string]any{}
+				evs[name] = e
+			}
+			e["age"] = age.String()
+		}
+		out, err := json.Marshal(cfg)
+		if err != nil {
+			b.fail(err)
+			continue
+		}
+		c.Config = out
+	}
+}
+
 func (b *builder) finish(name, source, level string) *RuntimeSpec {
+	b.setAges()
 	b.wirePlugins()
 	b.systems()
 	for _, c := range b.connectors {
@@ -876,4 +933,11 @@ func keyField(config json.RawMessage, op string) string {
 		return plugin.Camel(c.Operations[op].Key)
 	}
 	return "id"
+}
+
+// fail records the first error building the spec.
+func (b *builder) fail(err error) {
+	if b.err == nil {
+		b.err = err
+	}
 }

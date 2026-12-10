@@ -93,6 +93,22 @@ type Event struct {
 	// change (default true): for an event such as "orders rejected", where
 	// later changes to an order already rejected should start no run.
 	Versioned *bool `json:"versioned,omitempty"`
+	// ChangedType is the Changed property's type: Edm.DateTimeOffset
+	// (default) or Edm.DateTime, such as A_SalesOrder's CreationDate.
+	ChangedType string `json:"changedType,omitempty"`
+	// Age reads only entities whose Changed is at least this old (a Go
+	// duration, 240h), each once it is that old: with changed
+	// CreationDate, "orders still open ten days after they were made".
+	// Each event's payload carries it in whole days (turgonAgeDays).
+	Age string `json:"age,omitempty"`
+}
+
+// literal is a time as an OData v2 literal of the Changed property's type.
+func (e Event) literal(t time.Time) string {
+	if e.ChangedType == "Edm.DateTime" {
+		return "datetime'" + t.UTC().Format("2006-01-02T15:04:05") + "'"
+	}
+	return "datetimeoffset'" + t.UTC().Format("2006-01-02T15:04:05.000Z") + "'"
 }
 
 // Operation binds a manifest operation to an entity set.
@@ -206,6 +222,14 @@ func (c Config) validate() error {
 		}
 		if e.Start != "" && e.Start != "now" {
 			return fmt.Errorf("event %s: start must be now, or none", name)
+		}
+		if e.ChangedType != "" && e.ChangedType != "Edm.DateTimeOffset" && e.ChangedType != "Edm.DateTime" {
+			return fmt.Errorf("event %s: changedType must be Edm.DateTimeOffset or Edm.DateTime", name)
+		}
+		if e.Age != "" {
+			if d, err := time.ParseDuration(e.Age); err != nil || d <= 0 {
+				return fmt.Errorf("event %s: age must be a positive duration, such as 240h", name)
+			}
 		}
 		if e.Changed != "" && !identRE.MatchString(e.Changed) {
 			return fmt.Errorf("event %s: invalid changed property %q", name, e.Changed)
@@ -361,6 +385,8 @@ type Conn struct {
 	PageSize int
 	// MaxPages bounds one poll. Default 20.
 	MaxPages int
+	// Clock is the time an event's age counts back from; time.Now if nil.
+	Clock func() time.Time
 
 	mu   sync.Mutex
 	csrf string
@@ -692,10 +718,29 @@ func clean(v any) any {
 	return v
 }
 
+func (c *Conn) now() time.Time {
+	if c.Clock != nil {
+		return c.Clock()
+	}
+	return time.Now()
+}
+
 // Poll returns entities changed after the position (Unix milliseconds),
 // in change order. A poll never ends inside a group of entities sharing a
 // timestamp, so the strict "greater than" cursor cannot skip any.
+// With an age, each event carries it in whole days (turgonAgeDays).
 func (c *Conn) Poll(ctx context.Context, name string, after int64, limit int) ([]connector.Event, error) {
+	evs, err := c.poll(ctx, name, after, limit)
+	if err != nil || len(evs) == 0 {
+		return evs, err
+	}
+	if age, aerr := time.ParseDuration(c.cfg.Events[name].Age); aerr == nil {
+		return connector.StampAge(evs, age)
+	}
+	return evs, nil
+}
+
+func (c *Conn) poll(ctx context.Context, name string, after int64, limit int) ([]connector.Event, error) {
 	e, ok := c.cfg.Events[name]
 	if !ok {
 		return nil, fmt.Errorf("sap: event %q is not configured on this connection", name)
@@ -703,7 +748,11 @@ func (c *Conn) Poll(ctx context.Context, name string, after int64, limit int) ([
 	if limit <= 0 || limit > c.PageSize {
 		limit = c.PageSize
 	}
-	filter := fmt.Sprintf("%s gt datetimeoffset'%s'", e.Changed, time.UnixMilli(after).UTC().Format("2006-01-02T15:04:05.000Z"))
+	filter := fmt.Sprintf("%s gt %s", e.Changed, e.literal(time.UnixMilli(after)))
+	age, aerr := time.ParseDuration(e.Age)
+	if aerr == nil {
+		filter += fmt.Sprintf(" and %s le %s", e.Changed, e.literal(c.now().Add(-age)))
+	}
 	if e.Filter != "" {
 		filter = "(" + e.Filter + ") and " + filter
 	}

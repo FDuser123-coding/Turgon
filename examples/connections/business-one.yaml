@@ -55,9 +55,10 @@ spec:
       # rounds running starts the event, dated when it was found cancelled.
       # An order closed (delivered, or closed by hand) is not cancelled, and
       # starts nothing.
-      # Orders still open (not delivered, closed or cancelled) ten days after
-      # they were made, read in the order they were made: each one once,
-      # when it is that old, at the poll after. CreationDate is the day the
+      # Orders still open (not delivered, closed or cancelled) a while after
+      # they were made (age; a recipe's trigger sets its own), read in the
+      # order they were made: each one once, when it is that old, at the
+      # poll after. CreationDate is the day the
       # order was added (DocDate can be backdated), in the company's time
       # zone; the cutoff is UTC, so an order may come up to a day early or
       # late. An order closed before then never comes.

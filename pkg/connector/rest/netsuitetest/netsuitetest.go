@@ -171,6 +171,9 @@ var (
 	eidPath   = regexp.MustCompile(`^/salesOrder/eid:([^/]+)$`)
 	idPath    = regexp.MustCompile(`^/(salesOrder|customer)/(\d+)$`)
 	sinceExpr = regexp.MustCompile(`TO_TIMESTAMP\('([^']+)'`)
+	// Orders still open: "id > <n> AND createddate <= TO_DATE('<day>', ...)".
+	idAfter   = regexp.MustCompile(`(?i)\bid\s*>\s*(\d+)`)
+	createdBy = regexp.MustCompile(`(?i)\bcreateddate\s*<=\s*TO_DATE\('(\d{4}-\d{2}-\d{2})'`)
 )
 
 func (a *Account) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -290,14 +293,18 @@ func (a *Account) upsert(w http.ResponseWriter, r *http.Request, eid string) {
 			id = oid
 		}
 	}
+	created := a.now().UTC().Format("2006-01-02T15:04:05Z")
 	if id == "" {
 		id = strconv.Itoa(a.next)
 		a.next++
+	} else if c, ok := a.orders[id]["createdDate"].(string); ok {
+		created = c // an upsert keeps when the order was made
 	}
 	a.orders[id] = map[string]any{
 		"id": id, "externalId": eid, "tranId": "SO" + id, "entity": map[string]any{"id": cid}, "tranDate": tranDate,
 		"memo": in["memo"], "item": map[string]any{"items": items}, "total": total, "status": "Pending Approval", "statusCode": "A",
 		"lastModifiedDate": a.now().UTC().Format("2006-01-02T15:04:05Z"),
+		"createdDate":      created,
 	}
 	w.Header().Set("Location", fmt.Sprintf("http://%s%s/salesOrder/%s", r.Host, Record, id))
 	w.WriteHeader(http.StatusNoContent)
@@ -351,6 +358,10 @@ func (a *Account) suiteql(w http.ResponseWriter, r *http.Request) {
 		}
 		after = t
 	}
+	if m := createdBy.FindStringSubmatch(in.Q); m != nil {
+		a.openOrders(w, r, in.Q, m[1])
+		return
+	}
 	var statuses, ids map[string]bool
 	if m := statusExpr.FindStringSubmatch(in.Q); m != nil {
 		statuses = inList(m[1])
@@ -386,6 +397,67 @@ func (a *Account) suiteql(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/vnd.oracle.resource+json; type=collection")
 	_ = json.NewEncoder(w).Encode(map[string]any{"count": len(rows), "hasMore": false, "items": rows})
+}
+
+// openOrders answers a query for orders made by a day: those after "id >
+// <n>" made on or before it (createddate, UTC), narrowed by a "status IN
+// (...)" list, by ID, limited by ?limit, as {"id", "tranid", "status",
+// "created"} (the day it was made).
+func (a *Account) openOrders(w http.ResponseWriter, r *http.Request, q, day string) {
+	after := 0
+	if m := idAfter.FindStringSubmatch(q); m != nil {
+		after, _ = strconv.Atoi(m[1])
+	}
+	var statuses map[string]bool
+	if m := statusExpr.FindStringSubmatch(q); m != nil {
+		statuses = inList(m[1])
+	}
+	rows := []map[string]any{}
+	for _, o := range a.orders {
+		id, _ := strconv.Atoi(o["id"].(string))
+		created := o["createdDate"].(string)[:10]
+		if id <= after || created > day || (statuses != nil && !statuses[o["statusCode"].(string)]) {
+			continue
+		}
+		rows = append(rows, map[string]any{"id": o["id"], "tranid": o["tranId"], "status": o["statusCode"], "created": created})
+	}
+	sort.Slice(rows, func(i, j int) bool {
+		x, _ := strconv.Atoi(rows[i]["id"].(string))
+		y, _ := strconv.Atoi(rows[j]["id"].(string))
+		return x < y
+	})
+	if n, err := strconv.Atoi(r.URL.Query().Get("limit")); err == nil && n < len(rows) {
+		rows = rows[:n]
+	}
+	w.Header().Set("Content-Type", "application/vnd.oracle.resource+json; type=collection")
+	_ = json.NewEncoder(w).Encode(map[string]any{"count": len(rows), "hasMore": false, "items": rows})
+}
+
+// Backdate sets the time an order was made (createddate), for tests and
+// demos of orders left open. It reports whether the order exists.
+func (a *Account) Backdate(id string, at time.Time) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	o := a.orders[id]
+	if o == nil {
+		return false
+	}
+	o["createdDate"] = at.UTC().Format("2006-01-02T15:04:05Z")
+	return true
+}
+
+// Fulfill marks an order billed (status G), as shipping and invoicing it
+// does. It reports whether the order exists.
+func (a *Account) Fulfill(id string) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	o := a.orders[id]
+	if o == nil {
+		return false
+	}
+	o["status"], o["statusCode"] = "Billed", "G"
+	o["lastModifiedDate"] = a.now().UTC().Format("2006-01-02T15:04:05Z")
+	return true
 }
 
 // deletedRecords answers a query on DeletedRecord: the sales orders deleted

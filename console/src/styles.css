@@ -201,7 +201,13 @@ li.alert {
 }
 li.alert-critical { border-left-color: var(--bad); }
 li.alert-warning { border-left-color: var(--warn); }
-li.alert-pending { border-left-color: var(--muted); }
+li.alert-pending, li.alert-silenced { border-left-color: var(--muted); }
+li.alert-silenced { opacity: 0.75; }
+li.alert .silence { flex-basis: 100%; }
+li.alert .silence .decide { margin-top: 4px; flex-wrap: wrap; }
+li.alert .silence select { padding: 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: var(--text); font: inherit; }
+li.alert .silence input { min-width: 200px; }
+.link-btn { background: none; border: none; padding: 0; color: var(--info); font: inherit; cursor: pointer; text-decoration: underline; }
 li.alert .alert-head { display: inline-flex; flex-wrap: wrap; gap: 4px 6px; align-items: baseline; min-width: 0; }
 li.alert .mono { overflow-wrap: anywhere; }
 li.alert .small { overflow-wrap: anywhere; }
