@@ -4,3 +4,6 @@
 rootProject.name = "turgon-connectors"
 
 include("sdk", "sap-ecc", "sap-ecc-fake", "powerbi-export", "powerbi-fake", "shopify", "shopify-fake", "stripe", "stripe-fake", "dynamics-ax", "dynamics-ax-fake", "mainframe", "mainframe-fake")
+// The module turgon legacy translate writes for pkg/legacy's PRICECALC: built
+// so the generator's Java compiles and its tests pass.
+include("legacy-pricecalc")

@@ -1,0 +1,11 @@
+       IDENTIFICATION DIVISION.
+       PROGRAM-ID. NIGHTLY.
+       DATA DIVISION.
+       FILE SECTION.
+       FD  ORDOUT.
+       01  ORDOUT-REC             PIC X(80).
+       PROCEDURE DIVISION.
+           OPEN OUTPUT ORDOUT.
+           WRITE ORDOUT-REC.
+           CLOSE ORDOUT.
+           STOP RUN.
