@@ -63,6 +63,12 @@ type Subscription struct {
 	Read *Read `json:"read,omitempty"`
 	// Idle is how long to wait after finding the queue empty (default 1s).
 	Idle string `json:"idle,omitempty"`
+	// ID is the event data field whose value is the event's ID (default:
+	// the CloudEvent's ID), for an event that happens once per object
+	// (SalesOrder for SalesOrder.Deleted): its run is then the object's,
+	// and a sweep that finds the object gone starts no second run. The
+	// inbox still drops a message delivered twice, by that ID.
+	ID string `json:"id,omitempty"`
 }
 
 // Read reads the entity an event is about.
@@ -125,6 +131,9 @@ func (c Config) validateSubscriptions() error {
 			if !identRE.MatchString(f) {
 				return fmt.Errorf("%s: invalid match field %q", where, f)
 			}
+		}
+		if s.ID != "" && !identRE.MatchString(s.ID) {
+			return fmt.Errorf("%s: invalid id field %q", where, s.ID)
 		}
 		if s.Idle != "" {
 			d, err := time.ParseDuration(s.Idle)
@@ -422,6 +431,12 @@ func (c *Conn) convertMessage(ctx context.Context, event string, sub Subscriptio
 	if !matchesData(data, sub.Match) {
 		return connector.Event{}, false, nil
 	}
+	id := ce.ID
+	if sub.ID != "" {
+		if id = scalarString(data[sub.ID]); id == "" {
+			return connector.Event{}, false, fmt.Errorf("event %s: data has no %s, the event's id field", ce.ID, sub.ID)
+		}
+	}
 	payload := data
 	if r := sub.Read; r != nil {
 		from := r.KeyFrom
@@ -451,7 +466,18 @@ func (c *Conn) convertMessage(ctx context.Context, event string, sub Subscriptio
 	if err != nil {
 		return connector.Event{}, false, err
 	}
-	return connector.Event{ID: ce.ID, Name: event, Payload: b}, true, nil
+	return connector.Event{ID: id, Name: event, Payload: b}, true, nil
+}
+
+// scalarString is a data field's value as a string: a string or a number.
+func scalarString(v any) string {
+	switch x := v.(type) {
+	case string:
+		return x
+	case json.Number:
+		return x.String()
+	}
+	return ""
 }
 
 // readEntity reads one entity; nil if it no longer exists.

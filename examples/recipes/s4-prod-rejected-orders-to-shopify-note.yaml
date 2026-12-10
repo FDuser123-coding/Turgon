@@ -1,0 +1,41 @@
+# When every item of a sales order that shopify-store-orders-to-s4 made is
+# rejected in S/4HANA (its way to cancel an order), the Shopify order it was
+# made for says so. Polled, from when the recipe is deployed (start: now).
+# The deleted-orders recipe writes with the same idempotency key: an order
+# rejected and then deleted keeps one note, the first.
+apiVersion: turgon.dev/v1alpha1
+kind: Recipe
+metadata:
+  name: s4-prod-rejected-orders-to-shopify-note
+  version: 1.0.0
+  description: "An S/4HANA sales order made for a Shopify order is rejected (cancelled); the Shopify order's note says so."
+spec:
+  trigger:
+    source: s4-prod
+    event: SalesOrder.Rejected
+  steps:
+    - map:
+        from: s4-prod.SalesOrder
+        to: model.SalesOrder
+        mapping: s4-ended-order-to-sales-order@1
+    # salesOrderRef (the order's number) -> salesOrderId (the Shopify order).
+    - resolve:
+        entity: model.SalesOrder
+        strategy: exact
+        autoMatchAbove: 1
+        ifUnknown: skip
+    - map:
+        from: model.SalesOrder
+        to: model.Order
+        mapping: ended-sales-order-to-shopify-note@1
+    - write:
+        target: shopify-store
+        operation: update-order
+        # Shared by both S/4HANA recipes: one note per order.
+        idempotencyKey: "S4-ENDED-{{ source.SalesOrder }}"
+        simulate: true
+  policies: [writeback-default]
+  capacity:
+    peakPerSecond: 1
+  slo:
+    p95Latency: 10s

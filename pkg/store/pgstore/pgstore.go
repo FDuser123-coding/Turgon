@@ -441,6 +441,13 @@ func (s *Store) SweepPending(ctx context.Context, sweep string, ids []string) (m
 	return out, err
 }
 
+// SweepPendingCount counts the records the sweep found gone once.
+func (s *Store) SweepPendingCount(ctx context.Context, sweep string) (int, error) {
+	var n int
+	err := s.pool.QueryRow(ctx, `SELECT count(*) FROM turgon_swept WHERE sweep = $1 AND pending`, sweep).Scan(&n)
+	return n, err
+}
+
 // ClearPending forgets pending records the sweep found there again.
 func (s *Store) ClearPending(ctx context.Context, sweep string, ids []string) error {
 	if len(ids) == 0 {

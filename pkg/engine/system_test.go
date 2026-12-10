@@ -8,11 +8,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/mock"
 	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/testsuite"
 
 	"github.com/fduser123-coding/turgon/pkg/compiler"
+	"github.com/fduser123-coding/turgon/pkg/metrics"
 	"github.com/fduser123-coding/turgon/pkg/writeguard"
 )
 
@@ -405,6 +407,13 @@ func TestBusinessCentralDeletedOrderIsSwept(t *testing.T) {
 	g.sweeps = true
 	at := time.Now()
 	g.now = func() time.Time { return at }
+	// Prometheus's counters are process-wide: measure from here.
+	wf := "business-central-deleted-orders-to-shopify-note"
+	passes0 := testutil.ToFloat64(metrics.SweepPasses.WithLabelValues(wf, "ok"))
+	records0 := map[string]float64{}
+	for _, kind := range []string{"asked", "found", "started", "skipped"} {
+		records0[kind] = testutil.ToFloat64(metrics.SweepRecords.WithLabelValues(wf, kind))
+	}
 	if runs := g.dispatch(); len(runs) != 0 {
 		t.Fatalf("first round: %d runs (an order found gone once waits)", len(runs))
 	}
@@ -438,6 +447,20 @@ func TestBusinessCentralDeletedOrderIsSwept(t *testing.T) {
 	sts, _ = f.store.SweepStatuses(context.Background())
 	if h := sts[0].History; len(h) != 1 || h[0].Passes != 3 || h[0].Asked != 6 || h[0].Found != 1 || h[0].Started != 1 || h[0].Skipped != 1 || h[0].Errors != 0 {
 		t.Fatalf("history: %+v", h)
+	}
+	// And Prometheus's: three passes that worked, the records they handled,
+	// none pending, a round just ended, due every 6 hours.
+	if n := testutil.ToFloat64(metrics.SweepPasses.WithLabelValues(wf, "ok")) - passes0; n != 3 {
+		t.Fatalf("passes: %v", n)
+	}
+	for kind, want := range map[string]float64{"asked": 6, "found": 1, "started": 1, "skipped": 1} {
+		if n := testutil.ToFloat64(metrics.SweepRecords.WithLabelValues(wf, kind)) - records0[kind]; n != want {
+			t.Fatalf("%s: %v, want %v", kind, n, want)
+		}
+	}
+	if p, last, every := testutil.ToFloat64(metrics.SweepPending.WithLabelValues(wf)), testutil.ToFloat64(metrics.SweepLastRound.WithLabelValues(wf)),
+		testutil.ToFloat64(metrics.SweepEvery.WithLabelValues(wf)); p != 0 || time.Since(time.Unix(int64(last), 0)) > time.Minute || every != 6*3600 {
+		t.Fatalf("pending %v, last round %v, every %v", p, last, every)
 	}
 }
 
@@ -474,7 +497,9 @@ func TestNetSuiteClosedOrDeletedOrderIsNotedOnShopify(t *testing.T) {
 
 	g := closed()
 	g.sweeps = true
-	at := time.Now()
+	// The event starts at its first poll (start: now): a few minutes
+	// back, before the orders were closed.
+	at := time.Now().Add(-5 * time.Minute)
 	g.now = func() time.Time { return at }
 	runs := g.dispatch()
 	if len(runs) != 2 || runs[0].Event.ID != closedID || runs[1].Event.ID != cancelledID {
@@ -617,7 +642,9 @@ func TestNetSuiteDeletedRecordNotesDeletionsOnce(t *testing.T) {
 	ns.CloseOrder(closedID, false)
 	g := closed()
 	g.sweeps = true
-	at := time.Now()
+	// The event starts at its first poll (start: now): a few minutes
+	// back, before the orders were closed.
+	at := time.Now().Add(-5 * time.Minute)
 	g.now = func() time.Time { return at }
 	runs := g.dispatch()
 	if len(runs) != 1 || runs[0].Event.ID != closedID {
@@ -630,6 +657,7 @@ func TestNetSuiteDeletedRecordNotesDeletionsOnce(t *testing.T) {
 	ns.Remove(deletedID)
 	ns.Remove(closedID)
 	h := deleted()
+	h.now = func() time.Time { return time.Now().Add(-5 * time.Minute) }
 	runs = h.dispatch()
 	if len(runs) != 2 || runs[0].Event.ID != deletedID || runs[1].Event.ID != closedID {
 		t.Fatalf("deleted: %+v", runs)
@@ -695,5 +723,38 @@ func TestNetSuiteDeletedRecordNotesDeletionsOnce(t *testing.T) {
 	ns.Remove(nsOrder(2))
 	if _, err := h.tryDispatch(); err == nil || !strings.Contains(err.Error(), "DeletedRecord") {
 		t.Fatalf("no access: %v", err)
+	}
+}
+
+// An event with start: now reads from its first poll, not its history: an
+// order closed before the recipe was deployed starts nothing, and one
+// closed after does. The cursor is kept, so a restart does not move it.
+func TestStartNowSkipsTheHistory(t *testing.T) {
+	f, shop, ns, first, closed, _ := newNetSuiteFixtures(t)
+	orders := []int64{first, shop.AddOrder(map[string]any{
+		"name": "#1002", "email": "Ada@Example.com", "created_at": "2026-11-05T09:30:00-04:00",
+		"subtotal_price": "235.00", "currency": "eur", "line_items": []any{map[string]any{"sku": "M-2", "quantity": 1}},
+	})}
+	for _, in := range f.dispatch() {
+		if _, err, _ := f.run(in, approve("04-write")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	nsOrder := func(i int) string { return ns.OrderByExternalID(fmt.Sprintf("SHOPIFY-%d", orders[i]))["id"].(string) }
+	// Closed ten minutes ago, before the recipe was deployed.
+	ns.StartAt(6000, func() time.Time { return time.Now().Add(-10 * time.Minute) })
+	ns.CloseOrder(nsOrder(0), false)
+	g := closed()
+	g.now = func() time.Time { return time.Now().Add(-5 * time.Minute) } // deployed five minutes ago
+	if runs := g.dispatch(); len(runs) != 0 {
+		t.Fatalf("history: %+v", runs)
+	}
+	// Closed two minutes ago, after the first poll.
+	ns.StartAt(7000, func() time.Time { return time.Now().Add(-2 * time.Minute) })
+	ns.CloseOrder(nsOrder(1), false)
+	g.now = time.Now // the cursor is kept: a later poll does not move the start
+	runs := g.dispatch()
+	if len(runs) != 1 || runs[0].Event.ID != nsOrder(1) {
+		t.Fatalf("after the first poll: %+v", runs)
 	}
 }

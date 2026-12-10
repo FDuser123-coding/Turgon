@@ -82,6 +82,16 @@ type Sweeper interface {
 	Missing(ctx context.Context, event string, ids []string) ([]Event, error)
 }
 
+// Starter is implemented by sources whose events may start reading from
+// the time they are first polled rather than from the beginning: an event
+// such as "orders closed", whose whole history would otherwise start a run
+// per order ever closed. StartPosition reports the position to begin
+// after, given the time of the first poll, and ok false to read from the
+// beginning.
+type Starter interface {
+	StartPosition(event string, now time.Time) (pos int64, ok bool)
+}
+
 // SweepStatus is how a sweep stands, for the console and `turgon sweeps`.
 type SweepStatus struct {
 	// Sweep names it: workflow@endpoint/event#sweep.

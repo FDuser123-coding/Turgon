@@ -2,9 +2,11 @@
 // business partner OData APIs for local demos, and prints each sales order
 // as it is created, changed or deleted. With -mesh it also runs a fake SAP
 // Event Mesh instance, to which the system publishes its sales order events
-// (queue acme/s4/turgon/salesorders). On stdin, "change <order>" touches an
-// order and "order <customer> <material> <quantity>" enters one, as a
-// person in SAP would.
+// (queue acme/s4/turgon/salesorders; deletions to
+// acme/s4/turgon/salesorders-deleted). On stdin, "change <order>" touches
+// an order, "reject <order>" rejects all its items, "delete <order>"
+// deletes it, "lose <order>" deletes it with its event lost, and "order
+// <customer> <material> <quantity>" enters one, as a person in SAP would.
 package main
 
 import (
@@ -31,13 +33,24 @@ func main() {
 	meshSecret := flag.String("mesh-secret", "demo", "its client secret")
 	flag.Parse()
 	s4 := saptest.New(*user, *password, *client)
+	lose := false // the next deletion's event is lost
 	if *meshAddr != "" {
-		const queue = "acme/s4/turgon/salesorders"
+		const queue, deletedQueue = "acme/s4/turgon/salesorders", "acme/s4/turgon/salesorders-deleted"
 		mesh := saptest.NewMesh(*meshClient, *meshSecret)
 		mesh.CreateQueue(queue)
-		s4.Events = mesh.Publisher(queue, "/default/sap.s4.beh/100")
+		mesh.CreateQueue(deletedQueue)
+		publish := mesh.Publisher(queue, "/default/sap.s4.beh/100")
+		publishDeleted := mesh.Publisher(deletedQueue, "/default/sap.s4.beh/100")
+		s4.Events = func(eventType string, data map[string]any) {
+			switch {
+			case eventType == saptest.SalesOrderDeleted && !lose:
+				publishDeleted(eventType, data)
+			case eventType != saptest.SalesOrderDeleted:
+				publish(eventType, data)
+			}
+		}
 		go func() { log.Fatal(http.ListenAndServe(*meshAddr, mesh)) }()
-		fmt.Fprintf(os.Stderr, "fake Event Mesh at http://%s (token %s, queue %s)\n", *meshAddr, saptest.TokenPath, queue)
+		fmt.Fprintf(os.Stderr, "fake Event Mesh at http://%s (token %s, queues %s, %s)\n", *meshAddr, saptest.TokenPath, queue, deletedQueue)
 	}
 	// Order numbers keep increasing across restarts, as in a real system.
 	s4.StartAt(int(time.Now().Unix()%10_000_000)*10, time.Now)
@@ -77,13 +90,27 @@ func main() {
 			s4.Change(f[1], "SalesOrderType", "OR")
 			continue
 		}
+		if len(f) == 2 && f[0] == "reject" {
+			if !s4.Reject(f[1]) {
+				fmt.Fprintf(os.Stderr, "no sales order %s\n", f[1])
+			}
+			continue
+		}
+		if len(f) == 2 && (f[0] == "delete" || f[0] == "lose") {
+			lose = f[0] == "lose"
+			if !s4.Remove(f[1]) {
+				fmt.Fprintf(os.Stderr, "no sales order %s\n", f[1])
+			}
+			lose = false
+			continue
+		}
 		if len(f) == 4 && f[0] == "order" {
 			if _, err := s4.CreateOrder(f[1], f[2], f[3]); err != nil {
 				fmt.Fprintln(os.Stderr, err)
 			}
 			continue
 		}
-		fmt.Fprintln(os.Stderr, "usage: change <order> | order <customer> <material> <quantity>")
+		fmt.Fprintln(os.Stderr, "usage: change <order> | reject <order> | delete <order> | lose <order> | order <customer> <material> <quantity>")
 	}
 	select {}
 }

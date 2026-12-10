@@ -72,6 +72,8 @@ spec:
         # read, but committed after the poll, would be skipped.
         settle: 60s
         versioned: false
+        # From when the recipe is deployed, not every order ever closed.
+        start: now
         # A deleted order leaves the transaction table. NetSuite records
         # deletions in SuiteQL's DeletedRecord too, but what it shows varies
         # with the account's features and role; instead, every 6 hours the
@@ -121,6 +123,7 @@ spec:
         positionFormat: rfc3339
         settle: 60s
         versioned: false
+        start: now
     operations:
       create-sales-order:
         method: PUT

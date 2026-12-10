@@ -92,3 +92,55 @@ tests:
             exp_annotations:
               summary: "turgon_order_placed: the source database keeps more than 4096 MiB of write-ahead log for change capture"
               description: "The slot advances only as events are dispatched. Workers stopped or failing to start runs make the database keep its log until the disk fills; max_slot_wal_keep_size bounds it. A slot no longer used should be dropped."
+  # A sweep that worked for half an hour, then failed every pass (the
+  # alert waits for an hour without a pass that worked); one that fails
+  # now and then does not alert; another whose rounds stopped
+  # (due every hour, none finished in 3); a third that found 80 records gone
+  # at once.
+  - interval: 1m
+    input_series:
+      - series: 'turgon_sweep_passes_total{workflow="failing",result="error"}'
+        values: '0x30 0+1x120'
+      - series: 'turgon_sweep_passes_total{workflow="failing",result="ok"}'
+        values: '0+1x30 30x120'
+      - series: 'turgon_sweep_passes_total{workflow="flaky",result="error"}'
+        values: '0+1x150'
+      - series: 'turgon_sweep_passes_total{workflow="flaky",result="ok"}'
+        values: '0+1x150'
+      - series: 'turgon_sweep_last_round_timestamp_seconds{workflow="overdue"}'
+        values: '0x300'
+      - series: 'turgon_sweep_every_seconds{workflow="overdue"}'
+        values: '3600x300'
+      - series: 'turgon_sweep_pending{workflow="wide"}'
+        values: '80x60'
+    alert_rule_test:
+      - eval_time: 85m
+        alertname: TurgonSweepFailing
+        exp_alerts: []
+      - eval_time: 100m
+        alertname: TurgonSweepFailing
+        exp_alerts:
+          - exp_labels: { severity: warning, workflow: failing }
+            exp_annotations:
+              summary: "failing: its sweep has failed every pass for over 60 minutes"
+              description: "Deletions the source does not report go unnoticed meanwhile. The console's Runs page and `turgon sweeps` show the last error; the sweep retries every 10 minutes from where it stopped."
+      - eval_time: 3h
+        alertname: TurgonSweepOverdue
+        exp_alerts: []
+      - eval_time: 200m
+        alertname: TurgonSweepOverdue
+        exp_alerts:
+          - exp_labels: { severity: warning, workflow: overdue }
+            exp_annotations:
+              summary: "overdue: its sweep has not finished a round in 3 periods"
+              description: "Rounds are paced at 10 batches a pass, so a large set of linked records takes several passes; one never finishing means passes fail or the dispatcher stopped. See turgon_sweep_passes_total and the worker's log."
+      - eval_time: 20m
+        alertname: TurgonSweepManyPending
+        exp_alerts: []
+      - eval_time: 40m
+        alertname: TurgonSweepManyPending
+        exp_alerts:
+          - exp_labels: { severity: warning, workflow: wide }
+            exp_annotations:
+              summary: "wide: its sweep found more than 50 linked records gone"
+              description: "They start their deletion recipe if the next round still finds them gone. So many at once may mean the source stopped answering them (a permission or filter change) rather than real deletions: check before the next round, and stop the recipe if need be."
