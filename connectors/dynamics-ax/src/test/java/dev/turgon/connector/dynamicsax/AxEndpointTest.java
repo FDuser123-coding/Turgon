@@ -2,6 +2,7 @@ package dev.turgon.connector.dynamicsax;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -71,13 +72,23 @@ class AxEndpointTest {
                 () -> e.commit("create-sales-order", "K1", JSON.readTree(ORDER.replace("US-001", "US-999"))));
         assertTrue(refused.getMessage().contains("Customer account US-999 does not exist"), refused.getMessage());
         assertThrows(ConnectorException.Invalid.class, () -> e.commit("create-sales-order", "K2", JSON.readTree("{\"customerAccount\": \"US-001\", \"lines\": []}")));
-        assertThrows(ConnectorException.Invalid.class, () -> e.commit("create-sales-order", "K-way-too-long-for-purch-order", JSON.readTree(ORDER)));
+        // A long key, or one with query operators, fits PurchOrderFormNum by
+        // its hash: the same key finds its order again.
+        String a = e.commit("create-sales-order", "s4-sales-order-5000124~2", JSON.readTree(ORDER)).path("salesId").asText();
+        assertEquals(a, e.commit("create-sales-order", "s4-sales-order-5000124~2", JSON.readTree(ORDER)).path("salesId").asText());
+        assertNotEquals(a, e.commit("create-sales-order", "s4-sales-order-5000124~3", JSON.readTree(ORDER)).path("salesId").asText());
+        assertEquals("K-1", AxEndpoint.purchaseOrder("K-1"));
+        assertTrue(AxEndpoint.purchaseOrder("A*B").matches("[A-Za-z0-9_-]{1,20}"));
+        // Deleting an order already gone (a retried undo) succeeds.
+        e.commit("delete-sales-order", "a#compensate", JSON.createObjectNode().put("salesId", a));
+        e.commit("delete-sales-order", "a#compensate", JSON.createObjectNode().put("salesId", a));
         // An item that is no item number is refused before AX sees it, and
-        // the key goes in as text, never markup.
+        // a key with markup goes in as its safe characters and a hash.
         assertThrows(ConnectorException.Invalid.class,
                 () -> e.commit("create-sales-order", "K3", JSON.readTree(ORDER.replace("D0002", "D0002</ItemId><ItemId>D0001"))));
         JsonNode odd = e.commit("create-sales-order", "A<b>&</b>", JSON.readTree(ORDER));
-        assertEquals("A<b>&</b>", ax.orders().get(odd.path("salesId").asText()).purchaseOrder());
+        assertEquals(AxEndpoint.purchaseOrder("A<b>&</b>"), ax.orders().get(odd.path("salesId").asText()).purchaseOrder());
+        assertTrue(AxEndpoint.purchaseOrder("A<b>&</b>").startsWith("A-b----b--"));
         try (Endpoint wrong = bind("ACME\\turgon:nope")) {
             assertThrows(ConnectorException.Unauthenticated.class, () -> wrong.commit("create-sales-order", "K4", JSON.readTree(ORDER)));
             assertFalse(wrong.check().getFirst().ok());

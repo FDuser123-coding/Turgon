@@ -90,6 +90,21 @@ public record MainframeConfig(String transport, String encoding, int timeoutSeco
             if (dir.equals("read") && id.isEmpty()) {
                 throw new ConnectorException.Invalid("programs." + op + ": a read needs idField, the field its ID goes in");
             }
+            String where = "programs." + op;
+            if (!key.isEmpty() && (req.field(key) == null || req.field(key).kind() != Copybook.Kind.TEXT)) {
+                throw new ConnectorException.Invalid(where + ".keyField: " + key + " must be a text field (PIC X) at the request's top level: the idempotency key goes there");
+            }
+            if (!key.isEmpty() && req.field(key).length() < 12) {
+                throw new ConnectorException.Invalid(where + ".keyField: " + key + " holds " + req.field(key).length() + " characters; a key needs at least 12");
+            }
+            if (!id.isEmpty() && req.field(id) == null) {
+                throw new ConnectorException.Invalid(where + ".idField: " + id + " is not a field at the request's top level");
+            }
+            for (String f : new String[] {st.path("field").asText(""), st.path("message").asText("")}) {
+                if (!f.isEmpty() && rep.field(f) == null) {
+                    throw new ConnectorException.Invalid(where + ".status: " + f + " is not a field at the reply's top level");
+                }
+            }
             programs.put(op, new Program(name, dir.equals("write"), req, rep, key, id, st.path("field").asText(""), ok, nf,
                     st.path("message").asText("")));
         }

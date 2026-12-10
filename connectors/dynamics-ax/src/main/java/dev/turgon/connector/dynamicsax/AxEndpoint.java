@@ -80,11 +80,28 @@ final class AxEndpoint implements Endpoint {
         return new Order(cust, date, lines);
     }
 
+    /**
+     * The purchase order number for a key: the key itself when it is at
+     * most 20 letters, digits, "_" or "-". Otherwise (a longer key, or one
+     * with characters AX's query ranges read as operators: * ? .. ! , ~)
+     * its safe characters cut short, then a hash of the whole key, so the
+     * same key always finds its order and different keys stay apart.
+     */
     static String purchaseOrder(String key) throws ConnectorException.Invalid {
-        if (key == null || key.isEmpty() || key.length() > 20) {
-            throw new ConnectorException.Invalid("the idempotency key must be 1 to 20 characters to fit PurchOrderFormNum");
+        if (key == null || key.isEmpty()) {
+            throw new ConnectorException.Invalid("the write has no idempotency key: it goes into PurchOrderFormNum");
         }
-        return key;
+        if (key.matches("[A-Za-z0-9_\\-]{1,20}")) {
+            return key;
+        }
+        try {
+            byte[] h = java.security.MessageDigest.getInstance("SHA-256").digest(key.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            String hash = java.util.HexFormat.of().formatHex(h, 0, 5);
+            String safe = key.replaceAll("[^A-Za-z0-9_\\-]", "-");
+            return safe.substring(0, Math.min(safe.length(), 20 - hash.length() - 1)) + "-" + hash;
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     /** The SalesId of the order made for this purchase order number, or null. */
@@ -196,7 +213,14 @@ final class AxEndpoint implements Endpoint {
                 Element field = Soap.child(data, Soap.KEY, "KeyField");
                 Soap.text(field, Soap.KEY, "Field", "SalesId");
                 Soap.text(field, Soap.KEY, "Value", id);
-                aif.call("delete", d);
+                try {
+                    aif.call("delete", d);
+                } catch (ConnectorException.Rejected e) {
+                    // A retried undo whose first try went through: the order is gone.
+                    if (findBy("SalesId", id) != null) {
+                        throw e;
+                    }
+                }
                 return JSON.createObjectNode().put("salesId", id).put("deleted", true);
             }
             default -> throw new ConnectorException.Unsupported("operation " + operation);

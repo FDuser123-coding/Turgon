@@ -148,7 +148,13 @@ final class %[3]sEndpoint implements Endpoint {
         } catch (ArithmeticException | IllegalArgumentException e) {
             throw new ConnectorException.Rejected("%[2]s: " + e.getMessage());
         }
-        return rec;
+        // The record as the program would leave it: a value its picture
+        // cannot hold is refused, where COBOL would cut its high digits.
+        try {
+            return RECORD.decode(RECORD.encode(rec));
+        } catch (ConnectorException.Invalid e) {
+            throw new ConnectorException.Rejected("%[2]s's result does not fit its record: " + e.getMessage());
+        }
     }
 
     @Override

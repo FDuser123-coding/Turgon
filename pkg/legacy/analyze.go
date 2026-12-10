@@ -207,6 +207,9 @@ func cobolProgram(file, text string, copybooks map[string]string) (Program, erro
 		p.Interface = unwrap(strings.TrimSpace(iface))
 	}
 	p.Online = p.Interface != "" && (p.CICS || usingRE.MatchString(src))
+	if n := len(level01RE.FindAllString(p.Interface, -1)); n > 1 {
+		p.Notes = append(p.Notes, fmt.Sprintf("it takes %d records (01 levels); a transport sends one: put them under one 01 level, in the order the program expects, before using the drafted copybook", n))
+	}
 	if pr := procedureRE.FindStringSubmatch(src); pr != nil {
 		p.Procedure = strings.TrimSpace(pr[1])
 		// PROCEDURE DIVISION USING X. or a bare period: the logic follows.
@@ -267,7 +270,20 @@ func Fixed(copybook string) string {
 		if strings.TrimSpace(line) == "" {
 			continue
 		}
-		b.WriteString("       " + strings.TrimRight(line, " ") + "\n")
+		line = strings.TrimRight(line, " ")
+		// Columns 8-72 hold 65 characters: a longer line (free-format
+		// source) goes on at the next one, split between words, as COBOL
+		// reads an entry across lines.
+		indent := line[:len(line)-len(strings.TrimLeft(line, " "))]
+		for len(line) > 65 {
+			cut := strings.LastIndex(line[:66], " ")
+			if cut <= len(indent) {
+				break // one word longer than the area: nothing to split
+			}
+			b.WriteString("       " + line[:cut] + "\n")
+			line = indent + "    " + strings.TrimLeft(line[cut:], " ")
+		}
+		b.WriteString("       " + line + "\n")
 	}
 	return b.String()
 }

@@ -101,4 +101,51 @@ class CopybookTest {
         assertThrows(ConnectorException.Invalid.class, () -> Copybook.parse("01 R. 05 A PIC X.", "NO-SUCH-CODEPAGE"));
         assertThrows(ConnectorException.Invalid.class, () -> cb.decode(new byte[10]));
     }
+
+    // Free format, indented: the level numbers are not a sequence area.
+    @Test
+    void indentedFreeFormat() throws Exception {
+        Copybook cb = Copybook.parse("01 REC.\n    05 CUST-NO PIC 9(6).\n    05 NAME PIC X(4).", "IBM037");
+        assertEquals(10, cb.length());
+    }
+
+    @Test
+    void refusesWhatItCannotLayOut() {
+        for (String src : new String[] {
+                "01 R.\n 05 N PIC 9.\n 05 A OCCURS 1 TO 10 TIMES DEPENDING ON N.\n  10 B PIC X.",
+                "01 R.\n 05 A PIC S9(5) SIGN LEADING SEPARATE.",
+                "01 R.\n 05 A PIC S9(9) COMP SYNC.",
+                "01 R.\n 88 NOTHING VALUE 'X'."}) {
+            assertThrows(ConnectorException.Invalid.class, () -> Copybook.parse(src, "IBM037"), src);
+        }
+    }
+
+    @Test
+    void refusesWhatWouldBeLost() throws Exception {
+        Copybook cb = Copybook.parse("01 R.\n 05 A PIC X(3).\n 05 B PIC 9(3).", "IBM037");
+        assertThrows(ConnectorException.Invalid.class, () -> cb.encode(JSON.readTree("{\"A\": {\"x\": 1}}")));
+        assertThrows(ConnectorException.Invalid.class, () -> cb.encode(JSON.readTree("{\"B\": [5]}")));
+        // The euro sign is not in code page 037.
+        assertThrows(ConnectorException.Invalid.class, () -> cb.encode(JSON.readTree("{\"A\": \"5\u20ac\"}")));
+    }
+
+    @Test
+    void blankSignedZonedIsZero() throws Exception {
+        Copybook cb = Copybook.parse("01 R.\n 05 A PIC S9(3).", "IBM037");
+        byte[] rec = {0x40, 0x40, 0x40};
+        assertEquals(0, cb.decode(rec).get("A").decimalValue().signum());
+    }
+
+    @Test
+    void numericFillerIsZeroedEveryTime() throws Exception {
+        Copybook cb = Copybook.parse("01 R.\n 05 FILLER PIC S9(3) COMP-3 OCCURS 2.", "IBM037");
+        assertEquals("000c000c", HexFormat.of().formatHex(cb.encode(JSON.readTree("{}"))));
+    }
+
+    @Test
+    void occursOnceIsAList() throws Exception {
+        Copybook cb = Copybook.parse("01 R.\n 05 A PIC X(2) OCCURS 1.", "IBM037");
+        JsonNode back = cb.decode(cb.encode(JSON.readTree("{\"A\": [\"ab\"]}")));
+        assertEquals("ab", back.get("A").get(0).asText());
+    }
 }

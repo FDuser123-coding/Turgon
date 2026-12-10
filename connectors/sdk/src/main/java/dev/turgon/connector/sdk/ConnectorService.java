@@ -51,7 +51,8 @@ import java.util.logging.Logger;
  */
 public final class ConnectorService extends ConnectorGrpc.ConnectorImplBase {
     private static final Logger LOG = Logger.getLogger(ConnectorService.class.getName());
-    static final ObjectMapper JSON = new ObjectMapper();
+    // Decimals stay exact (a COMP-3 amount of 16 digits does not survive a double).
+    static final ObjectMapper JSON = new ObjectMapper().enable(com.fasterxml.jackson.databind.DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS);
 
     private final Connector connector;
     private final Map<String, Endpoint> instances = new ConcurrentHashMap<>();

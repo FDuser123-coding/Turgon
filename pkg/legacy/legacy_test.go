@@ -258,3 +258,18 @@ func TestTranslateGolden(t *testing.T) {
 		}
 	}
 }
+
+// A free-format line longer than columns 8-72 is split between words, so
+// a fixed-format reader cuts nothing off at column 72.
+func TestFixedSplitsLongLines(t *testing.T) {
+	long := "    05  CUSTOMER-DELIVERY-ADDRESS-LINE-ONE   PIC X(60)   VALUE SPACES  USAGE DISPLAY."
+	out := Fixed("01  REC.\n" + long)
+	for _, line := range strings.Split(strings.TrimRight(out, "\n"), "\n") {
+		if len(line) > 72 {
+			t.Fatalf("line over column 72: %q", line)
+		}
+	}
+	if strings.Join(strings.Fields(out), " ") != "01 REC. "+strings.Join(strings.Fields(long), " ") {
+		t.Fatalf("words lost:\n%s", out)
+	}
+}

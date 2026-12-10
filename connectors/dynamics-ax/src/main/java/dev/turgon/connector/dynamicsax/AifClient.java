@@ -57,8 +57,12 @@ class AifClient {
                 }
                 log.append(Soap.textOf(info, "Message"));
             }
-            String text = log.isEmpty() ? msg : msg + ": " + log;
-            throw new ConnectorException.Rejected("AX: " + text);
+            if (log.isEmpty()) {
+                // No validation messages: AOS busy, a deadlock, a timeout.
+                // Retried, not refused.
+                throw new IOException("AX: " + msg);
+            }
+            throw new ConnectorException.Rejected("AX: " + msg + ": " + log);
         }
         if (res.statusCode() != 200) {
             throw new IOException("AX answered HTTP " + res.statusCode());
