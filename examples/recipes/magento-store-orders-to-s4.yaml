@@ -1,0 +1,50 @@
+# The web shop saga with Magento as the shop and SAP S/4HANA as the ERP: each
+# new order becomes an SAP S/4HANA sales order, and its number is added as
+# a comment on the Magento order. If that cannot be written, the ERP order is undone.
+apiVersion: turgon.dev/v1alpha1
+kind: Recipe
+metadata:
+  name: magento-store-orders-to-s4
+  version: 1.0.0
+  description: "A Magento order becomes an SAP S/4HANA sales order; its number is noted on the Magento order."
+spec:
+  trigger:
+    source: magento-store
+    event: Order.Created
+  steps:
+    - map:
+        from: magento-store.Order
+        to: model.SalesOrder
+        mapping: magento-order-to-order@1
+    # The master record's ID is the SAP customer number (SoldToParty).
+    - resolve:
+        entity: model.Customer
+        strategy: probabilistic
+        autoMatchAbove: 0.95
+        match:
+          - { field: customerRef, kind: email }
+          - { field: customerRef, kind: domain }
+    - write:
+        target: s4-prod
+        operation: create-sales-order
+        # At most 35 characters: it is stored in PurchaseOrderByCustomer.
+        idempotencyKey: "MAGENTO-{{ source.entity_id }}"
+        simulate: true
+        # The ERP prices the order in its dry run: a total more than 1% off the shop's asks a person.
+        checkAmount: { preview: record.TotalNetAmount, tolerance: 0.01 }
+        output: erpOrder
+        link: { entity: model.SalesOrder, id: id, master: shopOrderId }
+    - map:
+        from: model.SalesOrder
+        to: model.Order
+        mapping: sales-order-to-shop-comment@1
+    - write:
+        target: magento-store
+        operation: add-order-comment
+        idempotencyKey: "MAGENTO-{{ source.entity_id }}"
+        simulate: true
+  policies: [writeback-default]
+  capacity:
+    peakPerSecond: 1
+  slo:
+    p95Latency: 10s

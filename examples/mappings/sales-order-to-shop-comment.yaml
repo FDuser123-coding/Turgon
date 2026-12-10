@@ -4,13 +4,13 @@ apiVersion: turgon.dev/v1alpha1
 kind: Mapping
 metadata:
   name: sales-order-to-shop-comment
-  version: 1.0.0
+  version: 1.1.0
 spec:
   from: model.SalesOrder
   to: model.Order
   fields:
     - { target: orderId, expression: "shopOrderId", origin: human, confidence: 1.0 }
     - target: comment
-      expression: "'ERP order ' & $string([erpOrder.number, erpOrder.DocNum, erpOrder.No, erpOrder.`ORDER-NO`, erpOrder.id][0])"
+      expression: "'ERP order ' & $string([erpOrder.number, erpOrder.DocNum, erpOrder.DocNumber, erpOrder.OrderNumber, erpOrder.No, erpOrder.salesId, erpOrder.`ORDER-NO`, erpOrder.id][0])"
       origin: human
       confidence: 1.0

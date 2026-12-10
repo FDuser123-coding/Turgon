@@ -6,7 +6,7 @@ apiVersion: turgon.dev/v1alpha1
 kind: Mapping
 metadata:
   name: sales-order-to-business-central-order
-  version: 1.1.0
+  version: 1.2.0
 spec:
   from: model.SalesOrder
   to: model.SalesOrder
@@ -20,3 +20,4 @@ spec:
       confidence: 0.95
     - { target: shopifyId,              expression: "shopifyId",               origin: human, confidence: 1.0 }
     - { target: netValue,               expression: "netValue",                origin: human, confidence: 1.0 }
+    - { target: shopOrderId,            expression: "shopOrderId",             origin: human, confidence: 1.0 }
