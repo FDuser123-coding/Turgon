@@ -1,0 +1,19 @@
+# A sales order as an AX 2012 SalesOrderService document: the customer
+# account (the master record), the requested receipt date and the lines at
+# the shop's unit price (without one, AX's trade agreements price them).
+apiVersion: turgon.dev/v1alpha1
+kind: Mapping
+metadata:
+  name: sales-order-to-ax-order
+  version: 1.0.0
+spec:
+  from: model.SalesOrder
+  to: model.SalesOrder
+  fields:
+    - { target: customerAccount, expression: "customerId", origin: human, confidence: 1.0 }
+    - { target: requestedDate,   expression: "orderDate",  origin: human, confidence: 1.0 }
+    - target: lines
+      expression: "lines.{ 'item': $lookup({ 'M-1': 'D0001', 'M-2': 'D0002' }, material), 'quantity': $number(quantity), 'price': price }[]"
+      origin: human
+      confidence: 0.95
+    - { target: shopifyId,       expression: "shopifyId",  origin: human, confidence: 1.0 }

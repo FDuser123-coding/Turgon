@@ -1,0 +1,42 @@
+# Microsoft Dynamics AX 2012 (R2, R3) through AIF: the Camel/Java
+# dynamics-ax connector, in a sidecar next to the worker
+# (connectors/dynamics-ax). Writes go through the standard SalesOrderService
+# on an HTTP inbound port (IIS, Basic authentication over HTTPS); AX's own
+# changes are read from its SQL Server database by change capture (the
+# debezium connector), which leaves AX itself untouched.
+apiVersion: turgon.dev/v1alpha1
+kind: ConnectorManifest
+metadata:
+  name: dynamics-ax
+  version: 0.1.0
+spec:
+  system: "Microsoft Dynamics AX 2012 R2/R3"
+  runtime: camel-java
+  auth:
+    methods: [windows-user]
+    secretRef: openbao://dynamics-ax/aif
+  interfaces:
+    read:
+      - kind: aif-soap
+    write:
+      # AIF has no test run: the dry run checks the document and previews it.
+      - kind: aif-soap
+        simulation: preview
+  entities: [SalesOrder]
+  events: []
+  operations:
+    # A SalesTable with its SalesLines; the key is the purchase order number.
+    - name: create-sales-order
+      entity: SalesOrder
+      direction: write
+      interface: aif-soap
+      risk: high
+      compensation: delete-sales-order
+    - name: delete-sales-order
+      entity: SalesOrder
+      direction: write
+      interface: aif-soap
+      risk: high
+  limits:
+    maxConcurrentCalls: 4
+    requestsPerSecond: 10

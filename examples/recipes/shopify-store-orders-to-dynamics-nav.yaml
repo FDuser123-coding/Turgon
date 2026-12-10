@@ -1,0 +1,53 @@
+# The Shopify saga with Dynamics NAV (on-premises) as the ERP: each new
+# Shopify order becomes a NAV sales order (found again by
+# External_Document_No on a retry), and its number is noted on the Shopify
+# order. If the note cannot be written, the NAV order is deleted.
+apiVersion: turgon.dev/v1alpha1
+kind: Recipe
+metadata:
+  name: shopify-store-orders-to-dynamics-nav
+  version: 1.0.0
+  description: "A Shopify order becomes a Dynamics NAV sales order; the NAV number is added to the Shopify order as a note."
+spec:
+  trigger:
+    source: shopify-store
+    event: Order.Created
+  steps:
+    - map:
+        from: shopify-store.Order
+        to: model.SalesOrder
+        mapping: shopify-rest-order-to-order@1
+    # The master record's ID is the NAV customer's No.
+    - resolve:
+        entity: model.Customer
+        strategy: probabilistic
+        autoMatchAbove: 0.95
+        match:
+          - { field: customerRef, kind: email }
+          - { field: customerRef, kind: domain }
+    - map:
+        from: model.SalesOrder
+        to: model.SalesOrder
+        mapping: sales-order-to-nav-order@1
+    - write:
+        target: dynamics-nav
+        operation: create-sales-order
+        idempotencyKey: "SHOPIFY-{{ source.id }}"
+        simulate: true
+        output: erpOrder
+        # The ERP's order, linked to its Shopify order.
+        link: { entity: model.SalesOrder, id: "No", master: shopifyId }
+    - map:
+        from: model.SalesOrder
+        to: model.Order
+        mapping: sales-order-to-shopify-note@1
+    - write:
+        target: shopify-store
+        operation: update-order
+        idempotencyKey: "SHOPIFY-{{ source.id }}"
+        simulate: true
+  policies: [writeback-default]
+  capacity:
+    peakPerSecond: 1
+  slo:
+    p95Latency: 10s

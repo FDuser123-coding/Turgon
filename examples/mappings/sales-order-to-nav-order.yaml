@@ -1,0 +1,19 @@
+# A sales order as a Dynamics NAV SalesOrder page record: the customer's No.
+# (the master record) and its lines as Item lines of the SalesOrderSalesLines
+# part, at the shop's unit price (without one, NAV prices them).
+apiVersion: turgon.dev/v1alpha1
+kind: Mapping
+metadata:
+  name: sales-order-to-nav-order
+  version: 1.0.0
+spec:
+  from: model.SalesOrder
+  to: model.SalesOrder
+  fields:
+    - { target: customerId, expression: "customerId", origin: human, confidence: 1.0 }
+    - { target: orderDate,  expression: "orderDate",  origin: human, confidence: 1.0 }
+    - target: navLines
+      expression: "lines.{ 'Type': 'Item', 'No': $lookup({ 'M-1': '1000', 'M-2': '1100' }, material), 'Quantity': $number(quantity), 'Unit_Price': $number(price) }[]"
+      origin: human
+      confidence: 0.95
+    - { target: shopifyId,  expression: "shopifyId",  origin: human, confidence: 1.0 }
