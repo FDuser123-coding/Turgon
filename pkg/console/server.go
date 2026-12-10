@@ -25,6 +25,7 @@ import (
 	"github.com/fduser123-coding/turgon/apis/v1alpha1"
 	"github.com/fduser123-coding/turgon/pkg/audit"
 	"github.com/fduser123-coding/turgon/pkg/catalog"
+	"github.com/fduser123-coding/turgon/pkg/connector"
 	"github.com/fduser123-coding/turgon/pkg/engine"
 	"github.com/fduser123-coding/turgon/pkg/legacy"
 	"github.com/fduser123-coding/turgon/pkg/verifier"
@@ -71,6 +72,11 @@ type Config struct {
 	// LegacyAdvisor, when set, lets the Legacy code page ask Claude for
 	// operation names and mappings (the uploaded sources are sent to it).
 	LegacyAdvisor legacy.Advisor
+	// Connectors builds connectors for onboarding's connection tests, which
+	// run only with OnboardingChecks (the console then calls the hosts an
+	// operator names).
+	Connectors       connector.Registry
+	OnboardingChecks bool
 	// Assets overrides the embedded web app; for tests and development.
 	Assets fs.FS
 }
@@ -118,6 +124,9 @@ func New(cfg Config) *Server {
 	s.mux.HandleFunc("POST /api/legacy/analyze", s.legacyAnalyze)
 	s.mux.HandleFunc("POST /api/legacy/mapping", s.legacyMapping)
 	s.mux.HandleFunc("POST /api/legacy/translate", s.legacyTranslate)
+	s.mux.HandleFunc("GET /api/onboarding/templates", s.onboardingTemplates)
+	s.mux.HandleFunc("POST /api/onboarding/check", s.onboardingCheck)
+	s.mux.HandleFunc("POST /api/onboarding/draft", s.onboardingDraft)
 	s.mux.HandleFunc("GET /api/meta", s.metaOverview)
 	s.mux.HandleFunc("GET /api/meta/{endpoint}", s.metaDetail)
 	s.mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {

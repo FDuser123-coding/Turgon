@@ -1,5 +1,5 @@
 import { createDemoApi } from "./demo";
-import type { LegacyAnalyzeRequest, LegacyDrafts, LegacyModule, Alerts, AuditLog, CatalogReport, HeldRequest, LinkResult, MetaDetail, MetaOverview, RunDetail, RunSummary, StewardItem, Sweep, User, Integrations } from "./types";
+import type { CheckResult, OnboardingDraft, OnboardingTemplate, LegacyAnalyzeRequest, LegacyDrafts, LegacyModule, Alerts, AuditLog, CatalogReport, HeldRequest, LinkResult, MetaDetail, MetaOverview, RunDetail, RunSummary, StewardItem, Sweep, User, Integrations } from "./types";
 
 export class ApiError extends Error {
   constructor(
@@ -80,6 +80,19 @@ const liveApi = {
       body: JSON.stringify(r),
     }),
   steward: () => request<StewardItem[]>("/api/steward"),
+  onboardingTemplates: () => request<{ templates: OnboardingTemplate[]; checks: boolean }>("/api/onboarding/templates"),
+  onboardingCheck: (r: { yaml: string; secret: string }) =>
+    request<{ results: CheckResult[] }>("/api/onboarding/check", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(r),
+    }),
+  onboardingDraft: (r: { yaml: string; template: string; recipe: string }) =>
+    request<OnboardingDraft>("/api/onboarding/draft", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(r),
+    }),
   legacyInfo: () => request<{ aiAvailable: boolean }>("/api/legacy"),
   legacyAnalyze: (r: LegacyAnalyzeRequest) =>
     request<LegacyDrafts>("/api/legacy/analyze", {

@@ -426,3 +426,31 @@ export interface LegacyModule {
   review: string;
   zip: string;
 }
+
+// Onboarding ("Connect a system", /api/onboarding).
+export interface OnboardingTemplate {
+  name: string;
+  connector: string;
+  system?: string;
+  description?: string;
+  entities?: string[];
+  events?: string[];
+  operations?: string[];
+  secretRef?: string;
+  yaml: string;
+  recipes?: string[];
+  checkable: boolean;
+}
+
+export interface CheckResult {
+  name: string;
+  ok: boolean;
+  detail?: string;
+  fix?: string;
+}
+
+export interface OnboardingDraft {
+  recipe: string;
+  mappings: Record<string, string>;
+  report: Report;
+}
