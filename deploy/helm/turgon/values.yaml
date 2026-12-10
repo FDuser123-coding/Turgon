@@ -203,6 +203,11 @@ console:
   # http://prometheus-operated.monitoring:9090. With allowAllEgress false,
   # add it to networkPolicy.egressRules.
   prometheusURL: ""
+  # Alertmanager to show silences from, and let operators silence an alert
+  # from the Integrations page (for at most a week, with a reason the audit
+  # log keeps). Needs prometheusURL. E.g.
+  # http://alertmanager-operated.monitoring:9093.
+  alertmanagerURL: ""
   service:
     type: ClusterIP
     port: 8080

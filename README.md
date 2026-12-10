@@ -719,34 +719,6 @@ Business One the order the saga made: `ERP order cancelled in Business One on 20
 - **The fake:** `b1test` answers the sweep's filter and pages at 20, as the Service Layer does.
   `cancel <document number>` on `fakeb1`'s standard input cancels an order, as a person would.
 
-#### Orders left open in SAP Business One: a warning on the Shopify order
-
-`business-one-overdue-orders-to-shopify-note` notes on the Shopify order when the order the saga
-made is still open in Business One ten days after it was made: `ERP order 42 still open in Business
-One after 10 days (made on 2026-12-01)`. The shop can then tell the customer, or chase the
-warehouse.
-
-- **Polled by age:** `SalesOrder.Overdue` lists the orders still open (`DocumentStatus eq
-  'bost_Open'`, not cancelled) and made on or before the cutoff (`CreationDate le
-  '{{cutoffDate}}'`), after the cursor (`DocEntry`). An order made later has a higher
-  `DocEntry`, and comes once it is ten days old, at the poll after.
-  - Each order comes once. One delivered, closed or cancelled before then never comes.
-  - `CreationDate` is the day the order was added (`DocDate` can be backdated), in the
-    company's time zone. The cutoff is UTC, so an order can come up to a day early or late.
-  - On its first poll the event reads every order still open and older than ten days, not only
-    those made from then on.
-- **`age`, a new `rest` event setting:** with `age: 240h`, the event's params and body may use
-  `{{cutoffDate}}` (`2026-12-01`) and `{{cutoffTime}}` (RFC 3339): the poll's time less the age,
-  in UTC.
-- **Only Turgon's orders:** the event's `DocEntry` resolves to the Shopify order through the
-  saga's link; an order Turgon did not make resolves to nothing, and its run is skipped.
-- **The note:** `business-one-overdue-order-to-sales-order` maps the event, and
-  `overdue-sales-order-to-shopify-note` writes it. A later note, such as the order cancelled,
-  replaces it.
-- **The fake:** `b1test` stores each order's `CreationDate` and answers the event's filter. On
-  `fakeb1`'s standard input, `close <document number>` closes an order (delivered), and `age
-  <document number> <days>` makes it that many days old.
-
 Measured against a Temporal dev server, Postgres, `fakeshop` and `fakeb1`, with both recipes and
 `every: 1m`:
 - **The orders:** two Shopify orders became sales orders 170640 and 170641.
@@ -754,6 +726,50 @@ Measured against a Temporal dev server, Postgres, `fakeshop` and `fakeb1`, with 
   order read `ERP order cancelled in Business One on 2026-12-09`.
 - **Left alone:** 170641's note stayed `ERP order 170641`.
 - **Sweep status:** `turgon sweeps` showed 0 pending, 1 started and 0 skipped.
+
+#### Orders left open in the ERP: a warning on the Shopify order
+
+A recipe per ERP notes on the Shopify order when the order its saga made is still open some days
+after it was made: `ERP order 42 still open in Business One after 10 days (made on 2026-12-01)`.
+The shop can then tell the customer, or chase the warehouse.
+
+| Recipe | Still open means | Read by |
+| --- | --- | --- |
+| `business-one-overdue-orders-to-shopify-note` | `DocumentStatus` open, not cancelled | `DocEntry`, `CreationDate le '{{cutoffDate}}'` |
+| `netsuite-erp-overdue-orders-to-shopify-note` | status pending approval or fulfillment, or partly fulfilled (`A`, `B`, `D`, `E`) | `id`, `createddate <= TO_DATE('{{cutoffDate}}')` |
+| `odoo-erp-overdue-orders-to-shopify-note` | a quotation, or confirmed and not delivered in full (`delivery_status`, with the Inventory app) | `create_date` (`order: create_date`) |
+| `s4-prod-overdue-orders-to-shopify-note` | not completely processed nor rejected | `CreationDate` (`changedType: Edm.DateTime`) |
+
+- **How old, per recipe:** the recipe's trigger says it, `trigger: { …, age: 10d }` (whole days,
+  or a Go duration). The compiler sets it on the source connection's event (`events.<event>.age`)
+  in place of the connection's own (240h). Two recipes on one event must agree, or compilation
+  fails.
+- **`age` on `rest`, `odoo` and `sap-odata` events:** only records at least that old are read,
+  each once, when it is that old:
+  - `rest`: the params and body may use `{{cutoffDate}}` (`2026-12-01`) and `{{cutoffTime}}` (RFC
+    3339), the poll's time less the age, in UTC;
+  - `odoo`: `order: create_date` reads records by when they were made (default `write_date`),
+    and the age replaces the settle time;
+  - `sap-odata`: the age bounds `changed`; `changedType: Edm.DateTime` takes a date property such
+    as `CreationDate`. A day's orders come together, the day they are old enough.
+- **The note's days:** each event's payload carries the age in whole days, `turgonAgeDays`. The
+  ERP's mapping (`<erp>-overdue-order-to-sales-order`) maps it to `openDays`, and the shared
+  `overdue-sales-order-to-shopify-note` writes the note, so changing the recipe's age changes both
+  the filter and the note.
+- **Each order once:** an order delivered, closed or cancelled before then never comes, and a
+  later change to one that came is not a new event. A later note, such as the order cancelled,
+  replaces this one.
+- **Only Turgon's orders:** the event resolves to the Shopify order through the saga's link; an
+  order made in the ERP by hand resolves to nothing, and its run is skipped.
+- **Dates and time zones:** the cutoff is UTC. Business One's `CreationDate` is in the company's
+  time zone and NetSuite compares `createddate` in the integration user's, so an order can come up
+  to a day early or late; set the NetSuite user's time zone to UTC.
+- **First poll:** the event reads every order still open and older than the age, not only those
+  made from then on.
+- **The fakes:** `b1test`, `netsuitetest`, `odootest` and `saptest` store when an order was made,
+  answer the events' filters, and can backdate an order or close, fulfil, deliver or complete it.
+  On `fakeb1`'s standard input, `close <document number>` closes an order (delivered), and `age
+  <document number> <days>` makes it that many days old.
 
 ### QuickBooks Online: refresh tokens that rotate
 
@@ -2802,6 +2818,22 @@ Others, such as change capture holding write-ahead log, are listed under "Other 
 counts the alerts firing. Only `http(s)` runbook links are kept. If Prometheus cannot be read,
 the page says so and shows the rest. `GET /api/alerts` returns them. With `allowAllEgress: false`,
 add Prometheus to `networkPolicy.egressRules`.
+
+**One Prometheus, several installations:** every rule keeps the `namespace` label the
+PodMonitor's scrape adds (`sum by (namespace, workflow)`, and so on), so each installation's
+alerts stay apart. The console shows only its own namespace's (`--alerts-namespace`, by default
+its pod's, which the chart passes as `POD_NAMESPACE`); alerts without the label are kept.
+
+**Silencing an alert:** with `--alertmanager-url` too (chart value `console.alertmanagerURL`),
+the page shows which alerts a silence mutes (until when, by whom), and an operator can silence
+one from its card:
+- for 1 hour, 4 hours, a day or a week, with a reason;
+- the silence matches all the alert's labels, so it mutes that alert only;
+- only an alert of Turgon's that Prometheus shows pending or firing can be silenced;
+- the reason goes into the audit log (`alert.silenced`) before the silence is made, and into the
+  silence's comment, created by the operator.
+A silenced alert no longer counts as firing on the page. It needs `--database-url` for the audit
+log. `POST /api/alerts/silence` takes `{labels, for, note}`.
 
 CI checks the rules with `promtool` and tests the alerts against synthetic series
 (`deploy/helm/turgon/ci/alerts-test.yaml`).

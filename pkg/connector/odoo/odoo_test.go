@@ -481,3 +481,54 @@ func TestOdooStartNow(t *testing.T) {
 		t.Fatalf("a bad start: %v", err)
 	}
 }
+
+// SalesOrder.Overdue reads orders by create_date, each once it is ten days
+// old (age), with that age in days; delivered or cancelled ones never.
+func TestOdooOverdueOrders(t *testing.T) {
+	fake, c := newOdoo(t)
+	ctx := context.Background()
+	var ids []int64
+	for _, key := range []string{"SHOPIFY-1", "SHOPIFY-2", "SHOPIFY-3", "SHOPIFY-4"} {
+		res, err := c.Commit(ctx, "create-sales-order", key, json.RawMessage(strings.Replace(order, "SHOPIFY-1", key, 1)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var r struct{ ID int64 }
+		_ = json.Unmarshal(res, &r)
+		ids = append(ids, r.ID)
+	}
+	old := time.Now().Add(-11 * 24 * time.Hour)
+	for _, id := range ids[:3] {
+		fake.Backdate(id, old)
+	}
+	fake.Deliver(ids[1])
+	fake.SetState(ids[2], "cancel")
+	evs, err := c.Poll(ctx, "SalesOrder.Overdue", 0, 10)
+	if err != nil || len(evs) != 1 || !strings.HasPrefix(evs[0].ID, fmt.Sprint(ids[0])+"@") {
+		t.Fatalf("overdue: %+v, %v", evs, err)
+	}
+	var rec struct {
+		CreateDate    string `json:"create_date"`
+		TurgonAgeDays int
+	}
+	if err := json.Unmarshal(evs[0].Payload, &rec); err != nil || rec.TurgonAgeDays != 10 || !strings.HasPrefix(rec.CreateDate, old.UTC().Format("2006-01-02")) {
+		t.Fatalf("payload %s", evs[0].Payload)
+	}
+	// A change to it later is not a new event: it is read by create_date.
+	fake.SetState(ids[0], "sale")
+	if more, err := c.Poll(ctx, "SalesOrder.Overdue", evs[0].Position, 10); err != nil || len(more) != 0 {
+		t.Fatalf("each once: %+v %v", more, err)
+	}
+	fake.Backdate(ids[3], old.Add(time.Hour))
+	if more, err := c.Poll(ctx, "SalesOrder.Overdue", evs[0].Position, 10); err != nil || len(more) != 1 || !strings.HasPrefix(more[0].ID, fmt.Sprint(ids[3])+"@") {
+		t.Fatalf("once old enough: %+v %v", more, err)
+	}
+
+	cfg := exampleConfig(t, fake.URL())
+	e := cfg.Events["SalesOrder.Overdue"]
+	e.Order = "updated"
+	cfg.Events["SalesOrder.Overdue"] = e
+	if _, err := odoo.New(cfg, "key-123", http.DefaultClient); err == nil || !strings.Contains(err.Error(), "order must be") {
+		t.Fatalf("bad order: %v", err)
+	}
+}

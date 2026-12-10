@@ -23,6 +23,7 @@ spec:
     - { name: SalesOrder.Changed, entity: SalesOrder, interface: odata-poll }
     - { name: SalesOrder.Created, entity: SalesOrder, interface: event-mesh }
     - { name: SalesOrder.Rejected, entity: SalesOrder, interface: odata-poll }
+    - { name: SalesOrder.Overdue, entity: SalesOrder, interface: odata-poll }
     - { name: SalesOrder.Deleted, entity: SalesOrder, interface: event-mesh }
   operations:
     - { name: create-sales-order, entity: SalesOrder, direction: write, interface: odata, risk: high, compensation: delete-sales-order }
@@ -51,6 +52,21 @@ spec:
         start: now
         # One run per order: later changes to an order already rejected
         # start none.
+        versioned: false
+      # Orders not yet completely processed (delivered and billed) nor
+      # rejected a while after they were made: read by CreationDate (a
+      # date, Edm.DateTime), each once it is that old (age; a recipe's
+      # trigger sets its own). A day's orders come together, the day they
+      # are old enough.
+      SalesOrder.Overdue:
+        service: API_SALES_ORDER_SRV
+        entitySet: A_SalesOrder
+        key: SalesOrder
+        changed: CreationDate
+        changedType: Edm.DateTime
+        filter: "SalesOrderType eq 'OR' and OverallSDProcessStatus ne 'C' and OverallSDDocumentRejectionSts ne 'C'"
+        select: [SalesOrder, CreationDate, OverallSDProcessStatus, PurchaseOrderByCustomer]
+        age: 240h
         versioned: false
     # The Event Mesh instance's service key: the httprest messaging uri,
     # oa2.tokenendpoint, and its oa2 section as the secret.

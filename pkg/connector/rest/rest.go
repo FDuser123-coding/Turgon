@@ -663,6 +663,17 @@ func classify(err error) error {
 // sharing the last timestamp is left for the next poll, so a strict
 // "after" cursor cannot skip items.
 func (c *Conn) Poll(ctx context.Context, event string, after int64, limit int) ([]connector.Event, error) {
+	evs, err := c.poll(ctx, event, after, limit)
+	if err != nil || len(evs) == 0 {
+		return evs, err
+	}
+	if age, aerr := time.ParseDuration(c.cfg.Events[event].Age); aerr == nil {
+		return connector.StampAge(evs, age)
+	}
+	return evs, nil
+}
+
+func (c *Conn) poll(ctx context.Context, event string, after int64, limit int) ([]connector.Event, error) {
 	e, ok := c.cfg.Events[event]
 	if !ok {
 		return nil, fmt.Errorf("rest: event %q is not configured on this connection", event)

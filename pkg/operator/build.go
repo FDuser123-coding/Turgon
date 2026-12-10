@@ -273,7 +273,7 @@ func SLORules(s *compiler.RuntimeSpec, runbooks string) []any {
 		}
 		rules = append(rules, map[string]any{
 			"alert": "TurgonRecipeLatencySLO",
-			"expr": fmt.Sprintf("histogram_quantile(0.95, sum by (le) (rate(turgon_run_active_seconds_bucket{workflow=%q}[30m])))\n  > %g\n",
+			"expr": fmt.Sprintf("histogram_quantile(0.95, sum by (namespace, le) (rate(turgon_run_active_seconds_bucket{workflow=%q}[30m])))\n  > %g\n",
 				m.Workflow, m.TargetSeconds),
 			"for":    "15m",
 			"labels": map[string]any{"severity": "warning", "workflow": m.Workflow},

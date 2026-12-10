@@ -336,3 +336,44 @@ func TestNetSuiteDeletedRecord(t *testing.T) {
 		t.Fatalf("no access: %v", err)
 	}
 }
+
+// Orders still open ten days after they were made come once each, by ID,
+// with their age in days; fulfilled or closed ones never do.
+func TestNetSuiteOverdueOrders(t *testing.T) {
+	ns, c := newNetSuite(t, nsSecret)
+	ctx := context.Background()
+	var ids []string
+	for _, key := range []string{"SHOPIFY-1", "SHOPIFY-2", "SHOPIFY-3", "SHOPIFY-4"} {
+		res, err := c.Commit(ctx, "create-sales-order", key, json.RawMessage(nsOrder))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var created struct{ ID string }
+		_ = json.Unmarshal(res, &created)
+		ids = append(ids, created.ID)
+	}
+	old := time.Now().Add(-11 * 24 * time.Hour)
+	for _, id := range ids[:3] {
+		ns.Backdate(id, old)
+	}
+	ns.Fulfill(ids[1])
+	ns.CloseOrder(ids[2], false)
+	evs, err := c.Poll(ctx, "SalesOrder.Overdue", 0, 50)
+	if err != nil || len(evs) != 1 || evs[0].ID != ids[0] {
+		t.Fatalf("overdue: %+v, %v", evs, err)
+	}
+	var rec struct {
+		Tranid, Created string
+		TurgonAgeDays   int
+	}
+	if err := json.Unmarshal(evs[0].Payload, &rec); err != nil || rec.TurgonAgeDays != 10 || rec.Created != old.UTC().Format("2006-01-02") || rec.Tranid == "" {
+		t.Fatalf("payload %s", evs[0].Payload)
+	}
+	if evs, err := c.Poll(ctx, "SalesOrder.Overdue", evs[0].Position, 50); err != nil || len(evs) != 0 {
+		t.Fatalf("each once, the young one not yet: %+v %v", evs, err)
+	}
+	ns.Backdate(ids[3], old)
+	if evs, err := c.Poll(ctx, "SalesOrder.Overdue", evs[0].Position, 50); err != nil || len(evs) != 1 || evs[0].ID != ids[3] {
+		t.Fatalf("once old enough: %+v %v", evs, err)
+	}
+}

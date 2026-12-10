@@ -1,11 +1,11 @@
 package v1alpha1
 
 import (
-	"time"
-
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
+	"time"
 )
 
 // Recipe is a declarative, versioned description of one integration
@@ -35,6 +35,28 @@ type RecipeSpec struct {
 type Trigger struct {
 	Source string `json:"source"`
 	Event  string `json:"event"`
+	// Age starts the recipe only for records at least this old ("10d",
+	// or a Go duration such as 240h): for an event such as "orders still
+	// open", each record once it is that old. It sets the event's age on
+	// the source connection (rest, odoo and sap-odata events take one),
+	// and each event's payload carries it in whole days as turgonAgeDays.
+	Age string `json:"age,omitempty"`
+}
+
+// ParseAge reads an age: whole days ("10d") or a Go duration ("240h").
+func ParseAge(s string) (time.Duration, error) {
+	if n, ok := strings.CutSuffix(s, "d"); ok {
+		days, err := strconv.Atoi(n)
+		if err != nil || days <= 0 {
+			return 0, fmt.Errorf("age %q: want whole days (10d) or a duration (240h)", s)
+		}
+		return time.Duration(days) * 24 * time.Hour, nil
+	}
+	d, err := time.ParseDuration(s)
+	if err != nil || d <= 0 {
+		return 0, fmt.Errorf("age %q: want whole days (10d) or a duration (240h)", s)
+	}
+	return d, nil
 }
 
 // Step is a tagged union: exactly one field is set.
@@ -212,6 +234,11 @@ func (r *Recipe) Validate() FieldErrors {
 	}
 	if r.Spec.Trigger.Event == "" {
 		es.add("spec.trigger.event", "is required")
+	}
+	if a := r.Spec.Trigger.Age; a != "" {
+		if _, err := ParseAge(a); err != nil {
+			es.add("spec.trigger.age", "%s", err.Error())
+		}
 	}
 	if len(r.Spec.Steps) == 0 {
 		es.add("spec.steps", "at least one step is required")

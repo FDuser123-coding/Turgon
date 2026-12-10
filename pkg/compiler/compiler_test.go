@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/fduser123-coding/turgon/apis/v1alpha1"
 	"github.com/fduser123-coding/turgon/pkg/catalog"
@@ -302,4 +303,50 @@ func TestWriteToolsCarryTheRecipesAmountCheck(t *testing.T) {
 		return
 	}
 	t.Fatalf("no S/4HANA order tool in %+v", rt.Spec.Tools)
+}
+
+// A recipe's trigger age is set on its source connection's event, in place
+// of the connection's own; two recipes sharing the event must agree.
+func TestTriggerAgeSetsTheEventsAge(t *testing.T) {
+	cat, _ := catalog.Load("../../examples")
+	name := "business-one-overdue-orders-to-shopify-note"
+	age := func(rt *RuntimeSpec) any {
+		for _, c := range rt.Spec.Connectors {
+			if c.Endpoint != "business-one" {
+				continue
+			}
+			var cfg struct {
+				Events map[string]map[string]any `json:"events"`
+			}
+			if err := json.Unmarshal(c.Config, &cfg); err != nil {
+				t.Fatal(err)
+			}
+			return cfg.Events["SalesOrder.Overdue"]["age"]
+		}
+		return nil
+	}
+	if got := age(compileNamed(t, cat, name)); got != "240h0m0s" {
+		t.Fatalf("10d: %v", got)
+	}
+	r, err := cat.Recipe(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Spec.Trigger.Age = "14d"
+	rt, _, err := Compile(cat, r, verifier.Options{})
+	if err != nil || age(rt) != "336h0m0s" {
+		t.Fatalf("14d: %v %v", age(rt), err)
+	}
+	r.Spec.Trigger.Age = "ten days"
+	if _, _, err := Compile(cat, r, verifier.Options{}); err == nil || !strings.Contains(err.Error(), "age") {
+		t.Fatalf("a bad age: %v", err)
+	}
+
+	b := newBuilder(cat)
+	b.ages["b1"] = map[string]time.Duration{"E": time.Hour}
+	b.connectors["b1"] = &ConnectorConfig{Endpoint: "b1", Config: json.RawMessage(`{"baseURL":"x","events":{"E":{"path":"/o","age":"1m"}}}`)}
+	b.setAges()
+	if b.err != nil || string(b.connectors["b1"].Config) != `{"baseURL":"x","events":{"E":{"age":"1h0m0s","path":"/o"}}}` {
+		t.Fatalf("%s %v", b.connectors["b1"].Config, b.err)
+	}
 }

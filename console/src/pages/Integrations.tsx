@@ -1,8 +1,9 @@
-import { alertsFor, unattached } from "../alerts";
+import { useState } from "react";
+import { alertsFor, firing, unattached } from "../alerts";
 import { api } from "../api";
 import { Empty, ErrorBanner, Link, Pill } from "../components";
 import { ago } from "../format";
-import { usePoll } from "../hooks";
+import { refreshAll, usePoll } from "../hooks";
 import type { Alert, Flow, FlowStep, IntegrationSystem, RunSummary } from "../types";
 
 // Integrations is the map of what is connected to what: every flow from the
@@ -13,6 +14,7 @@ export function Integrations() {
   const runs = usePoll(api.runs);
   const alerts = usePoll(api.alerts, 30000);
   const active = alerts.data?.alerts ?? [];
+  const canSilence = alerts.data?.canSilence ?? false;
   const systems = new Map((map.data?.systems ?? []).map((s) => [s.name, s]));
   const all = runs.data ?? [];
   const activity = (f: Flow) => all.filter((r) => r.workflow === f.name).length;
@@ -39,7 +41,7 @@ export function Integrations() {
         <Tile value={running.length} label="runs in progress" />
         <Tile value={all.filter((r) => r.pending).length} label="waiting for approval" tone="info" to="/approvals" />
         <Tile value={all.filter((r) => r.status === "failed").length} label="failed runs" tone="bad" to="/runs" />
-        {alerts.data?.configured && <Tile value={active.filter((a) => a.state === "firing").length} label="alerts firing" tone="bad" />}
+        {alerts.data?.configured && <Tile value={firing(active).length} label="alerts firing" tone="bad" />}
       </div>
       {alerts.data?.error && <p className="muted small">Alerts could not be read from Prometheus: {alerts.data.error}</p>}
 
@@ -50,12 +52,12 @@ export function Integrations() {
         <Empty>No flows. Start the console with --catalog pointing at the catalog your specs are compiled from.</Empty>
       )}
       {flows.map((f) => (
-        <FlowCard key={f.name} flow={f} systems={systems} runs={all.filter((r) => r.workflow === f.name)} alerts={alertsFor(f, active)} />
+        <FlowCard key={f.name} flow={f} systems={systems} runs={all.filter((r) => r.workflow === f.name)} alerts={alertsFor(f, active)} canSilence={canSilence} />
       ))}
       {unattached(flows, active).length > 0 && (
         <>
           <h2>Other alerts</h2>
-          <AlertList alerts={unattached(flows, active)} />
+          <AlertList alerts={unattached(flows, active)} canSilence={canSilence} />
         </>
       )}
 
@@ -110,11 +112,47 @@ const delivery: Record<string, string> = {
 
 // AlertList shows alerts pending or firing, each with its runbook: what it
 // means and what to do.
-function AlertList({ alerts }: { alerts: Alert[] }) {
+function AlertList({ alerts, canSilence }: { alerts: Alert[]; canSilence: boolean }) {
   return (
     <ul className="alerts">
       {alerts.map((a, i) => (
-        <li key={`${a.name}-${i}`} className={`alert alert-${a.state === "firing" ? (a.severity === "critical" ? "critical" : "warning") : "pending"}`}>
+        <AlertItem key={`${a.name}-${i}`} alert={a} canSilence={canSilence} />
+      ))}
+    </ul>
+  );
+}
+
+const silenceFor = [
+  { value: "1h", label: "1 hour" },
+  { value: "4h", label: "4 hours" },
+  { value: "24h", label: "1 day" },
+  { value: "168h", label: "1 week" },
+];
+
+// AlertItem is one alert; an operator may silence it in Alertmanager, for
+// a while and with a reason the audit log keeps.
+function AlertItem({ alert: a, canSilence }: { alert: Alert; canSilence: boolean }) {
+  const [open, setOpen] = useState(false);
+  const [dur, setDur] = useState("4h");
+  const [note, setNote] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  async function silence() {
+    setBusy(true);
+    setError(null);
+    try {
+      await api.silence({ labels: a.labels, for: dur, note: note.trim() });
+      setOpen(false);
+      setNote("");
+      refreshAll();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+    setBusy(false);
+  }
+  const tone = a.silenced ? "silenced" : a.state === "firing" ? (a.severity === "critical" ? "critical" : "warning") : "pending";
+  return (
+        <li className={`alert alert-${tone}`}>
           <span className="alert-head">
             <Pill tone={a.state === "firing" ? (a.severity === "critical" ? "bad" : "warn") : "neutral"}>
               {a.state === "firing" ? (a.severity ?? "firing") : "pending"}
@@ -130,13 +168,67 @@ function AlertList({ alerts }: { alerts: Alert[] }) {
               Runbook
             </a>
           )}
+          {a.silenced && (
+            <span className="muted small" title={a.silenced.comment}>
+              silenced until {new Date(a.silenced.until).toLocaleString()} by {a.silenced.by}
+            </span>
+          )}
+          {canSilence && !a.silenced && !open && (
+            <button className="link-btn small" type="button" onClick={() => setOpen(true)}>
+              Silence
+            </button>
+          )}
+          {open && (
+            <div className="silence">
+              <ErrorBanner error={error} />
+              <form
+                className="decide"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void silence();
+                }}
+              >
+                <select aria-label="Silence for" value={dur} onChange={(e) => setDur(e.target.value)}>
+                  {silenceFor.map((o) => (
+                    <option key={o.value} value={o.value}>
+                      {o.label}
+                    </option>
+                  ))}
+                </select>
+                <input
+                  aria-label="Why silence"
+                  placeholder="Why, e.g. the ERP is down for maintenance (recorded in the audit log)"
+                  value={note}
+                  onChange={(e) => setNote(e.target.value)}
+                  maxLength={500}
+                  required
+                />
+                <button className="btn btn-ok" type="submit" disabled={busy || note.trim() === ""}>
+                  Silence
+                </button>
+                <button className="btn" type="button" onClick={() => setOpen(false)}>
+                  Cancel
+                </button>
+              </form>
+            </div>
+          )}
         </li>
-      ))}
-    </ul>
   );
 }
 
-function FlowCard({ flow, systems, runs, alerts }: { flow: Flow; systems: Map<string, IntegrationSystem>; runs: RunSummary[]; alerts: Alert[] }) {
+function FlowCard({
+  flow,
+  systems,
+  runs,
+  alerts,
+  canSilence,
+}: {
+  flow: Flow;
+  systems: Map<string, IntegrationSystem>;
+  runs: RunSummary[];
+  alerts: Alert[];
+  canSilence: boolean;
+}) {
   const src = systems.get(flow.trigger.system);
   const waiting = runs.filter((r) => r.pending).length;
   const failed = runs.filter((r) => r.status === "failed").length;
@@ -150,9 +242,9 @@ function FlowCard({ flow, systems, runs, alerts }: { flow: Flow; systems: Map<st
           {flow.description && <p className="muted flow-desc">{flow.description}</p>}
         </div>
         <div className="flow-stats">
-          {alerts.some((a) => a.state === "firing") && (
+          {firing(alerts).length > 0 && (
             <Pill tone="bad">
-              {alerts.filter((a) => a.state === "firing").length} alert{alerts.filter((a) => a.state === "firing").length > 1 ? "s" : ""} firing
+              {firing(alerts).length} alert{firing(alerts).length > 1 ? "s" : ""} firing
             </Pill>
           )}
           {runs.length === 0 ? (
@@ -181,7 +273,7 @@ function FlowCard({ flow, systems, runs, alerts }: { flow: Flow; systems: Map<st
           <Step key={i} step={s.step} mapped={s.mapped} source={flow.trigger.system} />
         ))}
       </ol>
-      {alerts.length > 0 && <AlertList alerts={alerts} />}
+      {alerts.length > 0 && <AlertList alerts={alerts} canSilence={canSilence} />}
     </article>
   );
 }

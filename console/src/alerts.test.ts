@@ -10,7 +10,7 @@ const flow = (name: string, system: string, targets: string[]): Flow => ({
   steps: [],
   targets,
 });
-const alert = (a: Partial<Alert>): Alert => ({ name: "TurgonRunsFailing", state: "firing", activeAt: "2026-12-10T09:00:00Z", ...a });
+const alert = (a: Partial<Alert>): Alert => ({ name: "TurgonRunsFailing", state: "firing", activeAt: "2026-12-10T09:00:00Z", labels: {}, ...a });
 
 describe("alertsFor", () => {
   const a = flow("a", "shopify-store", ["ecc-prod"]);

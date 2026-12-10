@@ -25,6 +25,7 @@ spec:
     - { name: SalesOrder.Changed, entity: SalesOrder, interface: polling }
     - { name: SalesOrder.Closed, entity: SalesOrder, interface: polling }
     - { name: SalesOrder.Deleted, entity: SalesOrder, interface: polling }
+    - { name: SalesOrder.Overdue, entity: SalesOrder, interface: polling }
   operations:
     - { name: create-sales-order, entity: SalesOrder, direction: write, interface: rest-api, risk: high, compensation: delete-sales-order }
     - { name: delete-sales-order, entity: SalesOrder, direction: write, interface: rest-api, risk: high }
@@ -97,6 +98,27 @@ spec:
           batch: 200
           items: items
           missing: { status: deleted, modified: "{{now}}" }
+      # Sales orders still open (pending approval or fulfillment, or partly
+      # fulfilled) a while after they were made, by ID, each once it is
+      # that old (age; a recipe's trigger sets its own). createddate is
+      # compared by day, in the integration user's time zone (set it to
+      # UTC). An order fulfilled, billed, closed or cancelled before then
+      # never comes.
+      SalesOrder.Overdue:
+        method: POST
+        path: /rest/query/v1/suiteql
+        headers: { Prefer: transient }
+        params: { limit: "{{limit}}" }
+        age: 240h
+        body:
+          q: >-
+            SELECT id, tranid, status, TO_CHAR(createddate, 'YYYY-MM-DD') AS created
+            FROM transaction WHERE type = 'SalesOrd' AND status IN ('A', 'B', 'D', 'E')
+            AND id > {{position}} AND createddate <= TO_DATE('{{cutoffDate}}', 'YYYY-MM-DD')
+            ORDER BY id
+        items: items
+        id: id
+        position: id
       # Sales orders deleted, as SuiteQL's DeletedRecord lists them, for an
       # account whose role can read it (what it shows depends on the
       # account's features). It reports a deletion within a minute, where

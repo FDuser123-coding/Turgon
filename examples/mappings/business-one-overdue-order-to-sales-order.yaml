@@ -1,12 +1,12 @@
-# A Business One sales order still open ten days after it was made
-# ({"DocEntry", "DocNum", "CreationDate", "NumAtCard"}): its DocEntry, to
-# resolve back to the order it was made for, its number and the day it was
-# made.
+# A Business One sales order still open a while after it was made
+# ({"DocEntry", "DocNum", "CreationDate", "NumAtCard", "turgonAgeDays"}):
+# its DocEntry, to resolve back to the order it was made for, its number,
+# the day it was made and how old the recipe waits for (its trigger's age).
 apiVersion: turgon.dev/v1alpha1
 kind: Mapping
 metadata:
   name: business-one-overdue-order-to-sales-order
-  version: 1.0.0
+  version: 1.1.0
 spec:
   from: business-one.SalesOrder
   to: model.SalesOrder
@@ -15,4 +15,4 @@ spec:
     - { target: erpNumber,     expression: "$string(DocNum)",                   origin: human, confidence: 1.0 }
     - { target: erpSystem,     expression: "'Business One'",                    origin: human, confidence: 1.0 }
     - { target: openSince,     expression: "$substring(CreationDate, 0, 10)",   origin: human, confidence: 1.0 }
-    - { target: openDays,      expression: "10",                                origin: human, confidence: 1.0 }
+    - { target: openDays,      expression: "turgonAgeDays",                     origin: human, confidence: 1.0 }

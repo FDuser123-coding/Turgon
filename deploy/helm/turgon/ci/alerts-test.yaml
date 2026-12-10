@@ -153,3 +153,25 @@ tests:
               runbook_url: "https://github.com/FDuser123-coding/Turgon/blob/main/docs/runbooks/TurgonSweepManyPending.md"
               summary: "wide: its sweep found more than 50 linked records gone"
               description: "They start their deletion recipe if the next round still finds them gone. So many at once may mean the source stopped answering them (a permission or filter change) rather than real deletions: check before the next round, and stop the recipe if need be."
+  # Two installations in one Prometheus: each namespace's alert apart, so
+  # its console shows only its own.
+  - interval: 1m
+    input_series:
+      - series: 'turgon_sweep_pending{namespace="shop-a",workflow="w"}'
+        values: '60x40'
+      - series: 'turgon_sweep_pending{namespace="shop-b",workflow="w"}'
+        values: '70x40'
+    alert_rule_test:
+      - eval_time: 35m
+        alertname: TurgonSweepManyPending
+        exp_alerts:
+          - exp_labels: { severity: warning, namespace: shop-a, workflow: w }
+            exp_annotations:
+              runbook_url: "https://github.com/FDuser123-coding/Turgon/blob/main/docs/runbooks/TurgonSweepManyPending.md"
+              summary: "w: its sweep found more than 50 linked records gone"
+              description: "They start their deletion recipe if the next round still finds them gone. So many at once may mean the source stopped answering them (a permission or filter change) rather than real deletions: check before the next round, and stop the recipe if need be."
+          - exp_labels: { severity: warning, namespace: shop-b, workflow: w }
+            exp_annotations:
+              runbook_url: "https://github.com/FDuser123-coding/Turgon/blob/main/docs/runbooks/TurgonSweepManyPending.md"
+              summary: "w: its sweep found more than 50 linked records gone"
+              description: "They start their deletion recipe if the next round still finds them gone. So many at once may mean the source stopped answering them (a permission or filter change) rather than real deletions: check before the next round, and stop the recipe if need be."

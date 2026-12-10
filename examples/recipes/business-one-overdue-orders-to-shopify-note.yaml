@@ -8,12 +8,14 @@ apiVersion: turgon.dev/v1alpha1
 kind: Recipe
 metadata:
   name: business-one-overdue-orders-to-shopify-note
-  version: 1.0.0
+  version: 1.1.0
   description: "A Business One sales order made for a Shopify order is still open after ten days; the Shopify order's note says so."
 spec:
   trigger:
     source: business-one
     event: SalesOrder.Overdue
+    # How old an order must be: the event's filter, and the note's days.
+    age: 10d
   steps:
     - map:
         from: business-one.SalesOrder

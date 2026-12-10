@@ -186,6 +186,33 @@ func (s *S4) Reject(id string) bool {
 	return true
 }
 
+// Complete marks an order completely processed (delivered and billed:
+// OverallSDProcessStatus C). It reports whether the order existed.
+func (s *S4) Complete(id string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	o := s.orders[id]
+	if o == nil {
+		return false
+	}
+	o["OverallSDProcessStatus"] = "C"
+	s.touch(o)
+	return true
+}
+
+// Backdate sets the day an order was made (CreationDate), for tests and
+// demos of orders left open. It reports whether the order existed.
+func (s *S4) Backdate(id string, day time.Time) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	o := s.orders[id]
+	if o == nil {
+		return false
+	}
+	o["CreationDate"] = day.UTC().Truncate(24 * time.Hour)
+	return true
+}
+
 // Remove deletes an order, as a person would in VA02 (Sales Document >
 // Delete). It reports whether the order existed.
 func (s *S4) Remove(id string) bool {
@@ -479,7 +506,7 @@ func (s *S4) render(o map[string]any, expand bool) map[string]any {
 	return out
 }
 
-var clause = regexp.MustCompile(`^(\w+) (eq|gt) (?:datetimeoffset)?'((?:[^']|'')*)'$`)
+var clause = regexp.MustCompile(`^(\w+) (eq|ne|gt|le) (datetimeoffset|datetime)?'((?:[^']|'')*)'$`)
 
 // query answers $filter (clauses joined by "and", each "Prop eq|gt
 // 'value'" or a datetimeoffset literal, parentheses allowed), $orderby
@@ -502,7 +529,11 @@ func (s *S4) query(r *http.Request) ([]map[string]any, *odataError) {
 				if m == nil {
 					return nil, &odataError{http.StatusBadRequest, "/IWBEP/CM_MGW_RT/004", "Invalid filter expression: " + alt}
 				}
-				alts = append(alts, term{m[1], m[2], strings.ReplaceAll(m[3], "''", "'")})
+				val := strings.ReplaceAll(m[4], "''", "'")
+				if m[3] == "datetime" {
+					val += "Z" // Edm.DateTime: no zone, taken as UTC
+				}
+				alts = append(alts, term{m[1], m[2], val})
 			}
 			var keep []map[string]any
 			for _, o := range list {
@@ -556,13 +587,23 @@ func match(v any, op, val string) bool {
 		if err != nil {
 			return false
 		}
-		if op == "gt" {
+		switch op {
+		case "gt":
 			return t.After(w)
+		case "le":
+			return !t.After(w)
+		case "ne":
+			return !t.Equal(w)
 		}
 		return t.Equal(w)
 	}
-	if op == "gt" {
+	switch op {
+	case "gt":
 		return fmt.Sprint(v) > val
+	case "le":
+		return fmt.Sprint(v) <= val
+	case "ne":
+		return fmt.Sprint(v) != val
 	}
 	return fmt.Sprint(v) == val
 }

@@ -12,6 +12,11 @@ export function alertsFor(flow: Flow, alerts: Alert[]): Alert[] {
   );
 }
 
+// firing is the alerts firing that no silence mutes.
+export function firing(alerts: Alert[]): Alert[] {
+  return alerts.filter((a) => a.state === "firing" && !a.silenced);
+}
+
 // unattached is the alerts no recipe shown claims: the platform's own
 // (change capture) or a recipe the catalog does not have.
 export function unattached(flows: Flow[], alerts: Alert[]): Alert[] {

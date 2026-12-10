@@ -68,8 +68,14 @@ spec:
             {{- with .Values.console.prometheusURL }}
             - --prometheus-url={{ . }}
             {{- end }}
+            {{- with .Values.console.alertmanagerURL }}
+            - --alertmanager-url={{ . }}
+            {{- end }}
           env:
             {{- include "turgon.commonEnv" . | nindent 12 }}
+            # --alerts-namespace: the alerts of this installation only.
+            - name: POD_NAMESPACE
+              valueFrom: { fieldRef: { fieldPath: metadata.namespace } }
           {{- if eq $auth.mode "oidc" }}
           envFrom:
             - secretRef:

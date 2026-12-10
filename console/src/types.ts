@@ -205,6 +205,15 @@ export interface Alerts {
   configured: boolean;
   error?: string;
   alerts: Alert[];
+  canSilence?: boolean;
+}
+
+// An Alertmanager silence that mutes an alert.
+export interface Silence {
+  id: string;
+  until: string;
+  by: string;
+  comment: string;
 }
 
 export interface Alert {
@@ -218,6 +227,8 @@ export interface Alert {
   description?: string;
   runbookUrl?: string;
   activeAt: string;
+  labels: Record<string, string>;
+  silenced?: Silence;
 }
 
 // The map of connected systems and the flows between them (/api/integrations).
