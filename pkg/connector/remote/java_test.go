@@ -54,7 +54,8 @@ func TestJavaSidecar(t *testing.T) {
 	ctx := context.Background()
 	cfg := compiler.ConnectorConfig{Endpoint: "sap-ecc", Name: "sap-ecc", Version: "0.5.0", Runtime: "camel-java",
 		SecretRef: "openbao://sap/ecc/prod", Config: json.RawMessage(`{"rfc":{"provider":"fake","destination":{"ashost":"ecc-it"}},
-			"changePointers":{"settleSeconds":0,"events":{"SalesOrder.Changed":{"messageType":"ZTURGON_ORDERS"}}}}`)}
+			"changePointers":{"settleSeconds":0,"events":{"SalesOrder.Changed":{"messageType":"ZTURGON_ORDERS"},
+				"SalesOrder.Ended":{"messageType":"ZTURGON_ORDERS","ended":true}}}}`)}
 	inst, err := pool.Factory(Address{Target: "unix://" + sock, Token: "tok"})(ctx, cfg, connector.StaticSecrets{"openbao://sap/ecc/prod": "TURGON:pw"})
 	if err != nil {
 		t.Fatal(err)
@@ -67,7 +68,7 @@ func TestJavaSidecar(t *testing.T) {
 			t.Fatalf("check %+v", c)
 		}
 	}
-	if !strings.Contains(checks[0].Detail, "sap-ecc 0.5.4") || !strings.Contains(checks[1].Detail, "fake ECC") {
+	if !strings.Contains(checks[0].Detail, "sap-ecc 0.5.5") || !strings.Contains(checks[1].Detail, "fake ECC") {
 		t.Fatalf("checks %+v", checks)
 	}
 
@@ -141,6 +142,21 @@ func TestJavaSidecar(t *testing.T) {
 	}
 	if out, err := inst.Commit(ctx, "cancel-sales-order", "006B#compensate", cancelled); err != nil || !strings.Contains(string(out), `"deleted":true`) {
 		t.Fatalf("cancel %s %v", out, err)
+	}
+	// Orders ended (deleted or rejected) only: the deleted order is one
+	// event, named by the order; a saved order still open is read past, a
+	// skip the worker moves its cursor to.
+	ended, err := inst.(connector.Source).Poll(ctx, "SalesOrder.Ended", 0, 10)
+	if err != nil || len(ended) != 1 || ended[0].Skip || !strings.HasSuffix(ended[0].ID, ":deleted") ||
+		!strings.Contains(string(ended[0].Payload), `"ended":"deleted"`) {
+		t.Fatalf("ended orders %+v %v", ended, err)
+	}
+	if _, err := inst.Commit(ctx, "create-sales-order", "006C", order); err != nil {
+		t.Fatal(err)
+	}
+	open, err := inst.(connector.Source).Poll(ctx, "SalesOrder.Ended", ended[0].Position, 10)
+	if err != nil || len(open) != 1 || !open[0].Skip || open[0].Position <= ended[0].Position {
+		t.Fatalf("an open order %+v %v", open, err)
 	}
 }
 
@@ -244,7 +260,7 @@ func TestJavaSidecarDiscover(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cat.Connector != "sap-ecc" || cat.Endpoint != "sap-ecc" || cat.Version != "0.5.4" {
+	if cat.Connector != "sap-ecc" || cat.Endpoint != "sap-ecc" || cat.Version != "0.5.5" {
 		t.Fatalf("catalog %s/%s %s", cat.Endpoint, cat.Connector, cat.Version)
 	}
 	hd, ok := cat.Object("BAPISDHD1")

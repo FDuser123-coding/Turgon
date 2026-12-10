@@ -36,6 +36,7 @@ import java.util.TreeMap;
  *   settleSeconds: 60            # how long a pointer waits before it is read
  *   events:
  *     Customer.Changed: { messageType: ZTURGON_DEBMAS, record: get-customer }
+ *     SalesOrder.Ended: { messageType: ZTURGON_ORDERS, ended: true }   # orders deleted or rejected
  * </pre>
  *
  * The secret is the RFC user: {@code user:password}, or a JSON object of
@@ -50,7 +51,16 @@ public record EccConfig(String provider, Map<String, String> destination, String
     /** Polled change pointer events: each names its message type, and optionally a read that fills "record". */
     public record ChangePointerConfig(int pageRows, long settleSeconds, Map<String, ChangePointerEvent> events) {}
 
-    public record ChangePointerEvent(String messageType, String record) {}
+    /**
+     * A change pointer event. With {@code ended}, the object is a sales order (VERKBELEG) and only
+     * changes that leave it deleted (no longer in VBUK) or rejected (VBUK-ABSTK C, every item
+     * rejected) make an event; the others are read past.
+     */
+    public record ChangePointerEvent(String messageType, String record, boolean ended) {
+        public ChangePointerEvent(String messageType, String record) {
+            this(messageType, record, false);
+        }
+    }
 
     /** The read operations an event's record may come from. */
     static final java.util.Set<String> RECORD_READS = java.util.Set.of("get-customer");
@@ -129,7 +139,11 @@ public record EccConfig(String provider, Map<String, String> destination, String
             if (!record.isEmpty() && !RECORD_READS.contains(record)) {
                 throw new ConnectorException.Invalid("changePointers.events." + ev.getKey() + ".record must be one of " + RECORD_READS);
             }
-            cpEvents.put(ev.getKey(), new ChangePointerEvent(mt, record));
+            boolean ended = ev.getValue().path("ended").asBoolean(false);
+            if (ended && !record.isEmpty()) {
+                throw new ConnectorException.Invalid("changePointers.events." + ev.getKey() + ": an ended event reads the order's status itself; it takes no record");
+            }
+            cpEvents.put(ev.getKey(), new ChangePointerEvent(mt, record, ended));
         }
         int pageRows = cp.path("pageRows").asInt(1000);
         if (pageRows < 1 || pageRows > 10000) {

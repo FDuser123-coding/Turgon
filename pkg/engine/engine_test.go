@@ -1212,6 +1212,10 @@ func TestOdooCancelledOrderIsNotedOnShopify(t *testing.T) {
 	}
 
 	g := cancelled()
+	// The event starts at its first poll (start: now): deployed before the
+	// fake's clock began.
+	seed := clock.Add(-time.Minute)
+	g.now = func() time.Time { return seed }
 	if runs := g.dispatch(); len(runs) != 0 {
 		t.Fatalf("open orders started %d run(s)", len(runs))
 	}
@@ -1311,6 +1315,8 @@ func TestShopifyRejectionCancelsTheOdooQuotation(t *testing.T) {
 	// undo made, ends without writing to the Shopify order that refused.
 	f.unlinked("odoo-erp")
 	g := cancelled()
+	seed := time.Now().Add(-time.Hour) // deployed before the order (start: now)
+	g.now = func() time.Time { return seed }
 	runs := g.dispatch()
 	if len(runs) != 1 {
 		t.Fatalf("runs = %d", len(runs))
@@ -1599,6 +1605,8 @@ func TestXeroVoidedInvoiceIsNotedOnShopify(t *testing.T) {
 	shop.FailUpdates = false
 
 	g := voided()
+	seed := time.Now().Add(-time.Hour) // deployed before the invoices (start: now)
+	g.now = func() time.Time { return seed }
 	runs := g.dispatch()
 	if len(runs) != 1 || runs[0].Event.ID != invoice(undone)["InvoiceID"] {
 		t.Fatalf("before a person voids any: %+v", runs)

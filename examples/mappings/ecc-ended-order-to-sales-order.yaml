@@ -1,0 +1,18 @@
+# An ECC sales order deleted or rejected, as SalesOrder.Ended reports it
+# from change pointers ({"objectId", "ended", "changedAt", ...}): its number,
+# to resolve back to the order it was made for, how it ended and the day.
+apiVersion: turgon.dev/v1alpha1
+kind: Mapping
+metadata:
+  name: ecc-ended-order-to-sales-order
+  version: 1.0.0
+spec:
+  from: ecc-prod.SalesOrder
+  to: model.SalesOrder
+  fields:
+    - { target: salesOrderRef, expression: "objectId",                   origin: human, confidence: 1.0 }
+    - { target: erpNumber,     expression: "objectId",                   origin: human, confidence: 1.0 }
+    - { target: erpSystem,     expression: "'SAP ECC'",                  origin: human, confidence: 1.0 }
+    - { target: endedAs,       expression: "ended",                      origin: human, confidence: 1.0 }
+    # changedAt is UTC (RFC 3339): when the change was made.
+    - { target: endedOn,       expression: "$substring(changedAt, 0, 10)", origin: human, confidence: 1.0 }

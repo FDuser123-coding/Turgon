@@ -4,7 +4,7 @@ apiVersion: turgon.dev/v1alpha1
 kind: ConnectorManifest
 metadata:
   name: sap-ecc
-  version: 0.5.4
+  version: 0.5.5
 spec:
   system: "SAP ECC 6.0, EHP 6-8"
   runtime: camel-java
@@ -37,6 +37,9 @@ spec:
       entity: SalesOrder
       interface: idoc-outbound
     - name: SalesOrder.Changed
+      entity: SalesOrder
+      interface: change-pointers
+    - name: SalesOrder.Ended
       entity: SalesOrder
       interface: change-pointers
     - name: Customer.Changed

@@ -67,6 +67,10 @@
         {
           "name": "SalesOrder.Created",
           "delivery": "polling"
+        },
+        {
+          "name": "SalesOrder.Ended",
+          "delivery": "polling"
         }
       ],
       "operations": [
@@ -74,7 +78,9 @@
       ],
       "flows": [
         "ecc-orders-to-erp",
-        "salesforce-won-deals-to-ecc"
+        "ecc-prod-ended-orders-to-shopify-note",
+        "salesforce-won-deals-to-ecc",
+        "shopify-store-orders-to-ecc"
       ]
     },
     {
@@ -396,6 +402,7 @@
       "flows": [
         "business-central-deleted-orders-to-shopify-note",
         "business-one-cancelled-orders-to-shopify-note",
+        "ecc-prod-ended-orders-to-shopify-note",
         "exact-online-deleted-orders-to-shopify-note",
         "netsuite-erp-closed-orders-to-shopify-note",
         "netsuite-erp-deleted-orders-to-shopify-note",
@@ -405,6 +412,7 @@
         "s4-prod-rejected-orders-to-shopify-note",
         "shopify-store-orders-to-business-central",
         "shopify-store-orders-to-business-one",
+        "shopify-store-orders-to-ecc",
         "shopify-store-orders-to-erp",
         "shopify-store-orders-to-exact-online",
         "shopify-store-orders-to-netsuite",
@@ -610,6 +618,53 @@
         "erp-db"
       ],
       "slo": "p95 5s"
+    },
+    {
+      "name": "ecc-prod-ended-orders-to-shopify-note",
+      "version": "1.0.0",
+      "description": "An SAP ECC sales order made for a Shopify order is deleted or rejected; the Shopify order's note says so.",
+      "level": "L1",
+      "deployable": true,
+      "trigger": {
+        "system": "ecc-prod",
+        "event": "SalesOrder.Ended",
+        "delivery": "polling"
+      },
+      "steps": [
+        {
+          "kind": "map",
+          "mapping": "ecc-ended-order-to-sales-order@1.0.0",
+          "from": "ecc-prod.SalesOrder",
+          "to": "model.SalesOrder",
+          "fields": 5
+        },
+        {
+          "kind": "resolve",
+          "entity": "model.SalesOrder",
+          "strategy": "exact"
+        },
+        {
+          "kind": "map",
+          "mapping": "ended-sales-order-to-shopify-note@1.0.0",
+          "from": "model.SalesOrder",
+          "to": "model.Order",
+          "fields": 2
+        },
+        {
+          "kind": "write",
+          "entity": "Order",
+          "system": "shopify-store",
+          "operation": "update-order",
+          "risk": "low",
+          "approval": "policy",
+          "simulation": "preview",
+          "compensation": "restore-order"
+        }
+      ],
+      "targets": [
+        "shopify-store"
+      ],
+      "slo": "p95 10s"
     },
     {
       "name": "exact-online-deleted-orders-to-shopify-note",
@@ -1745,6 +1800,64 @@
       ],
       "targets": [
         "business-one",
+        "shopify-store"
+      ],
+      "slo": "p95 10s"
+    },
+    {
+      "name": "shopify-store-orders-to-ecc",
+      "version": "1.0.0",
+      "description": "A Shopify order becomes an SAP ECC sales order through BAPIs; its number is added to the Shopify order as a note.",
+      "level": "L1",
+      "deployable": true,
+      "trigger": {
+        "system": "shopify-store",
+        "event": "Order.Created",
+        "delivery": "webhook"
+      },
+      "steps": [
+        {
+          "kind": "map",
+          "mapping": "shopify-rest-order-to-order@1.1.0",
+          "from": "shopify-store.Order",
+          "to": "model.SalesOrder",
+          "fields": 7
+        },
+        {
+          "kind": "resolve",
+          "entity": "model.Customer",
+          "strategy": "probabilistic"
+        },
+        {
+          "kind": "write",
+          "entity": "SalesOrder",
+          "system": "ecc-prod",
+          "operation": "create-sales-order",
+          "risk": "high",
+          "approval": "policy",
+          "simulation": "testrun",
+          "compensation": "cancel-sales-order"
+        },
+        {
+          "kind": "map",
+          "mapping": "sales-order-to-shopify-note@1.5.0",
+          "from": "model.SalesOrder",
+          "to": "model.Order",
+          "fields": 2
+        },
+        {
+          "kind": "write",
+          "entity": "Order",
+          "system": "shopify-store",
+          "operation": "update-order",
+          "risk": "low",
+          "approval": "policy",
+          "simulation": "preview",
+          "compensation": "restore-order"
+        }
+      ],
+      "targets": [
+        "ecc-prod",
         "shopify-store"
       ],
       "slo": "p95 10s"

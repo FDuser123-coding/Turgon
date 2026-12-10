@@ -58,6 +58,8 @@ spec:
         position: UpdatedDateUTC
         positionFormat: msjson
         versioned: false
+        # From when the recipe is deployed, not every invoice ever voided.
+        start: now
     operations:
       create-invoice:
         method: POST

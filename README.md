@@ -820,11 +820,14 @@ which is not a deletion.
   - The event's `filter: {status: Deleted}` keeps the deleted ones, and the cursor moves past the
     rest.
   - The receipt's `Id` alone names the event, since a receipt is deleted once.
-- **`start: now`, for any `rest` or `sap-odata` event with a time position:** the first poll
-  reads from the time the event is first polled, not from the beginning. The engine stores that
-  position as the cursor, so a restart does not move it. `SalesOrder.Closed` and
-  `SalesOrder.Deleted` on NetSuite, and `SalesOrder.Rejected` on S/4HANA, use it. Without it,
-  deploying a recipe on "orders closed" starts a run for every order ever closed.
+- **`start: now`, for any `rest`, `sap-odata` or `odoo` event with a time position:** the first
+  poll reads from the time the event is first polled, not from the beginning. The engine stores
+  that position as the cursor, so a restart does not move it. Without it, deploying a recipe on
+  "orders closed" starts a run for every order ever closed. These events use it:
+  - `SalesOrder.Closed` and `SalesOrder.Deleted` on NetSuite;
+  - `SalesOrder.Rejected` on S/4HANA;
+  - `SalesOrder.Cancelled` on Odoo, from the second it is first polled;
+  - `Invoice.Voided` on Xero.
 - **`lookback`, a new `rest` event setting:** change data capture refuses a `changedSince` more
   than 30 days back. With `lookback: 720h`, a cursor older than that is moved up to it, starting
   with the first poll's, which would otherwise ask from 1970. The API has nothing older to give.
@@ -1547,6 +1550,45 @@ config:
 
 `turgon check` reads `BDCP2` once, which proves the RFC user's table authorization
 (`S_TABU_NAM`), and names any of its fields the release lacks.
+
+#### Orders deleted or rejected in ECC: back to the Shopify order
+
+`shopify-store-orders-to-ecc` is the Shopify saga with SAP ECC as the ERP.
+- Each Shopify order becomes an ECC order through BAPIs: test run first, then approved.
+- The order's key is the purchase order number, so a retried create finds its order.
+- The order is linked to its Shopify order (write link), and its number is noted on it.
+- If the note fails, the order is deleted again.
+
+`ecc-prod-ended-orders-to-shopify-note` notes on the Shopify order when that order is deleted, or
+has every item rejected, in ECC: `ERP order 0000012000 rejected in SAP ECC on 2026-12-10`.
+
+- **The event:** `SalesOrder.Ended: { messageType: ZTURGON_ORDERS, ended: true }`.
+  - It reads the change pointers of a copy of the order message type (object class
+    `VERKBELEG`).
+  - For each change document, it reads the order's status from `VBUK` (`RFC_READ_TABLE`): no row
+    means `deleted`, `ABSTK = C` (every item rejected) means `rejected`.
+  - Other changes, such as saving or blocking an order, are read past.
+- **Read past, not read again:** the connector protocol's `Event` has a new `skip`. A poll whose
+  last changes end nothing returns one skip at their position, and the worker moves its cursor
+  there. Without it, a long run of ordinary changes would be read again on every poll.
+- **One event per order and outcome:** the event's ID is `VERKBELEG:<order>:<outcome>`, so later
+  changes to an order already rejected start no second run. Earlier changes of an order read in
+  the same poll make one event.
+- **Authorizations:** the RFC user also reads `VBUK` (`S_TABU_NAM`). `turgon check` reads it
+  once.
+- **The connector:** `sap-ecc` 0.5.5.
+- **The fake:** `sap-ecc-fake` answers `VBUK`, and has `rejectOrder` and `deleteOrder`. For demos,
+  with `TURGON_FAKE_ECC_COMMANDS` naming a file, the sidecar follows its lines `reject <order>`
+  and `delete <order>`, as a person would in VA02.
+
+Measured against a Temporal dev server, Postgres, `fakeshop` and the demo sidecar
+(`TURGON_FAKE_ECC_COMMANDS`), with `settleSeconds: 0`:
+- **The orders:** three Shopify orders became ECC orders 0000012000 to 0000012002. The changes that
+  saved them were read past, with no run started.
+- **Rejected and deleted:** 0000012000 was rejected and 0000012001 deleted. Three seconds later
+  the Shopify notes read `ERP order 0000012000 rejected in SAP ECC on 2026-12-10` and `… 0000012001
+  deleted …`.
+- **The runs:** `VERKBELEG:0000012000:rejected` and `VERKBELEG:0000012001:deleted`.
 
 In the Helm chart, `connectors.sidecars` adds a connector's container to every worker and agent pod,
 with the socket volume and `TURGON_CONNECTORS`. With the operator, its Integrations get it too.
@@ -2708,6 +2750,12 @@ the `slo.p95Latency` compiled into its spec, plus these alerts:
 - A sweep with more than `sweepPending` (50) records found gone at once. That may mean the
   source stopped answering them, a permission or filter change, rather than real deletions:
   check before the next round starts their deletion recipe.
+
+**Runbooks:** each alert carries a `runbook_url`, `<runbookBaseURL>/<alert>.md`. The pages are in
+[`docs/runbooks`](docs/runbooks/README.md), one per alert, each with what it means, its impact, how
+to investigate and what to do. `monitoring.rules.runbookBaseURL` defaults to this repository's
+copy; point it at your own to add your team's steps. The operator's per-Integration SLO rules
+carry the same link.
 
 CI checks the rules with `promtool` and tests the alerts against synthetic series
 (`deploy/helm/turgon/ci/alerts-test.yaml`).

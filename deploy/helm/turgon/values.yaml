@@ -333,6 +333,10 @@ monitoring:
     sweepFailingMinutes: 60    # a sweep failing every pass
     sweepOverdueRounds: 3      # periods since a sweep last finished a round
     sweepPending: 50           # linked records a sweep found gone at once
+    # Each alert's runbook_url is <runbookBaseURL>/<alert>.md: what it
+    # means, how to investigate and what to do (docs/runbooks). Point it at
+    # your own copy to add your team's steps.
+    runbookBaseURL: https://github.com/FDuser123-coding/Turgon/blob/main/docs/runbooks
 
 networkPolicy:
   enabled: true

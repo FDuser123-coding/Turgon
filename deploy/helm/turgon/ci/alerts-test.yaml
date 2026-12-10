@@ -22,6 +22,7 @@ tests:
         exp_alerts:
           - exp_labels: { severity: warning, workflow: shop-orders-to-erp }
             exp_annotations:
+              runbook_url: "https://github.com/FDuser123-coding/Turgon/blob/main/docs/runbooks/TurgonRecipeLatencySLO.md"
               summary: "shop-orders-to-erp: p95 run time above its 2s SLO"
               description: "95% of shop-orders-to-erp runs should finish within 2s, not counting approvals. Check the target systems' latency (turgon_write_duration_seconds) and open circuit breakers."
   # A failed compensation pages at once; a stalled poller after its window.
@@ -39,6 +40,7 @@ tests:
         exp_alerts:
           - exp_labels: { severity: critical, workflow: w }
             exp_annotations:
+              runbook_url: "https://github.com/FDuser123-coding/Turgon/blob/main/docs/runbooks/TurgonCompensationFailed.md"
               summary: "w: a saga could not undo its writes"
               description: "A run failed and at least one compensation failed too, so a target system holds a partial result. An operator must act; the run's notification lists the writes."
       - eval_time: 10m
@@ -49,6 +51,7 @@ tests:
         exp_alerts:
           - exp_labels: { severity: warning, workflow: w }
             exp_annotations:
+              runbook_url: "https://github.com/FDuser123-coding/Turgon/blob/main/docs/runbooks/TurgonPollingStalled.md"
               summary: "w: its source has not been polled successfully for 15 minutes"
               description: "Events are not being read. turgon_poll_errors_total and the worker's log say why; `turgon check` explains connection problems."
       - eval_time: 3m
@@ -59,6 +62,7 @@ tests:
         exp_alerts:
           - exp_labels: { severity: warning, target: erp-db }
             exp_annotations:
+              runbook_url: "https://github.com/FDuser123-coding/Turgon/blob/main/docs/runbooks/TurgonCircuitOpen.md"
               summary: "erp-db: writes are refused after repeated failures"
               description: "The target failed repeatedly; the breaker retries after its cooldown. Check the system's health and turgon_writes_total{status=\"failed\"}."
   # Few failures are noise; many are an alert.
@@ -74,6 +78,7 @@ tests:
         exp_alerts:
           - exp_labels: { severity: warning, workflow: w }
             exp_annotations:
+              runbook_url: "https://github.com/FDuser123-coding/Turgon/blob/main/docs/runbooks/TurgonRunsFailing.md"
               summary: "w: more than 5% of runs failed in the last hour"
               description: "See the failed runs in the console; turgon_runs_finished_total's reason label says why."
   # A change capture slot whose worker stopped holds ever more log.
@@ -90,6 +95,7 @@ tests:
         exp_alerts:
           - exp_labels: { severity: warning, slot: turgon_order_placed }
             exp_annotations:
+              runbook_url: "https://github.com/FDuser123-coding/Turgon/blob/main/docs/runbooks/TurgonChangeCaptureRetainingWAL.md"
               summary: "turgon_order_placed: the source database keeps more than 4096 MiB of write-ahead log for change capture"
               description: "The slot advances only as events are dispatched. Workers stopped or failing to start runs make the database keep its log until the disk fills; max_slot_wal_keep_size bounds it. A slot no longer used should be dropped."
   # A sweep that worked for half an hour, then failed every pass (the
@@ -122,6 +128,7 @@ tests:
         exp_alerts:
           - exp_labels: { severity: warning, workflow: failing }
             exp_annotations:
+              runbook_url: "https://github.com/FDuser123-coding/Turgon/blob/main/docs/runbooks/TurgonSweepFailing.md"
               summary: "failing: its sweep has failed every pass for over 60 minutes"
               description: "Deletions the source does not report go unnoticed meanwhile. The console's Runs page and `turgon sweeps` show the last error; the sweep retries every 10 minutes from where it stopped."
       - eval_time: 3h
@@ -132,6 +139,7 @@ tests:
         exp_alerts:
           - exp_labels: { severity: warning, workflow: overdue }
             exp_annotations:
+              runbook_url: "https://github.com/FDuser123-coding/Turgon/blob/main/docs/runbooks/TurgonSweepOverdue.md"
               summary: "overdue: its sweep has not finished a round in 3 periods"
               description: "Rounds are paced at 10 batches a pass, so a large set of linked records takes several passes; one never finishing means passes fail or the dispatcher stopped. See turgon_sweep_passes_total and the worker's log."
       - eval_time: 20m
@@ -142,5 +150,6 @@ tests:
         exp_alerts:
           - exp_labels: { severity: warning, workflow: wide }
             exp_annotations:
+              runbook_url: "https://github.com/FDuser123-coding/Turgon/blob/main/docs/runbooks/TurgonSweepManyPending.md"
               summary: "wide: its sweep found more than 50 linked records gone"
               description: "They start their deletion recipe if the next round still finds them gone. So many at once may mean the source stopped answering them (a permission or filter change) rather than real deletions: check before the next round, and stop the recipe if need be."

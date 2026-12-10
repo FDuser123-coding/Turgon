@@ -343,7 +343,8 @@ final class EccEndpoint extends CamelEndpoint {
     /** RFC_READ_TABLE may read BDCP2, which has the fields the connector reads. */
     private List<CheckResult> checkChangePointers() {
         String events = String.join(", ", cfg.changePointers().events().keySet());
-        String fix = "Grant the RFC user S_RFC for function group SDTX (RFC_READ_TABLE) and S_TABU_NAM for table BDCP2.";
+        String fix = "Grant the RFC user S_RFC for function group SDTX (RFC_READ_TABLE) and S_TABU_NAM for table BDCP2"
+                + (cfg.changePointers().events().values().stream().anyMatch(EccConfig.ChangePointerEvent::ended) ? " and VBUK." : ".");
         try {
             if (!rfc.exists("RFC_READ_TABLE")) {
                 return List.of(CheckResult.fail("RFC_READ_TABLE", "not found", fix));
@@ -361,7 +362,11 @@ final class EccEndpoint extends CamelEndpoint {
                 // A one-row read proves the table authorization, which S_RFC alone does not.
                 ChangePointers probe = new ChangePointers(rfc, new EccConfig.ChangePointerConfig(1, 0, Map.of()), java.time.Instant::now);
                 probe.complete(e.getValue().messageType(), Long.MAX_VALUE / 2);
+                if (e.getValue().ended()) {
+                    probe.ended("0"); // reads VBUK, the orders' status
+                }
                 out.add(CheckResult.pass("change pointers", e.getKey() + " from message type " + e.getValue().messageType()
+                        + (e.getValue().ended() ? ", orders deleted or rejected (VBUK)" : "")
                         + " (activate it in BD61 and BD50, its fields in BD52)"));
             }
             return out;

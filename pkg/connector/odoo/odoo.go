@@ -75,6 +75,10 @@ type Event struct {
 	// this event for each one deleted (unlinked) in Odoo, which the event's
 	// own search can no longer find (see Sweep).
 	Sweep *Sweep `json:"sweep,omitempty"`
+	// Start "now" makes the first poll read from the time the event is
+	// first polled, not from the beginning: for an event such as "orders
+	// cancelled", whose history would start a run per order ever cancelled.
+	Start string `json:"start,omitempty"`
 }
 
 // Sweep checks which linked records of the event's model still exist.
@@ -156,6 +160,9 @@ func (c Config) validate() error {
 		}
 		if err := checkDomain(e.Domain); err != nil {
 			return fmt.Errorf("event %s: %w", name, err)
+		}
+		if e.Start != "" && e.Start != "now" {
+			return fmt.Errorf("event %s: start must be now, or none", name)
 		}
 		if sw := e.Sweep; sw != nil {
 			if d, err := time.ParseDuration(sw.Every); err != nil || d < time.Minute || sw.Entity == "" || sw.Batch < 0 || sw.Batch > 1000 {
@@ -324,6 +331,7 @@ type FieldInfo struct {
 var (
 	_ connector.Instance   = (*Conn)(nil)
 	_ connector.Source     = (*Conn)(nil)
+	_ connector.Starter    = (*Conn)(nil)
 	_ connector.Checker    = (*Conn)(nil)
 	_ connector.Discoverer = (*Conn)(nil)
 	_ writeguard.Confirmer = (*Conn)(nil)
@@ -467,6 +475,16 @@ func cursor(after int64) (time.Time, int64) {
 		return time.UnixMilli(after).UTC().Truncate(time.Second), 1<<idBits - 1
 	}
 	return time.Unix(after>>idBits, 0).UTC(), after & (1<<idBits - 1)
+}
+
+// StartPosition is where an event with start: now begins: records
+// written from the second it is first polled on.
+func (c *Conn) StartPosition(event string, now time.Time) (int64, bool) {
+	e, ok := c.cfg.Events[event]
+	if !ok || e.Start != "now" {
+		return 0, false
+	}
+	return position(now.UTC().Truncate(time.Second), 0), true
 }
 
 // Poll returns records changed after the position, in change order: after

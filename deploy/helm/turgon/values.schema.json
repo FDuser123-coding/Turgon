@@ -163,7 +163,8 @@
             "cdcRetainedWALMiB": { "type": "integer", "minimum": 1 },
             "sweepFailingMinutes": { "type": "integer", "minimum": 1 },
             "sweepOverdueRounds": { "type": "integer", "minimum": 2 },
-            "sweepPending": { "type": "integer", "minimum": 1 }
+            "sweepPending": { "type": "integer", "minimum": 1 },
+            "runbookBaseURL": { "type": "string", "pattern": "^https?://" }
           }
         }
       }

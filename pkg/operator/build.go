@@ -248,6 +248,11 @@ func MutateIngress(ing *networkingv1.Ingress, in *turgonv1.Integration, paths []
 	}
 }
 
+// RunbookBaseURL is where the alerts' runbooks are, as the chart's
+// monitoring.rules.runbookBaseURL defaults to: each alert's is
+// <RunbookBaseURL>/<alert>.md.
+const RunbookBaseURL = "https://github.com/FDuser123-coding/Turgon/blob/main/docs/runbooks"
+
 // SLORuleName names an Integration's PrometheusRule.
 func SLORuleName(in *turgonv1.Integration) string { return in.Name + "-slo" }
 
@@ -270,6 +275,7 @@ func SLORules(s *compiler.RuntimeSpec) []any {
 				"summary": fmt.Sprintf("%s: p95 run time above its %s SLO", m.Workflow, m.Target),
 				"description": fmt.Sprintf("95%% of %s runs should finish within %s, not counting approvals. "+
 					"Check the target systems' latency (turgon_write_duration_seconds) and open circuit breakers.", m.Workflow, m.Target),
+				"runbook_url": RunbookBaseURL + "/TurgonRecipeLatencySLO.md",
 			},
 		})
 	}

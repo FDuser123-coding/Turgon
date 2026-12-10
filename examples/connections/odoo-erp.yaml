@@ -37,6 +37,8 @@ spec:
         model: sale.order
         domain: [[state, "=", cancel]]
         fields: [name, client_order_ref, state]
+        # From when the recipe is deployed, not every order ever cancelled.
+        start: now
         # An order deleted in Odoo (cancelled and deleted before a poll
         # read it, or deleted as a quotation) is gone from the search above.
         # Every 6 hours the orders Turgon linked are looked up; one gone

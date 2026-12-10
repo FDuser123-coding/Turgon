@@ -239,7 +239,7 @@ public final class ConnectorService extends ConnectorGrpc.ConnectorImplBase {
             var b = PollResponse.newBuilder();
             for (Event e : instance(req.getInstance()).poll(req.getEvent(), req.getAfter(), req.getLimit())) {
                 b.addEvents(dev.turgon.connector.v1.Event.newBuilder().setId(e.id()).setPosition(e.position())
-                        .setName(e.name()).setPayload(bytes(e.payload())));
+                        .setName(e.name()).setPayload(bytes(e.payload())).setSkip(e.skip()));
             }
             return b.build();
         });

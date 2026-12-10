@@ -39,6 +39,12 @@ import java.util.function.Supplier;
  *  "changes": [{"table": "KNA1", "key": "1000000001000", "field": "NAME1", "kind": "U"}],
  *  "record": {...the object as get-customer reads it, null once deleted}}
  * </pre>
+ *
+ * <p>An event with {@code ended} is about sales orders (object class VERKBELEG): a change makes it
+ * only if it leaves the order deleted (no longer in VBUK) or rejected (VBUK-ABSTK C, every item
+ * rejected), with {@code "ended": "deleted"} or {@code "rejected"}. Its ID is the order's and the
+ * state's ({@code VERKBELEG:0000012000:rejected}), so later changes of an order already rejected
+ * start no second run. Other changes are read past (a skip), so they are not read again.
  */
 final class ChangePointers {
     static final String TABLE = "BDCP2";
@@ -75,6 +81,7 @@ final class ChangePointers {
         Instant settled = clock.get().minusSeconds(cfg.settleSeconds());
         List<Event> out = new ArrayList<>();
         int i = 0;
+        Long skipped = null; // the last group read past since the last event
         while (i < ps.size() && out.size() < limit) {
             Pointer first = ps.get(i);
             if (first.created().isAfter(settled)) {
@@ -84,10 +91,72 @@ final class ChangePointers {
             while (j < ps.size() && same(first, ps.get(j)) && !ps.get(j).created().isAfter(settled)) {
                 j++;
             }
-            out.add(event(event, ev, ps.subList(i, j), reader));
+            List<Pointer> group = ps.subList(i, j);
             i = j;
+            if (ev.ended()) {
+                String state = ended(first.objectId());
+                if (state.isEmpty()) {
+                    skipped = group.getLast().number();
+                    continue;
+                }
+                Event e = endedEvent(event, ev, group, state);
+                // Earlier changes of an order read in the same poll end the same
+                // way (it is deleted now): one event, at the latest of them.
+                out.removeIf(o -> o.id().equals(e.id()));
+                out.add(e);
+            } else {
+                out.add(event(event, ev, group, reader));
+            }
+            skipped = null;
+        }
+        if (skipped != null && out.size() < limit) {
+            out.add(Event.skipTo(skipped, event)); // read past: not read again
         }
         return out;
+    }
+
+    /**
+     * How a sales order stands: "deleted" if VBUK has no row for it, "rejected" if its overall
+     * rejection status (ABSTK) is C, "" otherwise.
+     */
+    String ended(String order) throws Exception {
+        if (!order.matches("[0-9A-Z]{1,10}")) {
+            return "";
+        }
+        Map<String, Object> params = new LinkedHashMap<>();
+        params.put("QUERY_TABLE", "VBUK");
+        params.put("DELIMITER", "");
+        params.put("ROWCOUNT", "1");
+        params.put("OPTIONS", List.of(Map.of("TEXT", "VBELN = '" + order + "'")));
+        params.put("FIELDS", List.of(Map.of("FIELDNAME", "VBELN"), Map.of("FIELDNAME", "ABSTK")));
+        Map<String, Object> r = rfc.call("RFC_READ_TABLE", params);
+        List<Map<String, String>> rows = Rfc.table(r, "DATA");
+        if (rows.isEmpty()) {
+            return "deleted";
+        }
+        int at = 0, len = 1;
+        for (Map<String, String> f : Rfc.table(r, "FIELDS")) {
+            if ("ABSTK".equals(f.get("FIELDNAME").trim())) {
+                at = Integer.parseInt(f.get("OFFSET").trim());
+                len = Integer.parseInt(f.get("LENGTH").trim());
+            }
+        }
+        String wa = rows.getFirst().getOrDefault("WA", "");
+        String abstk = at < wa.length() ? wa.substring(at, Math.min(wa.length(), at + len)).trim() : "";
+        return "C".equals(abstk) ? "rejected" : "";
+    }
+
+    private Event endedEvent(String name, EccConfig.ChangePointerEvent ev, List<Pointer> group, String state) {
+        Pointer first = group.getFirst(), last = group.getLast();
+        ObjectNode p = JSON.createObjectNode();
+        p.put("messageType", ev.messageType());
+        p.put("objectClass", first.objectClass());
+        p.put("objectId", first.objectId());
+        p.put("changeNumber", first.changeNumber());
+        p.put("changedAt", first.created().toString());
+        p.put("user", first.user());
+        p.put("ended", state);
+        return new Event(first.objectClass() + ":" + first.objectId() + ":" + state, last.number(), name, p);
     }
 
     private static boolean same(Pointer a, Pointer b) {

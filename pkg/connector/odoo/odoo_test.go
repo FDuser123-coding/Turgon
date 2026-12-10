@@ -441,3 +441,43 @@ func TestOdooSweepReportsDeletedOrders(t *testing.T) {
 		t.Fatalf("a sweep every 10s: %v", err)
 	}
 }
+
+// SalesOrder.Cancelled starts at its first poll (start: now): an order
+// cancelled before then is not read, one cancelled after is.
+func TestOdooStartNow(t *testing.T) {
+	fake, c := newOdoo(t)
+	ctx := context.Background()
+	clock := time.Now().Add(-10 * time.Minute)
+	fake.StartAt(1, func() time.Time { return clock })
+	var ids []int64
+	for _, key := range []string{"SHOPIFY-1", "SHOPIFY-2"} {
+		res, err := c.Commit(ctx, "create-sales-order", key, json.RawMessage(strings.Replace(order, "SHOPIFY-1", key, 1)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var r struct{ ID int64 }
+		_ = json.Unmarshal(res, &r)
+		ids = append(ids, r.ID)
+	}
+	fake.SetState(ids[0], "cancel") // before the first poll
+	clock = clock.Add(2 * time.Minute)
+	start, ok := c.StartPosition("SalesOrder.Cancelled", clock.Add(-time.Minute))
+	if !ok {
+		t.Fatal("no start position")
+	}
+	if _, ok := c.StartPosition("SalesOrder.Changed", clock); ok {
+		t.Fatal("SalesOrder.Changed starts now")
+	}
+	fake.SetState(ids[1], "cancel") // after
+	evs, err := c.Poll(ctx, "SalesOrder.Cancelled", start, 10)
+	if err != nil || len(evs) != 1 || !strings.HasPrefix(evs[0].ID, fmt.Sprint(ids[1])+"@") {
+		t.Fatalf("after the start: %+v, %v", evs, err)
+	}
+	cfg := exampleConfig(t, fake.URL())
+	e := cfg.Events["SalesOrder.Cancelled"]
+	e.Start = "tomorrow"
+	cfg.Events["SalesOrder.Cancelled"] = e
+	if _, err := odoo.New(cfg, "key-123", http.DefaultClient); err == nil || !strings.Contains(err.Error(), "start must be now") {
+		t.Fatalf("a bad start: %v", err)
+	}
+}
