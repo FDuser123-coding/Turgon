@@ -1889,6 +1889,94 @@ Measured end to end the same way (Temporal 1.28 dev server, sidecar and fake, a 
 - **Compensation:** with `/fake/reject-update` set for a second order, Shopify refused the note,
   and the saga cancelled that ERP order (`status = cancelled`). Temporal shows that run as failed.
 
+### Magento and Salesforce Commerce Cloud: more shops, the same sagas
+
+Orders from Magento 2 (Adobe Commerce) and Salesforce Commerce Cloud run the same sagas as
+Shopify's: mapped to a sales order, the customer matched, written to the ERP with a dry run and
+approval, and a note written back on the shop's order with the ERP's number.
+
+- **Magento** (`examples/connections/magento-store.yaml`): the REST API with an integration's
+  bearer token. Orders are polled with `searchCriteria` after the last `entity_id`; the note is
+  an order comment, withdrawn if a later write fails.
+- **Commerce Cloud** (`examples/connections/commerce-cloud-store.yaml`): the OCAPI Data API,
+  signed in through Account Manager (client credentials). Orders are searched by creation date;
+  the note is an order note, deleted by its ID if a later write fails.
+
+Recipes: `magento-store-orders-to-netsuite`, `commerce-cloud-orders-to-netsuite` and
+`magento-store-orders-to-ibmi`. The rest connector's operations take `withParams`: a write
+whose system answers with a bare value (Magento's `true`) hands its undo the request's
+parameters as well, so the undo knows which order it was. Both are tested against fakes
+(`go run ./internal/tools/fakemagento`, `./internal/tools/fakesfcc`), not yet real stores.
+
+### Dynamics NAV and AX 2012: on-premise Dynamics
+
+- **NAV** (2017 and later, `examples/connections/dynamics-nav.yaml`): the OData V4 web
+  services a NAV server publishes, with the service user's basic credentials. A sales order is
+  created with its lines in one deep insert, found again by `External_Document_No` on a retry,
+  and deleted by its key (with `If-Match`) to undo it. Recipe: `shopify-store-orders-to-dynamics-nav`.
+- **AX 2012** (`examples/connections/dynamics-ax-prod.yaml`): the AIF `SalesOrderService`
+  over SOAP, from the Camel/Java `dynamics-ax` connector (`connectors/dynamics-ax`). A create
+  first looks for an order with the same `PurchOrderFormNum` (the idempotency key, at most 20
+  characters); an AIF fault comes back as a refusal with AX's infolog. Recipe:
+  `shopify-store-orders-to-dynamics-ax`.
+
+Both are tested against fakes (`connectors/dynamics-ax-fake` for AIF), not yet real servers.
+
+### Mainframes: z/OS CICS and IBM i programs, called with their copybooks
+
+The Camel/Java `mainframe` connector (`connectors/mainframe`, `examples/connectors/mainframe.yaml`)
+calls COBOL and RPG programs with the records their copybooks describe. Each connection names
+its programs and pastes their copybooks as they sit in the PDS or source file: the connector
+encodes each record in EBCDIC (the connection's code page: IBM037, IBM280 Italian...), with
+zoned and packed (COMP-3) decimals, binary (COMP), `OCCURS` and `REDEFINES`.
+
+- **z/OS** (`examples/connections/zos-cics.yaml`): CICS programs through IBM MQ's DPL bridge
+  (the program name, then its COMMAREA), the reply correlated by message ID. IMS transactions go
+  through the OTMA bridge the same way.
+- **IBM i** (`examples/connections/ibmi-erp.yaml`): a data queue pair. Turgon puts a 16-byte
+  correlation key, the 10-character program name and the record on the request queue; a
+  dispatcher job on IBM i calls the program and answers on the keyed reply queue.
+
+A write's idempotency key goes into the program's `keyField` (the program must find an order it
+already made with it), a read's ID into its `idField`, and the program's return code maps to
+success, refusal (with its message field) or not found. IBM MQ's Jakarta Messaging classes and
+JTOpen (jt400) are IBM's to license and are mounted into the sidecar. For tests and demos,
+`TURGON_MAINFRAME_TRANSPORT=fake` swaps the transport for a fake mainframe
+(`connectors/mainframe-fake`). Recipes: `shopify-store-orders-to-zos-cics` and
+`magento-store-orders-to-ibmi`. Changes to Db2 tables are read by change capture (Debezium).
+
+### Legacy code: from source to a draft connection, or to a connector
+
+`turgon legacy` reads legacy source and drafts how Turgon connects to it. Everything it writes
+is a draft for a person.
+
+```sh
+# Programs and copybooks in, a mainframe connection, mappings and a report out.
+turgon legacy analyze ./src --system zos-orders --transport mq --out drafts
+# With Claude naming the operations and drafting mappings (origin ai: they wait for review).
+turgon legacy analyze ./src --system zos-orders --out drafts --ai
+# A program no transport can call: its logic as a Java connector module, with tests.
+turgon legacy translate ./src --program PRICECALC --out connectors/legacy-pricecalc --ai
+```
+
+- **analyze** reads COBOL programs (`.cbl`), copy members (`.cpy`), SQL DDL and RPG. For each
+  program it finds its interface record (the LINKAGE SECTION, `COPY` members resolved), whether
+  it is called by CICS or by `CALL`, whether it writes, the tables it uses, and the fields that
+  look like its key, ID and return code. It drafts a `mainframe` connection for the programs a
+  transport can call, with their own copybooks, and `REPORT.md`: batch programs, programs whose
+  names are too long for CICS (8 characters) or IBM i (10), writes with no field to find a retry
+  by, and tables with their keys for change capture.
+- **translate** writes a connector module: the program's record (its copybook, checked by the
+  mainframe connector's codec), its logic in `Program.run`, JUnit cases and `REVIEW.md`, a
+  checklist for the reviewer. Without `--ai` the logic stays as a comment to translate by hand.
+  Nothing is deployed: a person reviews it, adds it to `connectors/settings.gradle.kts` and
+  builds it. `connectors/legacy-pricecalc` is what it writes for the sample program in
+  `pkg/legacy/testdata`, built and tested in CI.
+- **`--ai`** sends the programs' source to the Claude API (Claude Opus 5.5) with the
+  environment's credentials (`ant auth login`, or `ANTHROPIC_API_KEY`). Its answers come through
+  a tool with a strict schema; mappings it proposes carry origin `ai`, so the verifier queues
+  them for review; translations list what they could not follow.
+
 ### Webhooks: events in seconds, polling as the safety net
 
 Turgon runs next to the customer's systems, often where nothing may connect in, so events are
@@ -2213,34 +2301,28 @@ as JSON, signed `Turgon-Signature: t=…,v1=<HMAC-SHA256 of "t.body">`). `--cons
 
 ### Console
 
-`turgon console` serves the web console. Its home page, **Integrations**, maps what is connected
-to what, drawn from `--catalog`:
+`turgon console` serves the web console: a sidebar groups its pages by task (operate, build,
+govern), and becomes a bar across the top on a phone. Its home, **Overview**, says what needs a
+person:
 
-- a map of the systems that send events, linked through Turgon to the systems it writes to;
-- each flow step by step: the event and how it arrives (webhook, polling, outbox, change capture
-  or subscription), the customer match, and each write with its risk, dry run, approval and undo;
-- the flow's live runs, approvals waiting and failures;
-- with `--prometheus-url`, the flow's alerts pending or firing, each with its runbook (see
-  "Alerts in the console" under monitoring).
+- counts of approvals waiting, failed runs, alerts firing and records to link;
+- **Up next**: each of those, with the action beside it (review, open, runbook, link);
+- every recipe with its health (needs attention, healthy, not run yet), filterable.
 
+Each recipe has a page (`/recipes/<name>`): its alerts first, with their runbooks and, for an
+operator, a silence; its last 24 hours; what it does, a plain sentence per step; its steps in
+detail (the event and how it arrives, the customer match, each write with its risk, dry run,
+approval and undo); and its recent runs.
+
+**Recipes and systems** maps what is connected to what, drawn from `--catalog`: the systems that
+send events, linked through Turgon to those it writes to, every recipe's steps and live runs,
+and with `--prometheus-url` its alerts (see "Alerts in the console" under monitoring).
 `turgon integrations -c <catalog>` prints the same map in a terminal.
 
 The other pages are:
 
-- the approval queue: each pending write with its dry-run preview, the reasons policy asked for
-  a person, and approve or reject with a note that goes into the audit log;
-- the data-steward queue;
-- runs, with their writes and failures. A write the system refused names the fields it said were
-  missing (`The system requires tags, which the write did not send`), with what to do next;
-- **skipped runs**, marked on that list with why they wrote nothing (`02-resolve: a SalesOrder
-  from odoo-erp without a cross-reference`):
-  - the page counts them among the runs it shows and can list only those (`?skipped=1`);
-  - `turgon runs` prints the same list in a terminal, and `turgon runs --skipped` only the skipped
-    runs, with their count;
-- the audit logs, with live chain verification;
-- verifier reports for the catalog, including the mapping review queue;
-- the metadata graph, with what each system holds and what changed (see `turgon discover`).
-
+- the approval queue, beside the request chosen: why it waits for a person first, its dry-run
+  preview, and approve or reject with a note that goes into the audit log;
 ```sh
 make console build                  # builds the React app and embeds it in bin/turgon
 bin/turgon console -c examples --audit-log turgon-audit.jsonl --dev-user you@example.com
@@ -3114,9 +3196,10 @@ Postgres, envtest and the race detector, `govulncheck`, and a restore drill.
 | `pkg/connector` | §7.1 | Runtime connector interfaces, registry, secret resolution; `postgres/` is the native Postgres connector (outbox and change capture events, rollback dry-runs, idempotent writes); `salesforce/` reads by SOQL and the Bulk API 2.0, and subscribes over the Pub/Sub API (`pubsub/`: the gRPC wire protocol); `debezium/` consumes Debezium change events from Kafka |
 | `pkg/secrets` | §9 | Secret references resolved from OpenBao or HashiCorp Vault (KV v2), signing in with Kubernetes service accounts, AppRoles or tokens; or from AWS Secrets Manager, Azure Key Vault and Google Secret Manager with the platform's workload identity |
 | `pkg/connector/odoo` | §7.1 | Odoo 19+ through the JSON-2 API: creates with one2many lines, found again by a reference field on retry, dry-run with `onchange`, cancelled or unlinked as a saga's undo; `search_read` polling on `write_date`; values converted by `fields_get` types; check and discovery from `fields_get`; `odootest/` fakes the API |
-| `pkg/connector/rest` | §7.1 | Generic HTTP JSON API connector configured per connection: cursor-polled list or search events (ascending, or newest-first paged back to the cursor), also received as signed webhooks (Stripe, Shopify, generic HMAC), reads, templated JSON or form-encoded writes, captured updates with preview, confirmation and restore; bearer, API-key header, basic and OAuth 2.0 client-credentials auth; `shoptest/`, `stripetest/` and `hubspottest/` fake the Shopify Admin, Stripe and HubSpot CRM APIs |
+| `pkg/connector/rest` | §7.1 | Generic HTTP JSON API connector configured per connection: cursor-polled list or search events (ascending, or newest-first paged back to the cursor), also received as signed webhooks (Stripe, Shopify, generic HMAC), reads, templated JSON or form-encoded writes, captured updates with preview, confirmation and restore; bearer, API-key header, basic and OAuth 2.0 client-credentials auth; `shoptest/`, `stripetest/`, `hubspottest/`, `magentotest/`, `sfcctest/` and `navtest/` fake the Shopify Admin, Stripe, HubSpot CRM, Magento, Commerce Cloud and Dynamics NAV APIs |
 | `pkg/connector/remote`, `proto/` | §7.1 | The connector protocol (gRPC) and its Go client: connectors running in a sidecar, configured per endpoint with resolved secrets, reconfigured after a sidecar restart |
-| `connectors/` | §7.1 | Camel/Java connectors: `sdk` (the protocol's server, Camel routes per operation), `sap-ecc` (BAPIs over RFC through SAP JCo), `sap-ecc-fake` (an in-memory ECC), `powerbi-export` (Power BI push datasets as an Entra service principal), `powerbi-fake` (a fake Entra and Power BI), `shopify` (the GraphQL Admin API), `shopify-fake` (a fake store), `stripe` (invoices and paid-invoice events), `stripe-fake` (a fake account) |
+| `connectors/` | §7.1 | Camel/Java connectors: `sdk` (the protocol's server, Camel routes per operation), `sap-ecc` (BAPIs over RFC through SAP JCo), `sap-ecc-fake` (an in-memory ECC), `powerbi-export` (Power BI push datasets as an Entra service principal), `powerbi-fake` (a fake Entra and Power BI), `shopify` (the GraphQL Admin API), `shopify-fake` (a fake store), `stripe` (invoices and paid-invoice events), `stripe-fake` (a fake account), `dynamics-ax` (AX 2012 through AIF SOAP), `dynamics-ax-fake`, `mainframe` (CICS, IMS and IBM i programs with copybook records, over MQ or data queues), `mainframe-fake`, `legacy-pricecalc` (a module `turgon legacy translate` writes) |
+| `pkg/legacy` | §7.1, §7.4 | `turgon legacy`: reads COBOL, copybooks, SQL DDL and RPG; drafts mainframe connections, mappings (origin `ai`, with Claude) and a report; translates programs into Java connector modules for review |
 | `pkg/connector/salesforce` | §7.1, §13 | Native Salesforce connector: OAuth JWT bearer or client credentials, SOQL polling on `SystemModstamp`, updates that record previous values, restore for compensation; `sftest/` is a fake org for tests |
 | `pkg/store/pgstore` | §7.2, §7.3, §8 | Turgon's state in Postgres: idempotency records with leases, source cursors, identity cross-references, the webhook inbox, metadata snapshots |
 | `pkg/meta` | §7.2 | The metadata graph: catalogs of what each system holds, their digests, drift between snapshots, and what uses each field |
@@ -3127,7 +3210,7 @@ Postgres, envtest and the race detector, `govulncheck`, and a restore drill.
 | `pkg/console` | §7.2, §7.3, §12 | Console API (runs and retries, approvals, the data-steward queue, audit, catalog, the metadata graph), OpenID Connect sign-in or proxy authentication, embedded web app |
 | `console/` | §12 | The web console: React + TypeScript, built with Vite |
 | `deploy/` | §9, §11 | Helm chart, Flux example, Kyverno signature policy, Troubleshoot preflight spec |
-| `cmd/turgon` | §12 CLI | `validate`, `verify`, `compile`, `audit verify`, `run`, `pending`, `approve`, `retry`, `xref set`, `secrets`, `console`, `check`, `discover`, `mcp`, `gateway-config` |
+| `cmd/turgon` | §12 CLI | `validate`, `verify`, `compile`, `audit verify`, `run`, `pending`, `approve`, `retry`, `xref set`, `secrets`, `console`, `check`, `discover`, `mcp`, `gateway-config`, `legacy analyze`, `legacy translate` |
 | `pkg/plugin` | §18.4 | Logic plugin host: wazero sandbox speaking the Canonical ABI of `turgon:stack/logic-plugin` 0.1.0 and 0.2.0; `runner/` enforces grants, reads through the write guard, proposes governed writes, makes HTTP requests with host-inserted secrets, delivers events between plugins and audits each invocation |
 | `pkg/netguard` | §9 | Keeps requests Turgon makes for others (A2A push notifications, plugins' HTTP) on public addresses |
 | `wit/turgon-stack.wit` | §18.4 | Host interface for Wasm plugins (0.2.0; `wit/0.1.0/` keeps the first version) |
@@ -3246,7 +3329,11 @@ sampled, so a field becoming required is seen only once a write has been refused
 next discovery then warns every flow that creates those records. Debezium topics in JSON Schema and Protobuf are
 tested with records built as Confluent's converters build them, not yet against Kafka Connect itself
 (Avro was). Managed subscriptions are tested against the fake org's Pub/Sub
-and Tooling APIs, not yet against a real org. The Camel/Java connectors are SAP ECC, Power BI, Shopify and Stripe. SAP ECC is
+and Tooling APIs, not yet against a real org. The Camel/Java connectors are SAP ECC, Power BI, Shopify, Stripe, Dynamics AX and mainframe.
+Magento, Commerce Cloud, Dynamics NAV, Dynamics AX and the mainframe transports (MQ's DPL bridge,
+IBM i data queues) are tested against fakes, not yet real systems. `turgon legacy --ai` is tested
+against a stand-in Messages API, not yet with Claude itself; its analysis reads COBOL and copybooks
+in depth, RPG and PL/I only on the surface. SAP ECC is
 tested against a fake ECC and a JCo stand-in, not yet against a real SAP system or gateway. It reads
 IDocs as SAP pushes them and polls change pointers through `RFC_READ_TABLE`. Power BI is tested against a fake Entra and push
 dataset API, not yet against a real tenant; it creates push datasets and missing tables, and with
