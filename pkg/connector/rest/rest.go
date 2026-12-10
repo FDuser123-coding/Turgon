@@ -235,6 +235,11 @@ type Operation struct {
 	// that can neither upsert by an external ID nor take an idempotency
 	// key (Business Central): the create is sent only when it lists none.
 	Existing *Existing `json:"existing,omitempty"`
+	// WithParams returns the result as {"request", "params", "response"}:
+	// the path params beside the API's answer, for an undo whose path needs
+	// both (a note's order and its own ID: /orders/{{params.orderId}}/
+	// notes/{{response.id}}).
+	WithParams bool `json:"withParams,omitempty"`
 }
 
 // Existing is a list request whose path and params may use the payload's
@@ -1483,6 +1488,11 @@ func (c *Conn) Commit(ctx context.Context, name, key string, payload json.RawMes
 		return json.Marshal(map[string]any{"restored": params, "response": result})
 	case result == nil:
 		return json.Marshal(map[string]any{"request": op.Method + " " + path, "params": params})
+	}
+	if _, object := result.(map[string]any); !object || op.WithParams {
+		// A bare answer (Magento's true) names nothing: keep the request's
+		// path params beside it, which an undo needs.
+		return json.Marshal(map[string]any{"request": op.Method + " " + path, "params": params, "response": result})
 	}
 	return json.Marshal(result)
 }

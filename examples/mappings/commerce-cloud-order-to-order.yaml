@@ -1,0 +1,23 @@
+# A Salesforce Commerce Cloud order (an order_search hit, {"data": order})
+# as a sales order: its order_no is the shop order the ERP's order is
+# linked to and noted on.
+apiVersion: turgon.dev/v1alpha1
+kind: Mapping
+metadata:
+  name: commerce-cloud-order-to-order
+  version: 1.0.0
+spec:
+  from: commerce-cloud-store.Order
+  to: model.SalesOrder
+  fields:
+    - { target: externalId,  expression: "'SFCC-' & data.order_no",                   origin: human,     confidence: 1.0 }
+    - { target: shopOrderId, expression: "data.order_no",                             origin: human,     confidence: 1.0 }
+    - { target: shopName,    expression: "'Commerce Cloud'",                          origin: human,     confidence: 1.0 }
+    - { target: customerRef, expression: "$lowercase(data.customer_info.email)",      origin: human,     confidence: 0.99 }
+    - { target: orderDate,   expression: "$substring(data.creation_date, 0, 10)",     origin: certified, confidence: 0.99 }
+    - { target: netValue,    expression: "$number(data.product_sub_total)",           origin: certified, confidence: 0.99 }
+    - { target: currency,    expression: "$uppercase(data.currency)",                 origin: certified, confidence: 0.99 }
+    - target: lines
+      expression: "data.product_items.{ 'material': product_id, 'quantity': quantity, 'price': base_price }[]"
+      origin: human
+      confidence: 0.98

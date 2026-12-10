@@ -1,0 +1,14 @@
+       IDENTIFICATION DIVISION.
+       PROGRAM-ID. CUSTINQ.
+       DATA DIVISION.
+       LINKAGE SECTION.
+       01  DFHCOMMAREA.
+           05  CUST-NO            PIC 9(8).
+           05  CUST-NAME          PIC X(40).
+           05  CREDIT-LIMIT       PIC S9(9)V99 COMP-3.
+           05  RETURN-CODE        PIC XX.
+           05  RETURN-MSG         PIC X(60).
+       PROCEDURE DIVISION.
+           EXEC SQL SELECT NAME, CREDIT INTO :CUST-NAME, :CREDIT-LIMIT
+                FROM CUSTOMERS WHERE CUST_NO = :CUST-NO END-EXEC.
+           EXEC CICS RETURN END-EXEC.

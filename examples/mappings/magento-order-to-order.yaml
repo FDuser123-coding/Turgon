@@ -1,0 +1,23 @@
+# A Magento 2 order as a sales order: its entity_id is the shop order the
+# ERP's order is linked to and commented on.
+apiVersion: turgon.dev/v1alpha1
+kind: Mapping
+metadata:
+  name: magento-order-to-order
+  version: 1.0.0
+spec:
+  from: magento-store.Order
+  to: model.SalesOrder
+  fields:
+    - { target: externalId,  expression: "'MAGENTO-' & increment_id",      origin: human,     confidence: 1.0 }
+    - { target: shopOrderId, expression: "entity_id",                     origin: human,     confidence: 1.0 }
+    - { target: shopName,    expression: "'Magento'",                     origin: human,     confidence: 1.0 }
+    - { target: customerRef, expression: "$lowercase(customer_email)",    origin: human,     confidence: 0.99 }
+    # created_at is UTC, "2026-12-10 09:30:00".
+    - { target: orderDate,   expression: "$substring(created_at, 0, 10)", origin: certified, confidence: 0.99 }
+    - { target: netValue,    expression: "$number(subtotal)",             origin: certified, confidence: 0.99 }
+    - { target: currency,    expression: "$uppercase(order_currency_code)", origin: certified, confidence: 0.99 }
+    - target: lines
+      expression: "items.{ 'material': sku, 'quantity': qty_ordered, 'price': price }[]"
+      origin: human
+      confidence: 0.98

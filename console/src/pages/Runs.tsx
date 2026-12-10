@@ -172,7 +172,7 @@ export function RunDetail({ id, user }: { id: string; user: User }) {
           <dl className="facts">
             <dt>Status</dt>
             <dd>
-              <Status status={run.status} /> {run.pending && <Link to="/">awaiting approval of {run.pending.step}</Link>}
+              <Status status={run.status} /> {run.pending && <Link to={`/approvals?run=${encodeURIComponent(run.id)}`}>awaiting approval of {run.pending.step}</Link>}
               {run.skipped && <Pill tone="neutral">skipped</Pill>}
             </dd>
             <dt>Started</dt>

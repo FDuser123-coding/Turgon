@@ -132,3 +132,46 @@ export function flags(f: MetaField): string[] {
   if (f.readOnly) out.push("read-only");
   return out;
 }
+
+// Words a recipe or system name spells in lower case that read better as
+// their products write them.
+const proper: Record<string, string> = {
+  erp: "ERP", sap: "SAP", s4: "S/4", s4hana: "S/4HANA", ecc: "ECC", netsuite: "NetSuite", odoo: "Odoo", xero: "Xero",
+  quickbooks: "QuickBooks", shopify: "Shopify", salesforce: "Salesforce", stripe: "Stripe", magento: "Magento",
+  dynamics: "Dynamics", nav: "NAV", ax: "AX", bc: "BC", crm: "CRM", ibmi: "IBM i", zos: "z/OS", cics: "CICS",
+  b1: "Business One", business: "Business", central: "Central", one: "One", exact: "Exact", online: "Online", commerce: "Commerce", cloud: "Cloud", hubspot: "HubSpot", powerbi: "Power BI", api: "API", id: "ID",
+};
+
+// humanize turns a recipe's name into a title: "shopify-store-orders-to-netsuite"
+// becomes "Shopify store orders to NetSuite".
+export function humanize(name: string): string {
+  const words = name.split(/[-_]+/).filter(Boolean);
+  return words
+    .map((w, i) => {
+      const p = proper[w.toLowerCase()];
+      if (p) return p;
+      return i === 0 ? w.charAt(0).toUpperCase() + w.slice(1) : w;
+    })
+    .join(" ");
+}
+
+// greeting says hello for the hour of the day.
+export function greeting(now: Date): string {
+  const h = now.getHours();
+  return h < 5 ? "Good evening" : h < 12 ? "Good morning" : h < 18 ? "Good afternoon" : "Good evening";
+}
+
+// firstName is a person's name from their sign-in ID: "ada.lovelace@example.com"
+// is "Ada"; a workload's ID ("turgon/recipe/x") has none.
+export function firstName(id: string): string | null {
+  if (id.includes("/")) return null;
+  const local = id.split("@")[0]?.split(/[._-]/)[0] ?? "";
+  if (!/^[a-z]+$/i.test(local) || ["you", "admin", "user", "test"].includes(local.toLowerCase())) return null;
+  return local.charAt(0).toUpperCase() + local.slice(1).toLowerCase();
+}
+
+// within is whether an ISO time is in the last ms milliseconds.
+export function within(iso: string, ms: number, now = Date.now()): boolean {
+  const t = Date.parse(iso);
+  return !Number.isNaN(t) && now - t <= ms;
+}

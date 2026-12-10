@@ -129,6 +129,10 @@ type MatchField struct {
 
 var fieldNameRE = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
+// linkIDRE is a dotted path into a write's result, whose fields may carry
+// hyphens: a mainframe program's reply names them as COBOL does (ORDER-NO).
+var linkIDRE = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_-]*(\.[A-Za-z0-9_-]+)*$`)
+
 // Identity-resolution strategies and match kinds.
 const (
 	StrategyExact         = "exact"
@@ -303,7 +307,7 @@ func (r *Recipe) Validate() FieldErrors {
 				if l.Entity == "" {
 					es.add(path+".write.link.entity", "is required")
 				}
-				if !pathRE.MatchString(l.ID) {
+				if !linkIDRE.MatchString(l.ID) {
 					es.add(path+".write.link.id", "must be the result's ID field (a dotted path), got %q", l.ID)
 				}
 				if !fieldRE.MatchString(l.Master) {

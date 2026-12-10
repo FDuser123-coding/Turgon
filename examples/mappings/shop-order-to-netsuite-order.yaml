@@ -1,0 +1,20 @@
+# A web shop's order (Magento, Salesforce Commerce Cloud) as a NetSuite
+# sales order: as sales-order-to-netsuite-order, naming the shop in the memo
+# and carrying the shop's order ID (shopOrderId) for the link and the note.
+apiVersion: turgon.dev/v1alpha1
+kind: Mapping
+metadata:
+  name: shop-order-to-netsuite-order
+  version: 1.0.0
+spec:
+  from: model.SalesOrder
+  to: model.SalesOrder
+  fields:
+    - { target: customerId,  expression: "customerId",                     origin: human, confidence: 1.0 }
+    - { target: orderDate,   expression: "orderDate",                      origin: human, confidence: 1.0 }
+    - { target: memo,        expression: "shopName & ' ' & externalId",    origin: human, confidence: 0.95 }
+    - target: netsuiteItems
+      expression: "lines.{ 'item': { 'id': $lookup({ 'M-1': '101', 'M-2': '102' }, material) }, 'quantity': quantity, 'rate': $number(price) }[]"
+      origin: human
+      confidence: 0.95
+    - { target: shopOrderId, expression: "shopOrderId",                    origin: human, confidence: 1.0 }

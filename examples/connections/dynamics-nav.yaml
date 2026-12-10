@@ -1,0 +1,49 @@
+# The ERP on Microsoft Dynamics NAV 2018 (on-premises), through its OData V4
+# web services: the SalesOrder page (42), with its SalesOrderSalesLines part,
+# and the Customer page (21), published in Web Services. The secret is
+# "user:web service access key" (Basic authentication on the service tier,
+# Credential Type NavUserPassword). An order and its lines go in one POST
+# (deep insert); NAV has no upsert by an external key, so the idempotency
+# key goes into External_Document_No and a retried create finds the order by
+# it. A saga's undo deletes the order. NAV 2015-2017 serve the same pages
+# under ODataV4 too; change the instance name (DynamicsNAV110) to yours.
+apiVersion: turgon.dev/v1alpha1
+kind: Connection
+metadata:
+  name: dynamics-nav
+  description: "Dynamics NAV 2018 on-premises, through OData V4 web services."
+spec:
+  connector: rest@^1
+  secretRef: openbao://dynamics-nav/web-service-key
+  entities: [SalesOrder, Customer]
+  # The service tier is on the customer's own hardware: go gently.
+  limits: { maxConcurrentCalls: 2, requestsPerSecond: 5 }
+  operations:
+    - { name: create-sales-order, entity: SalesOrder, direction: write, interface: rest-api, risk: high, compensation: delete-sales-order }
+    - { name: delete-sales-order, entity: SalesOrder, direction: write, interface: rest-api, risk: high }
+    - { name: get-customer, entity: Customer, direction: read, interface: rest-api, risk: read }
+  config:
+    baseURL: http://nav.acme.local:7048/DynamicsNAV110/ODataV4/Company('CRONUS')
+    auth: { type: basic }
+    checkPath: /
+    operations:
+      create-sales-order:
+        method: POST
+        path: /SalesOrder
+        fields:
+          Sell_to_Customer_No: customerId
+          Order_Date: orderDate
+          SalesOrderSalesLines: navLines
+        keyField: External_Document_No
+        existing:
+          path: /SalesOrder
+          params: { $filter: "External_Document_No eq '{{idempotencyKey}}'", $top: "1" }
+          items: value
+      delete-sales-order:
+        method: DELETE
+        path: "/SalesOrder(Document_Type='Order',No='{{No}}')"
+        headers: { If-Match: "*" }
+      get-customer:
+        method: GET
+        path: "/Customer('{{id}}')"
+        fields: { Name: name, No: customerNumber, Blocked: blocked }

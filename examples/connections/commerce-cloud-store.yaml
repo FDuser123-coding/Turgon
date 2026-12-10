@@ -1,0 +1,56 @@
+# The web shop on Salesforce Commerce Cloud (B2C Commerce), through the OCAPI
+# Data API with an API client from Account Manager (the secret:
+# {"clientId", "clientSecret"}; client credentials grant, granted the Data
+# API's order_search and orders/*/notes resources in Business Manager's
+# OCAPI settings). New orders are found with order_search by creation_date,
+# oldest first; the ERP order number goes back as a note on the order,
+# which Business Manager shows, and an undo deletes that note.
+apiVersion: turgon.dev/v1alpha1
+kind: Connection
+metadata:
+  name: commerce-cloud-store
+  description: "The Salesforce Commerce Cloud (B2C) storefront RefArch, through the OCAPI Data API."
+spec:
+  connector: rest@^1
+  secretRef: openbao://commerce-cloud/api-client
+  entities: [Order]
+  limits: { maxConcurrentCalls: 2, requestsPerSecond: 5 }
+  events:
+    - { name: Order.Created, entity: Order, interface: polling }
+  operations:
+    - { name: add-order-note, entity: Order, direction: write, interface: rest-api, risk: low, compensation: delete-order-note }
+    - { name: delete-order-note, entity: Order, direction: write, interface: rest-api, risk: low }
+  config:
+    baseURL: https://acme.dx.commercecloud.salesforce.com/s/-/dw/data/v24_5/sites/RefArch
+    auth:
+      type: oauth2
+      tokenURL: https://account.demandware.com/dwsso/oauth2/access_token
+    events:
+      Order.Created:
+        method: POST
+        path: /order_search
+        body:
+          query:
+            filtered_query:
+              query: { match_all_query: {} }
+              filter: { range_filter: { field: creation_date, from: "{{positionTimeMillis}}Z", from_inclusive: false } }
+          sorts: [{ field: creation_date, sort_order: asc }]
+          select: "(**)"
+          count: "{{limit}}"
+        items: hits
+        id: data.order_no
+        position: data.creation_date
+        positionFormat: rfc3339
+        versioned: false
+        # An order is stamped when it is placed and committed a moment later.
+        settle: 30s
+    operations:
+      add-order-note:
+        method: POST
+        path: /orders/{{orderId}}/notes
+        fields: { text: comment }
+        constants: { subject: "ERP order" }
+        withParams: true
+      delete-order-note:
+        method: DELETE
+        path: /orders/{{params.orderId}}/notes/{{response.id}}

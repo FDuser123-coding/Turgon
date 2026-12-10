@@ -5,7 +5,10 @@ import { usePath, usePoll } from "./hooks";
 import { Approvals } from "./pages/Approvals";
 import { Audit } from "./pages/Audit";
 import { Catalog } from "./pages/Catalog";
+import { firstName } from "./format";
 import { Integrations } from "./pages/Integrations";
+import { Overview } from "./pages/Overview";
+import { Recipe } from "./pages/Recipe";
 import { Metadata, MetadataDetail } from "./pages/Metadata";
 import { RunDetail, Runs } from "./pages/Runs";
 import { Steward } from "./pages/Steward";
@@ -30,7 +33,9 @@ export function App() {
 
   let page;
   if (!user) page = <ErrorBanner error={error} />;
-  else if (path === "/" || path === "/integrations") page = <Integrations />;
+  else if (path === "/") page = <Overview user={user} />;
+  else if (path === "/integrations") page = <Integrations />;
+  else if (path.startsWith("/recipes/")) page = <Recipe name={decodeURIComponent(path.slice("/recipes/".length))} />;
   else if (path === "/approvals") page = <Approvals user={user} />;
   else if (path === "/steward") page = <Steward user={user} />;
   else if (path === "/runs") page = <Runs />;
@@ -41,45 +46,63 @@ export function App() {
   else if (path.startsWith("/metadata/")) page = <MetadataDetail endpoint={decodeURIComponent(path.slice("/metadata/".length))} />;
   else page = <p>Not found.</p>;
 
-  const tab = (to: string, label: string, badge?: number) => {
-    const active = to === "/" ? path === "/" || path === "/integrations" : path.startsWith(to);
+  const item = (to: string, label: string, icon: string, badge?: number) => {
+    const active = to === "/" ? path === "/" || path.startsWith("/recipes/") : path.startsWith(to);
     return (
-      <Link to={to} className={active ? "tab active" : "tab"}>
-        {label}
+      <Link to={to} className={active ? "nav-item active" : "nav-item"}>
+        <span className="nav-icon" aria-hidden>
+          {icon}
+        </span>
+        <span className="nav-label">{label}</span>
         {badge ? <span className="badge">{badge}</span> : null}
       </Link>
     );
   };
 
   return (
-    <>
-      <nav className="top">
-        <span className="brand">Turgon</span>
-        {tab("/", "Integrations")}
-        {tab("/approvals", "Approvals", waiting)}
-        {tab("/steward", "Steward", unlinked)}
-        {tab("/runs", "Runs")}
-        {tab("/audit", "Audit")}
-        {tab("/catalog", "Catalog")}
-        {tab("/metadata", "Metadata")}
-        <span className="spacer" />
-        {user && (
-          <span className="muted small" title={user.roles.join(", ")}>
-            {user.id}
-          </span>
-        )}
-        {user?.logout && (
-          <a className="muted small signout" href={user.logout}>
-            Sign out
-          </a>
-        )}
-      </nav>
-      {demo && (
-        <div className="demo-banner" role="note">
-          Demo with sample data: no systems are connected, and decisions stay in this browser tab.
+    <div className="shell">
+      <aside className="side">
+        <div className="brand">
+          <span className="brand-mark" aria-hidden />
+          Turgon
         </div>
-      )}
-      <main>{page}</main>
-    </>
+        <nav aria-label="Console">
+          <div className="nav-group">Operate</div>
+          {item("/", "Overview", "◎")}
+          {item("/approvals", "Approvals", "✓", waiting)}
+          {item("/runs", "Runs", "▸")}
+          {item("/steward", "Data steward", "⇄", unlinked)}
+          <div className="nav-group">Build</div>
+          {item("/integrations", "Recipes and systems", "⌘")}
+          {item("/catalog", "Mappings", "≡")}
+          <div className="nav-group">Govern</div>
+          {item("/audit", "Audit log", "◷")}
+          {item("/metadata", "Metadata and drift", "◇")}
+        </nav>
+        <div className="side-foot">
+          {user && (
+            <span className="who" title={user.roles.join(", ")}>
+              <span className="avatar" aria-hidden>
+                {(firstName(user.id) ?? user.id).charAt(0).toUpperCase()}
+              </span>
+              <span className="who-id">{user.id}</span>
+            </span>
+          )}
+          {user?.logout && (
+            <a className="muted small signout" href={user.logout}>
+              Sign out
+            </a>
+          )}
+        </div>
+      </aside>
+      <div className="content">
+        {demo && (
+          <div className="demo-banner" role="note">
+            Demo with sample data: no systems are connected, and decisions stay in this browser tab.
+          </div>
+        )}
+        <main>{page}</main>
+      </div>
+    </div>
   );
 }

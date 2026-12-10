@@ -1,0 +1,21 @@
+# A sales order as the ORDCRT program's COMMAREA (examples/connections/
+# zos-cics.yaml and ibmi-erp.yaml): COBOL field names, the date as
+# YYYYMMDD, the lines' items as the mainframe's item numbers, at most 10.
+apiVersion: turgon.dev/v1alpha1
+kind: Mapping
+metadata:
+  name: sales-order-to-ordcrt
+  version: 1.0.0
+spec:
+  from: model.SalesOrder
+  to: model.SalesOrder
+  fields:
+    - { target: CUST-NO,    expression: "$number(customerId)",              origin: human, confidence: 1.0 }
+    - { target: ORD-DATE,   expression: "$number($replace(orderDate, '-', ''))", origin: human, confidence: 1.0 }
+    - { target: LINE-COUNT, expression: "$count(lines)",                     origin: human, confidence: 1.0 }
+    - target: ORD-LINE
+      expression: "[lines.{ 'ITEM-NO': $lookup({ 'M-1': 'A100', 'M-2': 'A200' }, material), 'QTY': $number(quantity), 'PRICE': $number(price) }]"
+      origin: human
+      confidence: 0.95
+    - { target: shopifyId,   expression: "shopifyId",   origin: human, confidence: 1.0 }
+    - { target: shopOrderId, expression: "shopOrderId", origin: human, confidence: 1.0 }

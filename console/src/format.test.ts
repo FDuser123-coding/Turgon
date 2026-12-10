@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ago, breaks, duration, flags, toPreview, until, values, where } from "./format";
+import { ago, breaks, duration, firstName, flags, greeting, humanize, toPreview, until, values, where } from "./format";
 
 describe("toPreview", () => {
   it("lists the row of a rolled-back insert", () => {
@@ -77,5 +77,30 @@ describe("until", () => {
   it("says now once the time has passed", () => {
     expect(until("2026-12-03T11:59:00Z", now)).toBe("now");
     expect(until(undefined, now)).toBe("");
+  });
+});
+
+describe("humanize", () => {
+  it("titles a recipe name with products as they write them", () => {
+    expect(humanize("shopify-store-orders-to-netsuite")).toBe("Shopify store orders to NetSuite");
+    expect(humanize("netsuite-erp-closed-orders-to-shopify-note")).toBe("NetSuite ERP closed orders to Shopify note");
+    expect(humanize("shopify-store-orders-to-zos-cics")).toBe("Shopify store orders to z/OS CICS");
+  });
+});
+
+describe("firstName", () => {
+  it("reads a person's first name from their ID, not a workload's", () => {
+    expect(firstName("ada.lovelace@example.com")).toBe("Ada");
+    expect(firstName("sam@example.com")).toBe("Sam");
+    expect(firstName("turgon/recipe/x")).toBeNull();
+    expect(firstName("u12345@corp")).toBeNull();
+  });
+});
+
+describe("greeting", () => {
+  it("follows the hour", () => {
+    expect(greeting(new Date(2026, 0, 1, 9))).toBe("Good morning");
+    expect(greeting(new Date(2026, 0, 1, 15))).toBe("Good afternoon");
+    expect(greeting(new Date(2026, 0, 1, 21))).toBe("Good evening");
   });
 });

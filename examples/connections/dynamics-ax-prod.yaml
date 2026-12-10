@@ -1,0 +1,22 @@
+# The ERP on Microsoft Dynamics AX 2012 R3, through AIF: the Camel/Java
+# dynamics-ax connector, in a sidecar next to the worker. In AX, an HTTP
+# inbound port (System administration > Services and AIF > Inbound ports)
+# exposes SalesOrderService's create, find and delete, hosted in IIS with
+# Basic authentication over HTTPS; the secret is "ACME\\turgon:password", a
+# user allowed those operations in legal entity USMF. Retries find the order
+# by its purchase order number (PurchOrderFormNum), the idempotency key.
+apiVersion: turgon.dev/v1alpha1
+kind: Connection
+metadata:
+  name: dynamics-ax-prod
+  description: "Dynamics AX 2012 R3, sales orders through AIF's SalesOrderService."
+spec:
+  connector: dynamics-ax@^0.1
+  secretRef: openbao://dynamics-ax/aif
+  entities: [SalesOrder]
+  # AOS sessions are expensive: few at a time.
+  limits: { maxConcurrentCalls: 2, requestsPerSecond: 4 }
+  config:
+    url: https://ax.acme.local/MicrosoftDynamicsAXAif60/TurgonSales/xppservice.svc
+    company: USMF
+    salesUnit: ea

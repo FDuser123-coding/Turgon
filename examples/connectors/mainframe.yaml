@@ -1,0 +1,46 @@
+# Mainframe programs: the Camel/Java mainframe connector, in a sidecar next
+# to the worker (connectors/mainframe). It calls COBOL, PL/I and RPG
+# programs with the records their copybooks describe: CICS (DPL bridge) and
+# IMS (OTMA bridge) on z/OS through IBM MQ, and IBM i programs through data
+# queues. Each connection names its programs and their copybooks; the
+# operations below are those the example connections offer.
+apiVersion: turgon.dev/v1alpha1
+kind: ConnectorManifest
+metadata:
+  name: mainframe
+  version: 0.1.0
+spec:
+  system: "IBM z/OS (CICS TS 5.x, IMS 15) and IBM i 7.3+"
+  runtime: camel-java
+  auth:
+    methods: [mq-user, ibmi-user-profile]
+    secretRef: openbao://mainframe/zos-mq
+  interfaces:
+    read:
+      - kind: program-call
+    write:
+      # Programs have no test run: the dry run encodes and checks the record.
+      - kind: program-call
+        simulation: preview
+  entities: [SalesOrder, Customer]
+  events: []
+  operations:
+    - name: create-order
+      entity: SalesOrder
+      direction: write
+      interface: program-call
+      risk: high
+      compensation: cancel-order
+    - name: cancel-order
+      entity: SalesOrder
+      direction: write
+      interface: program-call
+      risk: high
+    - name: get-customer
+      entity: Customer
+      direction: read
+      interface: program-call
+      risk: read
+  limits:
+    maxConcurrentCalls: 8
+    requestsPerSecond: 20

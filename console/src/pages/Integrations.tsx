@@ -2,7 +2,7 @@ import { useState } from "react";
 import { alertsFor, firing, unattached } from "../alerts";
 import { api } from "../api";
 import { Empty, ErrorBanner, Link, Pill } from "../components";
-import { ago } from "../format";
+import { ago, humanize } from "../format";
 import { refreshAll, usePoll } from "../hooks";
 import type { Alert, Flow, FlowStep, IntegrationSystem, RunSummary } from "../types";
 
@@ -26,7 +26,7 @@ export function Integrations() {
   return (
     <section>
       <header className="page-head">
-        <h1>Integrations</h1>
+        <h1>Recipes and systems</h1>
         <p className="muted">
           What is connected to what. Each flow starts from an event in one system and writes to others only through
           Turgon's safeguards: the data is mapped and the customer matched, every write is tried as a dry run first,
@@ -86,7 +86,7 @@ export function Integrations() {
   );
 }
 
-function Tile({ value, label, tone, to }: { value: number; label: string; tone?: "info" | "bad"; to?: string }) {
+export function Tile({ value, label, tone, to }: { value: number; label: string; tone?: "info" | "bad"; to?: string }) {
   const body = (
     <>
       <span className={`tile-value${tone && value > 0 ? ` tone-${tone}` : ""}`}>{value}</span>
@@ -112,7 +112,7 @@ const delivery: Record<string, string> = {
 
 // AlertList shows alerts pending or firing, each with its runbook: what it
 // means and what to do.
-function AlertList({ alerts, canSilence }: { alerts: Alert[]; canSilence: boolean }) {
+export function AlertList({ alerts, canSilence }: { alerts: Alert[]; canSilence: boolean }) {
   return (
     <ul className="alerts">
       {alerts.map((a, i) => (
@@ -237,7 +237,10 @@ function FlowCard({
     <article className="card flow" id={`flow-${flow.name}`}>
       <div className="card-head">
         <div>
-          <span className="title mono">{flow.name}</span>{" "}
+          <Link to={`/recipes/${encodeURIComponent(flow.name)}`} className="title">
+            {humanize(flow.name)}
+          </Link>{" "}
+          <span className="mono small muted">{flow.name}</span>{" "}
           <Pill tone="neutral">{flow.level}</Pill> {flow.slo && <Pill tone="neutral">{flow.slo}</Pill>}
           {flow.description && <p className="muted flow-desc">{flow.description}</p>}
         </div>
@@ -261,20 +264,27 @@ function FlowCard({
           )}
         </div>
       </div>
-      <ol className="pipeline">
-        <li className="node node-source">
-          <span className="node-kind">When</span>
-          <span className="node-system">{flow.trigger.system}</span>
-          <span className="mono small">{flow.trigger.event}</span>
-          <span className="muted small">{delivery[flow.trigger.delivery] ?? flow.trigger.delivery}</span>
-          {src?.product && <span className="muted small">{src.product}</span>}
-        </li>
-        {fold(flow.steps).map((s, i) => (
-          <Step key={i} step={s.step} mapped={s.mapped} source={flow.trigger.system} />
-        ))}
-      </ol>
+      <Pipeline flow={flow} product={src?.product} />
       {alerts.length > 0 && <AlertList alerts={alerts} canSilence={canSilence} />}
     </article>
+  );
+}
+
+// Pipeline draws a recipe from the event that starts it to its writes.
+export function Pipeline({ flow, product }: { flow: Flow; product?: string }) {
+  return (
+    <ol className="pipeline">
+      <li className="node node-source">
+        <span className="node-kind">When</span>
+        <span className="node-system">{flow.trigger.system}</span>
+        <span className="mono small">{flow.trigger.event}</span>
+        <span className="muted small">{delivery[flow.trigger.delivery] ?? flow.trigger.delivery}</span>
+        {product && <span className="muted small">{product}</span>}
+      </li>
+      {fold(flow.steps).map((s, i) => (
+        <Step key={i} step={s.step} mapped={s.mapped} source={flow.trigger.system} />
+      ))}
+    </ol>
   );
 }
 

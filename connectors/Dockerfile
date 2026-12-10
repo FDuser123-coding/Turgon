@@ -18,7 +18,8 @@ COPY --from=build /out/lib/ /opt/turgon/connector/
 # Netty's epoll library (the Unix socket), loaded from here rather than
 # extracted to /tmp, which may be mounted noexec.
 COPY --from=build /out/native/ /opt/turgon/native/
-# Licensed libraries the image cannot ship (SAP JCo: sapjco3.jar and
-# libsapjco3.so) are mounted here.
+# Licensed libraries the image cannot ship are mounted here: SAP JCo
+# (sapjco3.jar and libsapjco3.so), IBM MQ classes for Jakarta Messaging,
+# IBM Toolbox for Java (jt400.jar).
 ENV JAVA_TOOL_OPTIONS="-XX:MaxRAMPercentage=75"
 ENTRYPOINT ["java", "-Djava.library.path=/opt/turgon/native:/opt/turgon/lib", "-cp", "/opt/turgon/connector/*:/opt/turgon/lib/*", "dev.turgon.connector.sdk.ConnectorServer"]
