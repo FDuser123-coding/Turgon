@@ -136,7 +136,8 @@ func TestDerivedFromTheSpec(t *testing.T) {
 	}
 	rules := SLORules(shop.Spec)
 	if len(rules) != 1 || !strings.Contains(rules[0].(map[string]any)["expr"].(string), `workflow="shop-orders-to-erp"`) ||
-		!strings.Contains(rules[0].(map[string]any)["expr"].(string), "> 2\n") {
+		!strings.Contains(rules[0].(map[string]any)["expr"].(string), "> 2\n") ||
+		rules[0].(map[string]any)["annotations"].(map[string]any)["runbook_url"] != RunbookBaseURL+"/TurgonRecipeLatencySLO.md" {
 		t.Fatalf("rules: %v", rules)
 	}
 

@@ -29,6 +29,7 @@ spec:
           for: 15m
           labels: { severity: warning, workflow: {{ $m.workflow | quote }} }
           annotations:
+            runbook_url: "{{ $r.runbookBaseURL }}/TurgonRecipeLatencySLO.md"
             summary: "{{ $m.workflow }}: p95 run time above its {{ $m.target }} SLO"
             description: "95% of {{ $m.workflow }} runs should finish within {{ $m.target }}, not counting approvals. Check the target systems' latency (turgon_write_duration_seconds) and open circuit breakers."
         {{- end }}
@@ -45,30 +46,35 @@ spec:
           for: 10m
           labels: { severity: warning }
           annotations:
+            runbook_url: "{{ $r.runbookBaseURL }}/TurgonRunsFailing.md"
             summary: "{{ "{{ $labels.workflow }}" }}: more than {{ mulf $r.runFailureRatio 100 }}% of runs failed in the last hour"
             description: "See the failed runs in the console; turgon_runs_finished_total's reason label says why."
         - alert: TurgonCompensationFailed
           expr: sum by (workflow) (increase(turgon_runs_finished_total{reason="TurgonCompensationFailed"}[15m])) > 0
           labels: { severity: critical }
           annotations:
+            runbook_url: "{{ $r.runbookBaseURL }}/TurgonCompensationFailed.md"
             summary: "{{ "{{ $labels.workflow }}" }}: a saga could not undo its writes"
             description: "A run failed and at least one compensation failed too, so a target system holds a partial result. An operator must act; the run's notification lists the writes."
         - alert: TurgonRecordsWaitForSteward
           expr: sum by (workflow) (increase(turgon_runs_finished_total{reason="TurgonUnresolved"}[1h])) > 0
           labels: { severity: info }
           annotations:
+            runbook_url: "{{ $r.runbookBaseURL }}/TurgonRecordsWaitForSteward.md"
             summary: "{{ "{{ $labels.workflow }}" }}: runs wait for a data steward"
             description: "Source records without a master record; link them in the console's steward queue and the runs retry."
         - alert: TurgonApprovalsTimingOut
           expr: sum by (workflow) (increase(turgon_approvals_total{decision="timed_out"}[24h])) > 0
           labels: { severity: warning }
           annotations:
+            runbook_url: "{{ $r.runbookBaseURL }}/TurgonApprovalsTimingOut.md"
             summary: "{{ "{{ $labels.workflow }}" }}: writes were rejected because nobody approved them in time"
         - alert: TurgonPollingStalled
           expr: time() - max by (workflow) (turgon_last_poll_success_timestamp_seconds) > {{ mul $r.pollStalledMinutes 60 }}
           for: 5m
           labels: { severity: warning }
           annotations:
+            runbook_url: "{{ $r.runbookBaseURL }}/TurgonPollingStalled.md"
             summary: "{{ "{{ $labels.workflow }}" }}: its source has not been polled successfully for {{ $r.pollStalledMinutes }} minutes"
             description: "Events are not being read. turgon_poll_errors_total and the worker's log say why; `turgon check` explains connection problems."
         - alert: TurgonCircuitOpen
@@ -76,12 +82,14 @@ spec:
           for: {{ $r.breakerOpenMinutes }}m
           labels: { severity: warning }
           annotations:
+            runbook_url: "{{ $r.runbookBaseURL }}/TurgonCircuitOpen.md"
             summary: "{{ "{{ $labels.target }}" }}: writes are refused after repeated failures"
             description: "The target failed repeatedly; the breaker retries after its cooldown. Check the system's health and turgon_writes_total{status=\"failed\"}."
         - alert: TurgonWebhookRejections
           expr: sum by (endpoint, event) (increase(turgon_webhooks_total{result="unauthenticated"}[15m])) > {{ $r.webhookRejections }}
           labels: { severity: warning }
           annotations:
+            runbook_url: "{{ $r.runbookBaseURL }}/TurgonWebhookRejections.md"
             summary: "{{ "{{ $labels.endpoint }}/{{ $labels.event }}" }}: many webhook deliveries with bad signatures"
             description: "Either the signing secret changed at the provider, or someone is posting forged deliveries."
         - alert: TurgonChangeCaptureRetainingWAL
@@ -89,6 +97,7 @@ spec:
           for: 15m
           labels: { severity: warning }
           annotations:
+            runbook_url: "{{ $r.runbookBaseURL }}/TurgonChangeCaptureRetainingWAL.md"
             summary: "{{ "{{ $labels.slot }}" }}: the source database keeps more than {{ $r.cdcRetainedWALMiB }} MiB of write-ahead log for change capture"
             description: "The slot advances only as events are dispatched. Workers stopped or failing to start runs make the database keep its log until the disk fills; max_slot_wal_keep_size bounds it. A slot no longer used should be dropped."
         - alert: TurgonSweepFailing
@@ -98,6 +107,7 @@ spec:
           for: 5m
           labels: { severity: warning }
           annotations:
+            runbook_url: "{{ $r.runbookBaseURL }}/TurgonSweepFailing.md"
             summary: "{{ "{{ $labels.workflow }}" }}: its sweep has failed every pass for over {{ $r.sweepFailingMinutes }} minutes"
             description: "Deletions the source does not report go unnoticed meanwhile. The console's Runs page and `turgon sweeps` show the last error; the sweep retries every 10 minutes from where it stopped."
         - alert: TurgonSweepOverdue
@@ -107,6 +117,7 @@ spec:
           for: 15m
           labels: { severity: warning }
           annotations:
+            runbook_url: "{{ $r.runbookBaseURL }}/TurgonSweepOverdue.md"
             summary: "{{ "{{ $labels.workflow }}" }}: its sweep has not finished a round in {{ $r.sweepOverdueRounds }} periods"
             description: "Rounds are paced at 10 batches a pass, so a large set of linked records takes several passes; one never finishing means passes fail or the dispatcher stopped. See turgon_sweep_passes_total and the worker's log."
         - alert: TurgonSweepManyPending
@@ -114,6 +125,7 @@ spec:
           for: 30m
           labels: { severity: warning }
           annotations:
+            runbook_url: "{{ $r.runbookBaseURL }}/TurgonSweepManyPending.md"
             summary: "{{ "{{ $labels.workflow }}" }}: its sweep found more than {{ $r.sweepPending }} linked records gone"
             description: "They start their deletion recipe if the next round still finds them gone. So many at once may mean the source stopped answering them (a permission or filter change) rather than real deletions: check before the next round, and stop the recipe if need be."
 {{- end }}

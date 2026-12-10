@@ -820,11 +820,14 @@ which is not a deletion.
   - The event's `filter: {status: Deleted}` keeps the deleted ones, and the cursor moves past the
     rest.
   - The receipt's `Id` alone names the event, since a receipt is deleted once.
-- **`start: now`, for any `rest` or `sap-odata` event with a time position:** the first poll
-  reads from the time the event is first polled, not from the beginning. The engine stores that
-  position as the cursor, so a restart does not move it. `SalesOrder.Closed` and
-  `SalesOrder.Deleted` on NetSuite, and `SalesOrder.Rejected` on S/4HANA, use it. Without it,
-  deploying a recipe on "orders closed" starts a run for every order ever closed.
+- **`start: now`, for any `rest`, `sap-odata` or `odoo` event with a time position:** the first
+  poll reads from the time the event is first polled, not from the beginning. The engine stores
+  that position as the cursor, so a restart does not move it. Without it, deploying a recipe on
+  "orders closed" starts a run for every order ever closed. These events use it:
+  - `SalesOrder.Closed` and `SalesOrder.Deleted` on NetSuite;
+  - `SalesOrder.Rejected` on S/4HANA;
+  - `SalesOrder.Cancelled` on Odoo, from the second it is first polled;
+  - `Invoice.Voided` on Xero.
 - **`lookback`, a new `rest` event setting:** change data capture refuses a `changedSince` more
   than 30 days back. With `lookback: 720h`, a cursor older than that is moved up to it, starting
   with the first poll's, which would otherwise ask from 1970. The API has nothing older to give.
@@ -2708,6 +2711,12 @@ the `slo.p95Latency` compiled into its spec, plus these alerts:
 - A sweep with more than `sweepPending` (50) records found gone at once. That may mean the
   source stopped answering them, a permission or filter change, rather than real deletions:
   check before the next round starts their deletion recipe.
+
+**Runbooks:** each alert carries a `runbook_url`, `<runbookBaseURL>/<alert>.md`. The pages are in
+[`docs/runbooks`](docs/runbooks/README.md), one per alert, each with what it means, its impact, how
+to investigate and what to do. `monitoring.rules.runbookBaseURL` defaults to this repository's
+copy; point it at your own to add your team's steps. The operator's per-Integration SLO rules
+carry the same link.
 
 CI checks the rules with `promtool` and tests the alerts against synthetic series
 (`deploy/helm/turgon/ci/alerts-test.yaml`).

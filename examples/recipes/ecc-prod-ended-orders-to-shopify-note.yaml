@@ -1,0 +1,42 @@
+# When a sales order that shopify-store-orders-to-ecc made is deleted, or
+# has every item rejected, in ECC, the Shopify order it was made for says so:
+# "ERP order 0000012000 rejected in SAP ECC on 2026-12-10". The connector
+# polls ZTURGON_ORDERS's change pointers and keeps only the changes that end
+# an order (VBUK), one event per order and outcome. The saga's own undo
+# deletes its order, and removes its link first, so that run ends without
+# writing (ifUnknown: skip).
+apiVersion: turgon.dev/v1alpha1
+kind: Recipe
+metadata:
+  name: ecc-prod-ended-orders-to-shopify-note
+  version: 1.0.0
+  description: "An SAP ECC sales order made for a Shopify order is deleted or rejected; the Shopify order's note says so."
+spec:
+  trigger:
+    source: ecc-prod
+    event: SalesOrder.Ended
+  steps:
+    - map:
+        from: ecc-prod.SalesOrder
+        to: model.SalesOrder
+        mapping: ecc-ended-order-to-sales-order@1
+    # salesOrderRef (the order's number) -> salesOrderId (the Shopify order).
+    - resolve:
+        entity: model.SalesOrder
+        strategy: exact
+        autoMatchAbove: 1
+        ifUnknown: skip
+    - map:
+        from: model.SalesOrder
+        to: model.Order
+        mapping: ended-sales-order-to-shopify-note@1
+    - write:
+        target: shopify-store
+        operation: update-order
+        idempotencyKey: "ECC-ENDED-{{ source.objectId }}"
+        simulate: true
+  policies: [writeback-default]
+  capacity:
+    peakPerSecond: 1
+  slo:
+    p95Latency: 10s

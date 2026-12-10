@@ -118,6 +118,41 @@ class ChangePointersTest {
     }
 
     @Test
+    void endedOrdersOnly() throws Exception {
+        String cfg = "{\"settleSeconds\":0,\"events\":{\"SalesOrder.Ended\":{\"messageType\":\"ZTURGON_ORDERS\",\"ended\":true}}}";
+        try (Endpoint e = bind(cfg)) {
+            String open = e.commit("create-sales-order", "PO-1", JSON.readTree(EccEndpointTest.ORDER)).path("salesOrder").asText();
+            String rejected = e.commit("create-sales-order", "PO-2", JSON.readTree(EccEndpointTest.ORDER.replace("PO-1", "PO-2"))).path("salesOrder").asText();
+            String deleted = e.commit("create-sales-order", "PO-3", JSON.readTree(EccEndpointTest.ORDER.replace("PO-1", "PO-3"))).path("salesOrder").asText();
+            // Saved orders only: nothing ended, and the cursor moves past them.
+            List<Event> evs = e.poll("SalesOrder.Ended", 0, 10);
+            assertEquals(1, evs.size());
+            assertTrue(evs.getFirst().skip(), "orders saved are read past");
+            long past = evs.getFirst().position();
+
+            assertTrue(sap.rejectOrder(rejected, "JDOE"));
+            assertTrue(sap.deleteOrder(deleted, "JDOE"));
+            evs = e.poll("SalesOrder.Ended", past, 10);
+            assertEquals(List.of("VERKBELEG:" + rejected + ":rejected", "VERKBELEG:" + deleted + ":deleted"), evs.stream().map(Event::id).toList());
+            assertEquals("rejected", evs.getFirst().payload().path("ended").asText());
+            assertEquals(deleted, evs.get(1).payload().path("objectId").asText());
+            assertEquals("JDOE", evs.get(1).payload().path("user").asText());
+
+            // An open order changed (a delivery block) is read past.
+            e.commit("update-sales-order", "CR-1", JSON.readTree("{\"salesOrder\":\"" + open + "\",\"creditStatus\":\"review\"}"));
+            evs = e.poll("SalesOrder.Ended", evs.get(1).position(), 10);
+            assertEquals(1, evs.size());
+            assertTrue(evs.getFirst().skip(), "a change that ends nothing is read past");
+
+            CheckResult cp = e.check().stream().filter(c -> c.name().equals("change pointers")).findFirst().orElseThrow();
+            assertTrue(cp.ok() && cp.detail().contains("VBUK"), cp.detail());
+        }
+        var bad = assertThrows(ConnectorException.Invalid.class, () -> bind(
+                "{\"events\":{\"SalesOrder.Ended\":{\"messageType\":\"ZTURGON_ORDERS\",\"ended\":true,\"record\":\"get-customer\"}}}"));
+        assertTrue(bad.getMessage().contains("takes no record"), bad.getMessage());
+    }
+
+    @Test
     void checkReadsTheTableAndConfigurationIsValidated() throws Exception {
         try (Endpoint e = bind("{\"events\":{\"Customer.Changed\":{\"messageType\":\"ZTURGON_DEBMAS\"}}}")) {
             CheckResult cp = e.check().stream().filter(c -> c.name().equals("change pointers")).findFirst().orElseThrow();

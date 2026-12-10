@@ -375,7 +375,7 @@ func (p *pollingInstance) Poll(ctx context.Context, event string, after int64, l
 			return nil, fmt.Errorf("connector %s: poll returned position %d after %d: positions must increase", p.connector, e.GetPosition(), last)
 		}
 		last = e.GetPosition()
-		out = append(out, connector.Event{ID: e.GetId(), Position: e.GetPosition(), Name: e.GetName(), Payload: e.GetPayload()})
+		out = append(out, connector.Event{ID: e.GetId(), Position: e.GetPosition(), Name: e.GetName(), Payload: e.GetPayload(), Skip: e.GetSkip()})
 	}
 	if len(out) > limit {
 		return nil, fmt.Errorf("connector %s: poll returned %d events, asked for %d", p.connector, len(out), limit)

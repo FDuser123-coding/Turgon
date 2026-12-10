@@ -106,6 +106,8 @@ public final class FakeEcc {
     private final Map<String, Customer> customers = new ConcurrentHashMap<>();
     private final Set<String> materials = ConcurrentHashMap.newKeySet();
     private final Map<String, Order> orders = new ConcurrentHashMap<>();
+    /** Orders whose every item was rejected (VBUK-ABSTK C). */
+    private final Set<String> rejected = ConcurrentHashMap.newKeySet();
     private final AtomicInteger next = new AtomicInteger(12000);
     private final Map<String, Integer> failures = new ConcurrentHashMap<>();
     private final Map<String, dev.turgon.connector.sapecc.IdocReceiver> programs = new ConcurrentHashMap<>();
@@ -350,9 +352,53 @@ public final class FakeEcc {
         }
     }
 
+    /**
+     * Rejects every item of an order with a reason for rejection, as a person would in VA02: its
+     * overall rejection status becomes C, and change pointers are written (VBAP-ABGRU).
+     */
+    public boolean rejectOrder(String number, String user) {
+        if (!orders.containsKey(number) || !rejected.add(number)) {
+            return false;
+        }
+        pointers("VERKBELEG", number, "VBAP", "100" + number + "000010", user, "U", "ABGRU");
+        return true;
+    }
+
+    /** Deletes an order, as a person would in VA02 (Sales document > Delete). */
+    public boolean deleteOrder(String number, String user) {
+        if (orders.remove(number) == null) {
+            return false;
+        }
+        rejected.remove(number);
+        pointers("VERKBELEG", number, "VBAK", "100" + number, user, "D", "KEY");
+        return true;
+    }
+
+    /** RFC_READ_TABLE on VBUK (the orders' status): VBELN and ABSTK, by VBELN = '...'. */
+    private void readVbuk(Map<String, Object> p, Map<String, Object> out) {
+        String where = "";
+        for (Map<String, String> o : FakeEcc.<List<Map<String, String>>>get(p, "OPTIONS", List.of())) {
+            where += o.get("TEXT");
+        }
+        var m = java.util.regex.Pattern.compile("\\s*VBELN\\s*=\\s*'([^']*)'\\s*").matcher(where);
+        if (!m.matches()) {
+            throw new IllegalStateException("ABAP exception OPTION_NOT_VALID");
+        }
+        String number = m.group(1);
+        out.put("FIELDS", List.of(Map.of("FIELDNAME", "VBELN", "OFFSET", "000000", "LENGTH", "000010", "TYPE", "C"),
+                Map.of("FIELDNAME", "ABSTK", "OFFSET", "000010", "LENGTH", "000001", "TYPE", "C")));
+        out.put("DATA", orders.containsKey(number)
+                ? List.of(Map.of("WA", String.format("%-10s%s", number, rejected.contains(number) ? "C" : "A")))
+                : List.of());
+    }
+
     /** RFC_READ_TABLE on BDCP2: conditions joined by AND, in no particular order (newest first), cut at ROWCOUNT. */
     private void readTable(Map<String, Object> p, Map<String, Object> out) {
         allow("RFC_READ_TABLE", p, "QUERY_TABLE", "DELIMITER", "NO_DATA", "ROWSKIPS", "ROWCOUNT", "OPTIONS", "FIELDS");
+        if ("VBUK".equals(get(p, "QUERY_TABLE", ""))) {
+            readVbuk(p, out);
+            return;
+        }
         if (!"BDCP2".equals(get(p, "QUERY_TABLE", ""))) {
             throw new IllegalStateException("ABAP exception TABLE_NOT_AVAILABLE");
         }
@@ -581,6 +627,7 @@ public final class FakeEcc {
                 } else {
                     luw.add(() -> {
                         orders.remove(doc);
+                        rejected.remove(doc);
                         pointers("VERKBELEG", doc, "VBAK", "100" + doc, "RFC_TURGON", "D", "KEY");
                     });
                     ret.add(msg("S", "V1", "041", "Standard Order " + doc + " has been deleted"));

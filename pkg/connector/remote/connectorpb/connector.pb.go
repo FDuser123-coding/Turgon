@@ -933,7 +933,11 @@ type Event struct {
 	Position int64  `protobuf:"varint,2,opt,name=position,proto3" json:"position,omitempty"`
 	Name     string `protobuf:"bytes,3,opt,name=name,proto3" json:"name,omitempty"`
 	// JSON.
-	Payload       []byte `protobuf:"bytes,4,opt,name=payload,proto3" json:"payload,omitempty"`
+	Payload []byte `protobuf:"bytes,4,opt,name=payload,proto3" json:"payload,omitempty"`
+	// A position the source read past without an event to start: items its
+	// filter left out. The worker moves the cursor to it and starts nothing,
+	// so a long run of left-out items is not read again on every poll.
+	Skip          bool `protobuf:"varint,5,opt,name=skip,proto3" json:"skip,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -994,6 +998,13 @@ func (x *Event) GetPayload() []byte {
 		return x.Payload
 	}
 	return nil
+}
+
+func (x *Event) GetSkip() bool {
+	if x != nil {
+		return x.Skip
+	}
+	return false
 }
 
 type PollResponse struct {
@@ -1714,12 +1725,13 @@ const file_turgon_connector_v1_connector_proto_rawDesc = "" +
 	"\binstance\x18\x01 \x01(\tR\binstance\x12\x14\n" +
 	"\x05event\x18\x02 \x01(\tR\x05event\x12\x14\n" +
 	"\x05after\x18\x03 \x01(\x03R\x05after\x12\x14\n" +
-	"\x05limit\x18\x04 \x01(\x05R\x05limit\"a\n" +
+	"\x05limit\x18\x04 \x01(\x05R\x05limit\"u\n" +
 	"\x05Event\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x1a\n" +
 	"\bposition\x18\x02 \x01(\x03R\bposition\x12\x12\n" +
 	"\x04name\x18\x03 \x01(\tR\x04name\x12\x18\n" +
-	"\apayload\x18\x04 \x01(\fR\apayload\"B\n" +
+	"\apayload\x18\x04 \x01(\fR\apayload\x12\x12\n" +
+	"\x04skip\x18\x05 \x01(\bR\x04skip\"B\n" +
 	"\fPollResponse\x122\n" +
 	"\x06events\x18\x01 \x03(\v2\x1a.turgon.connector.v1.EventR\x06events\"?\n" +
 	"\rExportRequest\x12\x1a\n" +

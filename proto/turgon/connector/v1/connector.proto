@@ -175,6 +175,10 @@ message Event {
   string name = 3;
   // JSON.
   bytes payload = 4;
+  // A position the source read past without an event to start: items its
+  // filter left out. The worker moves the cursor to it and starts nothing,
+  // so a long run of left-out items is not read again on every poll.
+  bool skip = 5;
 }
 
 message PollResponse {

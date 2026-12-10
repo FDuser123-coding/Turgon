@@ -11,6 +11,8 @@
 # polled from change pointers of Turgon's own message type ZTURGON_DEBMAS
 # (a copy of DEBMAS: BD50 activates it, BD52 names the fields of object
 # class DEBI it tracks), so other distribution (BD21) is not disturbed.
+# Orders deleted or rejected are polled from ZTURGON_ORDERS's change
+# pointers (object class VERKBELEG); the RFC user then also reads VBUK.
 apiVersion: turgon.dev/v1alpha1
 kind: Connection
 metadata:
@@ -39,3 +41,7 @@ spec:
     changePointers:
       events:
         Customer.Changed: { messageType: ZTURGON_DEBMAS, record: get-customer }
+        # Orders deleted, or with every item rejected (VBUK-ABSTK C), from
+        # change pointers of ZTURGON_ORDERS (a copy of the order message
+        # type, object class VERKBELEG). Other changes are read past.
+        SalesOrder.Ended: { messageType: ZTURGON_ORDERS, ended: true }
