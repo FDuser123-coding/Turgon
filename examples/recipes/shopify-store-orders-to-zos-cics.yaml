@@ -1,0 +1,55 @@
+# The Shopify saga with a z/OS CICS order system as the ERP: each new
+# Shopify order becomes an order through the ORDCRT program (which finds
+# again an order with the same ORD-REF on a retry), and its number is
+# noted on the Shopify order. If the note cannot be written, ORDCAN cancels
+# the order. The mainframe connector runs in a sidecar.
+apiVersion: turgon.dev/v1alpha1
+kind: Recipe
+metadata:
+  name: shopify-store-orders-to-zos-cics
+  version: 1.0.0
+  description: "A Shopify order becomes a z/OS CICS order through ORDCRT; its number is added to the Shopify order as a note."
+spec:
+  trigger:
+    source: shopify-store
+    event: Order.Created
+  steps:
+    - map:
+        from: shopify-store.Order
+        to: model.SalesOrder
+        mapping: shopify-rest-order-to-order@1
+    # The master record's ID is the mainframe customer number (CUST-NO).
+    - resolve:
+        entity: model.Customer
+        strategy: probabilistic
+        autoMatchAbove: 0.95
+        match:
+          - { field: customerRef, kind: email }
+          - { field: customerRef, kind: domain }
+    - map:
+        from: model.SalesOrder
+        to: model.SalesOrder
+        mapping: sales-order-to-ordcrt@1
+    - write:
+        target: zos-cics
+        operation: create-order
+        # At most 20 characters: it is ORD-REF.
+        idempotencyKey: "SH-{{ source.id }}"
+        simulate: true
+        output: erpOrder
+        # The ERP's order, linked to its Shopify order.
+        link: { entity: model.SalesOrder, id: ORDER-NO, master: shopifyId }
+    - map:
+        from: model.SalesOrder
+        to: model.Order
+        mapping: sales-order-to-shopify-note@1
+    - write:
+        target: shopify-store
+        operation: update-order
+        idempotencyKey: "SHOPIFY-{{ source.id }}"
+        simulate: true
+  policies: [writeback-default]
+  capacity:
+    peakPerSecond: 1
+  slo:
+    p95Latency: 10s

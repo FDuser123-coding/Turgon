@@ -12,8 +12,8 @@ spec:
     # The ERP's document number where its result has one (Business Central's
     # and Odoo's number, SAP Business One's DocNum, QuickBooks' DocNumber,
     # Xero's InvoiceNumber, Exact Online's OrderNumber, Dynamics NAV's No, AX's
-    # SalesId), else the ID.
+    # SalesId, a mainframe program's ORDER-NO), else the ID.
     - target: note
-      expression: "'ERP order ' & $string([erpOrder.number, erpOrder.DocNum, erpOrder.DocNumber, erpOrder.InvoiceNumber, erpOrder.OrderNumber, erpOrder.No, erpOrder.salesId, erpOrder.id][0])"
+      expression: "'ERP order ' & $string([erpOrder.number, erpOrder.DocNum, erpOrder.DocNumber, erpOrder.InvoiceNumber, erpOrder.OrderNumber, erpOrder.No, erpOrder.salesId, erpOrder.`ORDER-NO`, erpOrder.id][0])"
       origin: human
       confidence: 1.0

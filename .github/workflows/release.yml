@@ -157,7 +157,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        connector: [sap-ecc, powerbi-export, shopify, stripe, dynamics-ax]
+        connector: [sap-ecc, powerbi-export, shopify, stripe, dynamics-ax, mainframe]
     permissions:
       contents: read
       packages: write

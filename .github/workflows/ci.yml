@@ -289,7 +289,7 @@ jobs:
           scripts/gen-proto.sh
           git diff --exit-code pkg/connector/remote/connectorpb
       - name: Build and test the Java connectors
-        run: gradle -p connectors build :sap-ecc-fake:installDist :powerbi-export:installDist :powerbi-fake:installDist :shopify:installDist :shopify-fake:installDist :stripe:installDist :stripe-fake:installDist :dynamics-ax:installDist :dynamics-ax-fake:installDist
+        run: gradle -p connectors build :sap-ecc-fake:installDist :powerbi-export:installDist :powerbi-fake:installDist :shopify:installDist :shopify-fake:installDist :stripe:installDist :stripe-fake:installDist :dynamics-ax:installDist :dynamics-ax-fake:installDist :mainframe:installDist :mainframe-fake:installDist
       - name: Drive the Java sidecars from Go over the protocol
         run: |
           TURGON_TEST_CONNECTOR_SAP_ECC=$PWD/connectors/sap-ecc-fake/build/install/turgon-connector-sap-ecc-demo/bin/turgon-connector-sap-ecc-demo \
@@ -301,6 +301,7 @@ jobs:
           TURGON_TEST_FAKE_STRIPE=$PWD/connectors/stripe-fake/build/install/turgon-fake-stripe/bin/turgon-fake-stripe \
           TURGON_TEST_CONNECTOR_DYNAMICS_AX=$PWD/connectors/dynamics-ax/build/install/turgon-connector-dynamics-ax/bin/turgon-connector-dynamics-ax \
           TURGON_TEST_FAKE_DYNAMICS_AX=$PWD/connectors/dynamics-ax-fake/build/install/turgon-fake-dynamics-ax/bin/turgon-fake-dynamics-ax \
+          TURGON_TEST_CONNECTOR_MAINFRAME=$PWD/connectors/mainframe-fake/build/install/turgon-connector-mainframe-demo/bin/turgon-connector-mainframe-demo \
             go test -race -count=1 -run TestJavaSidecar -v ./pkg/connector/remote/
       - name: Run a workflow on a webhook through a Java sidecar
         run: |
@@ -314,6 +315,7 @@ jobs:
           docker build -f connectors/Dockerfile --build-arg CONNECTOR=shopify -t turgon-connector-shopify:ci .
           docker build -f connectors/Dockerfile --build-arg CONNECTOR=stripe -t turgon-connector-stripe:ci .
           docker build -f connectors/Dockerfile --build-arg CONNECTOR=dynamics-ax -t turgon-connector-dynamics-ax:ci .
+          docker build -f connectors/Dockerfile --build-arg CONNECTOR=mainframe -t turgon-connector-mainframe:ci .
 
   splink:
     runs-on: ubuntu-latest
