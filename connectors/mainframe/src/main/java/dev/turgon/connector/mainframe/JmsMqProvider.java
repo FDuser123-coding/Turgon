@@ -43,6 +43,15 @@ public final class JmsMqProvider implements TransportProvider {
         Reflect.call(factory, "setTransportType", 1); // client
         String[] up = secret == null ? new String[] {"", ""} : secret.split(":", 2);
         Object conn = Reflect.call(factory, "createConnection", up[0], up.length > 1 ? up[1] : "");
+        try {
+            return open(cfg, mq, conn);
+        } catch (Exception e) {
+            Reflect.call(conn, "close"); // a half-opened connection is not left behind
+            throw e;
+        }
+    }
+
+    private Transport open(MainframeConfig cfg, Map<String, String> mq, Object conn) throws Exception {
         Reflect.call(conn, "start");
         Object session = Reflect.call(conn, "createSession", false, 1); // AUTO_ACKNOWLEDGE
         // targetClient=1: plain MQ messages, no JMS header (the bridges read the body).
@@ -58,6 +67,10 @@ public final class JmsMqProvider implements TransportProvider {
                 byte[] name = Arrays.copyOf(String.format("%-8s", program).getBytes(cs), 8);
                 Reflect.call(msg, "writeBytes", (Object) concat(name, record));
                 Reflect.call(msg, "setJMSReplyTo", rep);
+                // A request nobody waits for any more expires instead of
+                // running late; the bridge gives its reply the same expiry,
+                // so a late reply does not stay on the reply queue.
+                Reflect.call(producer, "setTimeToLive", timeout.toMillis());
                 Reflect.call(producer, "send", msg);
                 String id = (String) Reflect.call(msg, "getJMSMessageID");
                 Object consumer = Reflect.call(session, "createConsumer", rep, "JMSCorrelationID='" + id + "'");

@@ -75,7 +75,13 @@ final class MainframeEndpoint implements Endpoint {
 
     private JsonNode call(MainframeConfig.Program p, ObjectNode doc) throws Exception {
         byte[] rec = p.request().encode(doc);
-        byte[] reply = transport().call(p.program(), rec, Duration.ofSeconds(cfg.timeoutSeconds()));
+        byte[] reply;
+        try {
+            reply = transport().call(p.program(), rec, Duration.ofSeconds(cfg.timeoutSeconds()));
+        } catch (Exception e) {
+            dropTransport(); // a broken connection is opened again on the next call
+            throw e;
+        }
         ObjectNode out = p.reply().decode(reply);
         if (!p.statusField().isEmpty()) {
             String status = out.path(p.statusField()).asText("");
@@ -118,9 +124,27 @@ final class MainframeEndpoint implements Endpoint {
             if (idempotencyKey == null || idempotencyKey.isEmpty()) {
                 throw new ConnectorException.Invalid(operation + " puts the idempotency key in " + p.keyField() + ", and the write has none");
             }
-            doc.put(p.keyField(), idempotencyKey);
+            doc.put(p.keyField(), fit(idempotencyKey, p.request().field(p.keyField()).length()));
         }
         return call(p, doc);
+    }
+
+    /**
+     * The key as it fits the field: as it is when it fits, otherwise cut,
+     * with a hash of the whole key at its end, so the same key always
+     * gives the same value and different keys stay apart.
+     */
+    static String fit(String key, int len) {
+        if (key.length() <= len) {
+            return key;
+        }
+        try {
+            byte[] h = java.security.MessageDigest.getInstance("SHA-256").digest(key.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            String hash = java.util.HexFormat.of().formatHex(h, 0, 5);
+            return key.substring(0, len - hash.length() - 1) + "-" + hash; // "-" is in every EBCDIC code page
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     @Override
@@ -150,6 +174,17 @@ final class MainframeEndpoint implements Endpoint {
                     + " bytes, reply " + e.getValue().reply().length() + " bytes (" + cfg.encoding() + ")"));
         }
         return out;
+    }
+
+    private synchronized void dropTransport() {
+        if (transport != null) {
+            try {
+                transport.close();
+            } catch (Exception ignored) {
+                // it is being dropped because it failed
+            }
+            transport = null;
+        }
     }
 
     @Override

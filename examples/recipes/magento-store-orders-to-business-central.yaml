@@ -1,0 +1,51 @@
+# The web shop saga with Magento as the shop and Business Central as the ERP: each
+# new order becomes an Business Central sales order, and its number is added as
+# a comment on the Magento order. If that cannot be written, the ERP order is undone.
+apiVersion: turgon.dev/v1alpha1
+kind: Recipe
+metadata:
+  name: magento-store-orders-to-business-central
+  version: 1.0.0
+  description: "A Magento order becomes an Business Central sales order; its number is noted on the Magento order."
+spec:
+  trigger:
+    source: magento-store
+    event: Order.Created
+  steps:
+    - map:
+        from: magento-store.Order
+        to: model.SalesOrder
+        mapping: magento-order-to-order@1
+    # The master record's ID is the Business Central customer number.
+    - resolve:
+        entity: model.Customer
+        strategy: probabilistic
+        autoMatchAbove: 0.95
+        match:
+          - { field: customerRef, kind: email }
+          - { field: customerRef, kind: domain }
+    - map:
+        from: model.SalesOrder
+        to: model.SalesOrder
+        mapping: sales-order-to-business-central-order@1
+    - write:
+        target: business-central
+        operation: create-sales-order
+        idempotencyKey: "MAGENTO-{{ source.entity_id }}"
+        simulate: true
+        output: erpOrder
+        link: { entity: model.SalesOrder, id: id, master: shopOrderId }
+    - map:
+        from: model.SalesOrder
+        to: model.Order
+        mapping: sales-order-to-shop-comment@1
+    - write:
+        target: magento-store
+        operation: add-order-comment
+        idempotencyKey: "MAGENTO-{{ source.entity_id }}"
+        simulate: true
+  policies: [writeback-default]
+  capacity:
+    peakPerSecond: 1
+  slo:
+    p95Latency: 10s

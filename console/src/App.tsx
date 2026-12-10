@@ -7,6 +7,7 @@ import { Audit } from "./pages/Audit";
 import { Catalog } from "./pages/Catalog";
 import { firstName } from "./format";
 import { Integrations } from "./pages/Integrations";
+import { Legacy } from "./pages/Legacy";
 import { Overview } from "./pages/Overview";
 import { Recipe } from "./pages/Recipe";
 import { Metadata, MetadataDetail } from "./pages/Metadata";
@@ -42,6 +43,7 @@ export function App() {
   else if (path.startsWith("/runs/")) page = <RunDetail id={decodeURIComponent(path.slice("/runs/".length))} user={user} />;
   else if (path === "/audit") page = <Audit />;
   else if (path === "/catalog") page = <Catalog user={user} />;
+  else if (path === "/legacy") page = <Legacy user={user} />;
   else if (path === "/metadata") page = <Metadata />;
   else if (path.startsWith("/metadata/")) page = <MetadataDetail endpoint={decodeURIComponent(path.slice("/metadata/".length))} />;
   else page = <p>Not found.</p>;
@@ -75,6 +77,7 @@ export function App() {
           <div className="nav-group">Build</div>
           {item("/integrations", "Recipes and systems", "⌘")}
           {item("/catalog", "Mappings", "≡")}
+          {item("/legacy", "Legacy code", "⌗")}
           <div className="nav-group">Govern</div>
           {item("/audit", "Audit log", "◷")}
           {item("/metadata", "Metadata and drift", "◇")}

@@ -1,0 +1,53 @@
+# The web shop saga with Commerce Cloud as the shop and Odoo as the ERP: each
+# new order becomes an Odoo sales order, and its number is added as
+# a note on the Commerce Cloud order. If that cannot be written, the ERP order is undone.
+apiVersion: turgon.dev/v1alpha1
+kind: Recipe
+metadata:
+  name: commerce-cloud-orders-to-odoo
+  version: 1.0.0
+  description: "A Commerce Cloud order becomes an Odoo sales order; its number is noted on the Commerce Cloud order."
+spec:
+  trigger:
+    source: commerce-cloud-store
+    event: Order.Created
+  steps:
+    - map:
+        from: commerce-cloud-store.Order
+        to: model.SalesOrder
+        mapping: commerce-cloud-order-to-order@1
+    # The master record's ID is the Odoo partner's ID.
+    - resolve:
+        entity: model.Customer
+        strategy: probabilistic
+        autoMatchAbove: 0.95
+        match:
+          - { field: customerRef, kind: email }
+          - { field: customerRef, kind: domain }
+    - map:
+        from: model.SalesOrder
+        to: model.SalesOrder
+        mapping: sales-order-to-odoo-order@1
+    - write:
+        target: odoo-erp
+        operation: create-sales-order
+        idempotencyKey: "SFCC-{{ source.data.order_no }}"
+        simulate: true
+        # The ERP prices the order in its dry run: a total more than 1% off the shop's asks a person.
+        checkAmount: { preview: record.amount_untaxed, tolerance: 0.01 }
+        output: erpOrder
+        link: { entity: model.SalesOrder, id: id, master: shopOrderId }
+    - map:
+        from: model.SalesOrder
+        to: model.Order
+        mapping: sales-order-to-shop-comment@1
+    - write:
+        target: commerce-cloud-store
+        operation: add-order-note
+        idempotencyKey: "SFCC-{{ source.data.order_no }}"
+        simulate: true
+  policies: [writeback-default]
+  capacity:
+    peakPerSecond: 1
+  slo:
+    p95Latency: 10s

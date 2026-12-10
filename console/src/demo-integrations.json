@@ -18,6 +18,8 @@
       ],
       "flows": [
         "business-central-deleted-orders-to-shopify-note",
+        "commerce-cloud-orders-to-business-central",
+        "magento-store-orders-to-business-central",
         "shopify-store-orders-to-business-central"
       ]
     },
@@ -65,7 +67,11 @@
         "add-order-note"
       ],
       "flows": [
-        "commerce-cloud-orders-to-netsuite"
+        "commerce-cloud-orders-to-business-central",
+        "commerce-cloud-orders-to-dynamics-ax",
+        "commerce-cloud-orders-to-netsuite",
+        "commerce-cloud-orders-to-odoo",
+        "commerce-cloud-orders-to-s4"
       ]
     },
     {
@@ -79,6 +85,8 @@
         "create-sales-order"
       ],
       "flows": [
+        "commerce-cloud-orders-to-dynamics-ax",
+        "magento-store-orders-to-dynamics-ax",
         "shopify-store-orders-to-dynamics-ax"
       ]
     },
@@ -254,8 +262,12 @@
         "add-order-comment"
       ],
       "flows": [
+        "magento-store-orders-to-business-central",
+        "magento-store-orders-to-dynamics-ax",
         "magento-store-orders-to-ibmi",
-        "magento-store-orders-to-netsuite"
+        "magento-store-orders-to-netsuite",
+        "magento-store-orders-to-odoo",
+        "magento-store-orders-to-s4"
       ]
     },
     {
@@ -315,6 +327,8 @@
         "create-sales-order"
       ],
       "flows": [
+        "commerce-cloud-orders-to-odoo",
+        "magento-store-orders-to-odoo",
         "odoo-erp-cancelled-orders-to-shopify-note",
         "odoo-erp-overdue-orders-to-shopify-note",
         "shopify-store-orders-to-odoo"
@@ -387,6 +401,8 @@
         "create-sales-order"
       ],
       "flows": [
+        "commerce-cloud-orders-to-s4",
+        "magento-store-orders-to-s4",
         "s4-prod-deleted-orders-to-shopify-note",
         "s4-prod-overdue-orders-to-shopify-note",
         "s4-prod-rejected-orders-to-shopify-note",
@@ -757,6 +773,136 @@
       "slo": "p95 10s"
     },
     {
+      "name": "commerce-cloud-orders-to-business-central",
+      "version": "1.0.0",
+      "description": "A Commerce Cloud order becomes an Business Central sales order; its number is noted on the Commerce Cloud order.",
+      "level": "L1",
+      "deployable": true,
+      "trigger": {
+        "system": "commerce-cloud-store",
+        "event": "Order.Created",
+        "delivery": "polling"
+      },
+      "steps": [
+        {
+          "kind": "map",
+          "mapping": "commerce-cloud-order-to-order@1.0.0",
+          "from": "commerce-cloud-store.Order",
+          "to": "model.SalesOrder",
+          "fields": 8
+        },
+        {
+          "kind": "resolve",
+          "entity": "model.Customer",
+          "strategy": "probabilistic"
+        },
+        {
+          "kind": "map",
+          "mapping": "sales-order-to-business-central-order@1.2.0",
+          "from": "model.SalesOrder",
+          "to": "model.SalesOrder",
+          "fields": 6
+        },
+        {
+          "kind": "write",
+          "entity": "SalesOrder",
+          "system": "business-central",
+          "operation": "create-sales-order",
+          "risk": "high",
+          "approval": "policy",
+          "simulation": "preview",
+          "compensation": "delete-sales-order"
+        },
+        {
+          "kind": "map",
+          "mapping": "sales-order-to-shop-comment@1.1.0",
+          "from": "model.SalesOrder",
+          "to": "model.Order",
+          "fields": 2
+        },
+        {
+          "kind": "write",
+          "entity": "Order",
+          "system": "commerce-cloud-store",
+          "operation": "add-order-note",
+          "risk": "low",
+          "approval": "policy",
+          "simulation": "preview",
+          "compensation": "delete-order-note"
+        }
+      ],
+      "targets": [
+        "business-central",
+        "commerce-cloud-store"
+      ],
+      "slo": "p95 10s"
+    },
+    {
+      "name": "commerce-cloud-orders-to-dynamics-ax",
+      "version": "1.0.0",
+      "description": "A Commerce Cloud order becomes an Dynamics AX sales order; its number is noted on the Commerce Cloud order.",
+      "level": "L1",
+      "deployable": true,
+      "trigger": {
+        "system": "commerce-cloud-store",
+        "event": "Order.Created",
+        "delivery": "polling"
+      },
+      "steps": [
+        {
+          "kind": "map",
+          "mapping": "commerce-cloud-order-to-order@1.0.0",
+          "from": "commerce-cloud-store.Order",
+          "to": "model.SalesOrder",
+          "fields": 8
+        },
+        {
+          "kind": "resolve",
+          "entity": "model.Customer",
+          "strategy": "probabilistic"
+        },
+        {
+          "kind": "map",
+          "mapping": "sales-order-to-ax-order@1.1.0",
+          "from": "model.SalesOrder",
+          "to": "model.SalesOrder",
+          "fields": 5
+        },
+        {
+          "kind": "write",
+          "entity": "SalesOrder",
+          "system": "dynamics-ax-prod",
+          "operation": "create-sales-order",
+          "risk": "high",
+          "approval": "policy",
+          "simulation": "preview",
+          "compensation": "delete-sales-order"
+        },
+        {
+          "kind": "map",
+          "mapping": "sales-order-to-shop-comment@1.1.0",
+          "from": "model.SalesOrder",
+          "to": "model.Order",
+          "fields": 2
+        },
+        {
+          "kind": "write",
+          "entity": "Order",
+          "system": "commerce-cloud-store",
+          "operation": "add-order-note",
+          "risk": "low",
+          "approval": "policy",
+          "simulation": "preview",
+          "compensation": "delete-order-note"
+        }
+      ],
+      "targets": [
+        "dynamics-ax-prod",
+        "commerce-cloud-store"
+      ],
+      "slo": "p95 10s"
+    },
+    {
       "name": "commerce-cloud-orders-to-netsuite",
       "version": "1.0.0",
       "description": "A Commerce Cloud order becomes a NetSuite sales order; the NetSuite number is added to the order as a note.",
@@ -799,7 +945,7 @@
         },
         {
           "kind": "map",
-          "mapping": "sales-order-to-shop-comment@1.0.0",
+          "mapping": "sales-order-to-shop-comment@1.1.0",
           "from": "model.SalesOrder",
           "to": "model.Order",
           "fields": 2
@@ -817,6 +963,129 @@
       ],
       "targets": [
         "netsuite-erp",
+        "commerce-cloud-store"
+      ],
+      "slo": "p95 10s"
+    },
+    {
+      "name": "commerce-cloud-orders-to-odoo",
+      "version": "1.0.0",
+      "description": "A Commerce Cloud order becomes an Odoo sales order; its number is noted on the Commerce Cloud order.",
+      "level": "L1",
+      "deployable": true,
+      "trigger": {
+        "system": "commerce-cloud-store",
+        "event": "Order.Created",
+        "delivery": "polling"
+      },
+      "steps": [
+        {
+          "kind": "map",
+          "mapping": "commerce-cloud-order-to-order@1.0.0",
+          "from": "commerce-cloud-store.Order",
+          "to": "model.SalesOrder",
+          "fields": 8
+        },
+        {
+          "kind": "resolve",
+          "entity": "model.Customer",
+          "strategy": "probabilistic"
+        },
+        {
+          "kind": "map",
+          "mapping": "sales-order-to-odoo-order@1.1.0",
+          "from": "model.SalesOrder",
+          "to": "model.SalesOrder",
+          "fields": 7
+        },
+        {
+          "kind": "write",
+          "entity": "SalesOrder",
+          "system": "odoo-erp",
+          "operation": "create-sales-order",
+          "risk": "high",
+          "approval": "policy",
+          "simulation": "onchange",
+          "compensation": "cancel-sales-order"
+        },
+        {
+          "kind": "map",
+          "mapping": "sales-order-to-shop-comment@1.1.0",
+          "from": "model.SalesOrder",
+          "to": "model.Order",
+          "fields": 2
+        },
+        {
+          "kind": "write",
+          "entity": "Order",
+          "system": "commerce-cloud-store",
+          "operation": "add-order-note",
+          "risk": "low",
+          "approval": "policy",
+          "simulation": "preview",
+          "compensation": "delete-order-note"
+        }
+      ],
+      "targets": [
+        "odoo-erp",
+        "commerce-cloud-store"
+      ],
+      "slo": "p95 10s"
+    },
+    {
+      "name": "commerce-cloud-orders-to-s4",
+      "version": "1.0.0",
+      "description": "A Commerce Cloud order becomes an SAP S/4HANA sales order; its number is noted on the Commerce Cloud order.",
+      "level": "L1",
+      "deployable": true,
+      "trigger": {
+        "system": "commerce-cloud-store",
+        "event": "Order.Created",
+        "delivery": "polling"
+      },
+      "steps": [
+        {
+          "kind": "map",
+          "mapping": "commerce-cloud-order-to-order@1.0.0",
+          "from": "commerce-cloud-store.Order",
+          "to": "model.SalesOrder",
+          "fields": 8
+        },
+        {
+          "kind": "resolve",
+          "entity": "model.Customer",
+          "strategy": "probabilistic"
+        },
+        {
+          "kind": "write",
+          "entity": "SalesOrder",
+          "system": "s4-prod",
+          "operation": "create-sales-order",
+          "risk": "high",
+          "approval": "policy",
+          "simulation": "testrun",
+          "compensation": "delete-sales-order"
+        },
+        {
+          "kind": "map",
+          "mapping": "sales-order-to-shop-comment@1.1.0",
+          "from": "model.SalesOrder",
+          "to": "model.Order",
+          "fields": 2
+        },
+        {
+          "kind": "write",
+          "entity": "Order",
+          "system": "commerce-cloud-store",
+          "operation": "add-order-note",
+          "risk": "low",
+          "approval": "policy",
+          "simulation": "preview",
+          "compensation": "delete-order-note"
+        }
+      ],
+      "targets": [
+        "s4-prod",
         "commerce-cloud-store"
       ],
       "slo": "p95 10s"
@@ -1119,6 +1388,136 @@
       "slo": "p95 2s"
     },
     {
+      "name": "magento-store-orders-to-business-central",
+      "version": "1.0.0",
+      "description": "A Magento order becomes an Business Central sales order; its number is noted on the Magento order.",
+      "level": "L1",
+      "deployable": true,
+      "trigger": {
+        "system": "magento-store",
+        "event": "Order.Created",
+        "delivery": "polling"
+      },
+      "steps": [
+        {
+          "kind": "map",
+          "mapping": "magento-order-to-order@1.0.0",
+          "from": "magento-store.Order",
+          "to": "model.SalesOrder",
+          "fields": 8
+        },
+        {
+          "kind": "resolve",
+          "entity": "model.Customer",
+          "strategy": "probabilistic"
+        },
+        {
+          "kind": "map",
+          "mapping": "sales-order-to-business-central-order@1.2.0",
+          "from": "model.SalesOrder",
+          "to": "model.SalesOrder",
+          "fields": 6
+        },
+        {
+          "kind": "write",
+          "entity": "SalesOrder",
+          "system": "business-central",
+          "operation": "create-sales-order",
+          "risk": "high",
+          "approval": "policy",
+          "simulation": "preview",
+          "compensation": "delete-sales-order"
+        },
+        {
+          "kind": "map",
+          "mapping": "sales-order-to-shop-comment@1.1.0",
+          "from": "model.SalesOrder",
+          "to": "model.Order",
+          "fields": 2
+        },
+        {
+          "kind": "write",
+          "entity": "Order",
+          "system": "magento-store",
+          "operation": "add-order-comment",
+          "risk": "low",
+          "approval": "policy",
+          "simulation": "preview",
+          "compensation": "withdraw-order-comment"
+        }
+      ],
+      "targets": [
+        "business-central",
+        "magento-store"
+      ],
+      "slo": "p95 10s"
+    },
+    {
+      "name": "magento-store-orders-to-dynamics-ax",
+      "version": "1.0.0",
+      "description": "A Magento order becomes an Dynamics AX sales order; its number is noted on the Magento order.",
+      "level": "L1",
+      "deployable": true,
+      "trigger": {
+        "system": "magento-store",
+        "event": "Order.Created",
+        "delivery": "polling"
+      },
+      "steps": [
+        {
+          "kind": "map",
+          "mapping": "magento-order-to-order@1.0.0",
+          "from": "magento-store.Order",
+          "to": "model.SalesOrder",
+          "fields": 8
+        },
+        {
+          "kind": "resolve",
+          "entity": "model.Customer",
+          "strategy": "probabilistic"
+        },
+        {
+          "kind": "map",
+          "mapping": "sales-order-to-ax-order@1.1.0",
+          "from": "model.SalesOrder",
+          "to": "model.SalesOrder",
+          "fields": 5
+        },
+        {
+          "kind": "write",
+          "entity": "SalesOrder",
+          "system": "dynamics-ax-prod",
+          "operation": "create-sales-order",
+          "risk": "high",
+          "approval": "policy",
+          "simulation": "preview",
+          "compensation": "delete-sales-order"
+        },
+        {
+          "kind": "map",
+          "mapping": "sales-order-to-shop-comment@1.1.0",
+          "from": "model.SalesOrder",
+          "to": "model.Order",
+          "fields": 2
+        },
+        {
+          "kind": "write",
+          "entity": "Order",
+          "system": "magento-store",
+          "operation": "add-order-comment",
+          "risk": "low",
+          "approval": "policy",
+          "simulation": "preview",
+          "compensation": "withdraw-order-comment"
+        }
+      ],
+      "targets": [
+        "dynamics-ax-prod",
+        "magento-store"
+      ],
+      "slo": "p95 10s"
+    },
+    {
       "name": "magento-store-orders-to-ibmi",
       "version": "1.0.0",
       "description": "A Magento order becomes an IBM i order through ORDCRT; its number is added to the Magento order as a comment.",
@@ -1161,7 +1560,7 @@
         },
         {
           "kind": "map",
-          "mapping": "sales-order-to-shop-comment@1.0.0",
+          "mapping": "sales-order-to-shop-comment@1.1.0",
           "from": "model.SalesOrder",
           "to": "model.Order",
           "fields": 2
@@ -1226,7 +1625,7 @@
         },
         {
           "kind": "map",
-          "mapping": "sales-order-to-shop-comment@1.0.0",
+          "mapping": "sales-order-to-shop-comment@1.1.0",
           "from": "model.SalesOrder",
           "to": "model.Order",
           "fields": 2
@@ -1244,6 +1643,129 @@
       ],
       "targets": [
         "netsuite-erp",
+        "magento-store"
+      ],
+      "slo": "p95 10s"
+    },
+    {
+      "name": "magento-store-orders-to-odoo",
+      "version": "1.0.0",
+      "description": "A Magento order becomes an Odoo sales order; its number is noted on the Magento order.",
+      "level": "L1",
+      "deployable": true,
+      "trigger": {
+        "system": "magento-store",
+        "event": "Order.Created",
+        "delivery": "polling"
+      },
+      "steps": [
+        {
+          "kind": "map",
+          "mapping": "magento-order-to-order@1.0.0",
+          "from": "magento-store.Order",
+          "to": "model.SalesOrder",
+          "fields": 8
+        },
+        {
+          "kind": "resolve",
+          "entity": "model.Customer",
+          "strategy": "probabilistic"
+        },
+        {
+          "kind": "map",
+          "mapping": "sales-order-to-odoo-order@1.1.0",
+          "from": "model.SalesOrder",
+          "to": "model.SalesOrder",
+          "fields": 7
+        },
+        {
+          "kind": "write",
+          "entity": "SalesOrder",
+          "system": "odoo-erp",
+          "operation": "create-sales-order",
+          "risk": "high",
+          "approval": "policy",
+          "simulation": "onchange",
+          "compensation": "cancel-sales-order"
+        },
+        {
+          "kind": "map",
+          "mapping": "sales-order-to-shop-comment@1.1.0",
+          "from": "model.SalesOrder",
+          "to": "model.Order",
+          "fields": 2
+        },
+        {
+          "kind": "write",
+          "entity": "Order",
+          "system": "magento-store",
+          "operation": "add-order-comment",
+          "risk": "low",
+          "approval": "policy",
+          "simulation": "preview",
+          "compensation": "withdraw-order-comment"
+        }
+      ],
+      "targets": [
+        "odoo-erp",
+        "magento-store"
+      ],
+      "slo": "p95 10s"
+    },
+    {
+      "name": "magento-store-orders-to-s4",
+      "version": "1.0.0",
+      "description": "A Magento order becomes an SAP S/4HANA sales order; its number is noted on the Magento order.",
+      "level": "L1",
+      "deployable": true,
+      "trigger": {
+        "system": "magento-store",
+        "event": "Order.Created",
+        "delivery": "polling"
+      },
+      "steps": [
+        {
+          "kind": "map",
+          "mapping": "magento-order-to-order@1.0.0",
+          "from": "magento-store.Order",
+          "to": "model.SalesOrder",
+          "fields": 8
+        },
+        {
+          "kind": "resolve",
+          "entity": "model.Customer",
+          "strategy": "probabilistic"
+        },
+        {
+          "kind": "write",
+          "entity": "SalesOrder",
+          "system": "s4-prod",
+          "operation": "create-sales-order",
+          "risk": "high",
+          "approval": "policy",
+          "simulation": "testrun",
+          "compensation": "delete-sales-order"
+        },
+        {
+          "kind": "map",
+          "mapping": "sales-order-to-shop-comment@1.1.0",
+          "from": "model.SalesOrder",
+          "to": "model.Order",
+          "fields": 2
+        },
+        {
+          "kind": "write",
+          "entity": "Order",
+          "system": "magento-store",
+          "operation": "add-order-comment",
+          "risk": "low",
+          "approval": "policy",
+          "simulation": "preview",
+          "compensation": "withdraw-order-comment"
+        }
+      ],
+      "targets": [
+        "s4-prod",
         "magento-store"
       ],
       "slo": "p95 10s"
@@ -2213,10 +2735,10 @@
         },
         {
           "kind": "map",
-          "mapping": "sales-order-to-business-central-order@1.1.0",
+          "mapping": "sales-order-to-business-central-order@1.2.0",
           "from": "model.SalesOrder",
           "to": "model.SalesOrder",
-          "fields": 5
+          "fields": 6
         },
         {
           "kind": "write",
@@ -2343,10 +2865,10 @@
         },
         {
           "kind": "map",
-          "mapping": "sales-order-to-ax-order@1.0.0",
+          "mapping": "sales-order-to-ax-order@1.1.0",
           "from": "model.SalesOrder",
           "to": "model.SalesOrder",
-          "fields": 4
+          "fields": 5
         },
         {
           "kind": "write",
@@ -2719,10 +3241,10 @@
         },
         {
           "kind": "map",
-          "mapping": "sales-order-to-odoo-order@1.0.0",
+          "mapping": "sales-order-to-odoo-order@1.1.0",
           "from": "model.SalesOrder",
           "to": "model.SalesOrder",
-          "fields": 6
+          "fields": 7
         },
         {
           "kind": "write",

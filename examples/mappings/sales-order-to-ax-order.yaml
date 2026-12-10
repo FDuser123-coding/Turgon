@@ -5,7 +5,7 @@ apiVersion: turgon.dev/v1alpha1
 kind: Mapping
 metadata:
   name: sales-order-to-ax-order
-  version: 1.0.0
+  version: 1.1.0
 spec:
   from: model.SalesOrder
   to: model.SalesOrder
@@ -17,3 +17,4 @@ spec:
       origin: human
       confidence: 0.95
     - { target: shopifyId,       expression: "shopifyId",  origin: human, confidence: 1.0 }
+    - { target: shopOrderId,     expression: "shopOrderId", origin: human, confidence: 1.0 }

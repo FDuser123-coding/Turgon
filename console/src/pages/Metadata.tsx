@@ -13,7 +13,7 @@ export function Metadata() {
   return (
     <section>
       <header className="page-head">
-        <h1>Metadata</h1>
+        <h1>Metadata and drift</h1>
         <p className="muted">
           What each connected system holds, as <span className="mono">turgon discover</span> last found it: tables, sObjects,
           entity sets, BAPIs and IDoc segments, with their fields, and what in Turgon uses each field. A change that can break

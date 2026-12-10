@@ -86,7 +86,14 @@ class MainframeEndpointTest {
             assertEquals("LOVELACE GMBH", e.read("get-customer", "1000").path("CUST-NAME").asText());
             assertThrows(ConnectorException.NotFound.class, () -> e.read("get-customer", "9999"));
             assertThrows(ConnectorException.Invalid.class, () -> e.commit("create-order", "SH-1003", JSON.readTree("{\"CUST-NO\": \"ACME\"}")));
-            assertThrows(ConnectorException.Invalid.class, () -> e.commit("create-order", "a key far too long for ORD-REF", JSON.readTree(ORDER)));
+            // A key longer than ORD-REF is cut with a hash of the whole: the
+            // same key finds its order again, another key makes another.
+            JsonNode a = e.commit("create-order", "s4-sales-order-5000124~2", JSON.readTree(ORDER));
+            JsonNode again = e.commit("create-order", "s4-sales-order-5000124~2", JSON.readTree(ORDER));
+            JsonNode b = e.commit("create-order", "s4-sales-order-5000124~3", JSON.readTree(ORDER));
+            assertEquals(a.path("ORDER-NO").asText(), again.path("ORDER-NO").asText());
+            assertTrue(!a.path("ORDER-NO").asText().equals(b.path("ORDER-NO").asText()));
+            assertEquals(20, MainframeEndpoint.fit("s4-sales-order-5000124~2", 20).length());
         }
     }
 

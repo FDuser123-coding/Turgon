@@ -52,6 +52,12 @@ public final class DataQueueProvider implements TransportProvider {
                 Reflect.call(req, "write", (Object) JmsMqProvider.concat(JmsMqProvider.concat(key, name), record));
                 Object entry = Reflect.call(rep, "read", key, (int) timeout.toSeconds(), "EQ");
                 if (entry == null) {
+                    // A reply arriving now would stay under its key: clear it.
+                    try {
+                        Reflect.call(rep, "clear", (Object) key);
+                    } catch (Exception ignored) {
+                        // best effort: the timeout is what the caller needs to know
+                    }
                     throw new java.io.IOException("no reply from " + program + " within " + timeout.toSeconds() + "s on " + q.get("replyQueue"));
                 }
                 return (byte[]) Reflect.call(entry, "getData");

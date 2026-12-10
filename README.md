@@ -1902,8 +1902,9 @@ approval, and a note written back on the shop's order with the ERP's number.
   signed in through Account Manager (client credentials). Orders are searched by creation date;
   the note is an order note, deleted by its ID if a later write fails.
 
-Recipes: `magento-store-orders-to-netsuite`, `commerce-cloud-orders-to-netsuite` and
-`magento-store-orders-to-ibmi`. The rest connector's operations take `withParams`: a write
+Recipes: each shop's orders go to NetSuite, SAP S/4HANA, Business Central, Odoo and Dynamics
+AX (`magento-store-orders-to-<erp>`, `commerce-cloud-orders-to-<erp>`, with `netsuite`, `s4`,
+`business-central`, `odoo`, `dynamics-ax`), and Magento's to IBM i (`magento-store-orders-to-ibmi`). The rest connector's operations take `withParams`: a write
 whose system answers with a bare value (Magento's `true`) hands its undo the request's
 parameters as well, so the undo knows which order it was. Both are tested against fakes
 (`go run ./internal/tools/fakemagento`, `./internal/tools/fakesfcc`), not yet real stores.
@@ -1916,8 +1917,10 @@ parameters as well, so the undo knows which order it was. Both are tested agains
   and deleted by its key (with `If-Match`) to undo it. Recipe: `shopify-store-orders-to-dynamics-nav`.
 - **AX 2012** (`examples/connections/dynamics-ax-prod.yaml`): the AIF `SalesOrderService`
   over SOAP, from the Camel/Java `dynamics-ax` connector (`connectors/dynamics-ax`). A create
-  first looks for an order with the same `PurchOrderFormNum` (the idempotency key, at most 20
-  characters); an AIF fault comes back as a refusal with AX's infolog. Recipe:
+  first looks for an order with the same `PurchOrderFormNum` (the idempotency key; a longer key,
+  or one with characters AX's query ranges read as operators, becomes a safe prefix and a hash). An
+  AIF fault with validation messages comes back as a refusal with AX's infolog; one without (AOS
+  busy, a deadlock) is retried. Deleting an order already gone succeeds, so a retried undo does too. Recipe:
   `shopify-store-orders-to-dynamics-ax`.
 
 Both are tested against fakes (`connectors/dynamics-ax-fake` for AIF), not yet real servers.
@@ -1939,7 +1942,15 @@ zoned and packed (COMP-3) decimals, binary (COMP), `OCCURS` and `REDEFINES`.
 
 A write's idempotency key goes into the program's `keyField` (the program must find an order it
 already made with it), a read's ID into its `idField`, and the program's return code maps to
-success, refusal (with its message field) or not found. IBM MQ's Jakarta Messaging classes and
+success, refusal (with its message field) or not found. The connector checks these fields exist
+where it puts or reads them: `keyField` must be text of at least 12 characters, and a longer key
+is cut with a hash of the whole key, so a retry still finds its order. Copybooks may be fixed
+format (sequence numbers) or free format, indented as they like; `OCCURS ... DEPENDING ON`,
+`SIGN SEPARATE` and `SYNCHRONIZED` are refused rather than laid out wrong, and so are text the
+code page cannot hold and a list or object given for a single field. MQ requests expire with the
+call's timeout, so a CICS program does not run after Turgon gave up on it; a failed connection is
+opened again on the next call. On IBM i, the dispatcher job should drop requests older than the
+timeout. IBM MQ's Jakarta Messaging classes and
 JTOpen (jt400) are IBM's to license and are mounted into the sidecar. For tests and demos,
 `TURGON_MAINFRAME_TRANSPORT=fake` swaps the transport for a fake mainframe
 (`connectors/mainframe-fake`). Recipes: `shopify-store-orders-to-zos-cics` and
@@ -1972,6 +1983,11 @@ turgon legacy translate ./src --program PRICECALC --out connectors/legacy-pricec
   Nothing is deployed: a person reviews it, adds it to `connectors/settings.gradle.kts` and
   builds it. `connectors/legacy-pricecalc` is what it writes for the sample program in
   `pkg/legacy/testdata`, built and tested in CI.
+- **In the console**, the **Legacy code** page does the same: an operator uploads the sources
+  and gets the programs found, the connection and the report. With `turgon console --legacy-ai`
+  it can ask Claude for mappings, and a data steward approves or rejects each proposed field and
+  downloads the mapping with the approved fields marked. Uploads and reviews go to the audit log,
+  an upload saying whether its sources were sent to Claude.
 - **`--ai`** sends the programs' source to the Claude API (Claude Opus 5.5) with the
   environment's credentials (`ant auth login`, or `ANTHROPIC_API_KEY`). Its answers come through
   a tool with a strict schema; mappings it proposes carry origin `ai`, so the verifier queues
@@ -2320,6 +2336,9 @@ and with `--prometheus-url` its alerts (see "Alerts in the console" under monito
 `turgon integrations -c <catalog>` prints the same map in a terminal.
 
 The other pages are:
+
+- **Legacy code**: COBOL, copybooks, SQL and RPG in, a draft connection, mappings and a report out
+  (see "Legacy code" above);
 
 - the approval queue, beside the request chosen: why it waits for a person first, its dry-run
   preview, and approve or reject with a note that goes into the audit log;

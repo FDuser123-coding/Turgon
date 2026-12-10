@@ -6,6 +6,10 @@ import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import dev.turgon.connector.sdk.ConnectorException;
 import java.math.BigDecimal;
+import java.nio.ByteBuffer;
+import java.nio.CharBuffer;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.CodingErrorAction;
 import java.math.BigInteger;
 import java.math.RoundingMode;
 import java.nio.charset.Charset;
@@ -39,7 +43,7 @@ public final class Copybook {
 
     /** One item: a group (children) or an elementary field. */
     public record Item(int level, String name, int offset, int length, Kind kind, int digits, int scale, boolean signed,
-            int occurs, List<Item> children) {
+            int occurs, List<Item> children, boolean array) {
         public boolean group() {
             return kind == Kind.GROUP;
         }
@@ -60,6 +64,16 @@ public final class Copybook {
     /** The record's length in bytes. */
     public int length() {
         return length;
+    }
+
+    /** The top-level elementary field of that name (not in a group, not repeated), or null. */
+    public Item field(String name) {
+        for (Item it : items) {
+            if (it.name().equals(name) && !it.group() && !it.array() && it.occurs() > 0) {
+                return it;
+            }
+        }
+        return null;
     }
 
     /** The top-level items (the 01 level's children, or the 01 items themselves). */
@@ -94,18 +108,21 @@ public final class Copybook {
         } else {
             top = children(entries, i0, 0, pos, 0);
         }
+        if (pos[0] == 0) {
+            throw new ConnectorException.Invalid("the copybook describes no fields");
+        }
         return new Copybook(top, pos[0], cs);
     }
 
     /** The entries, each ending with a period, without comments, sequence numbers or 88 levels. */
     private static List<Entry> entries(String source) {
         StringBuilder text = new StringBuilder();
-        for (String raw : source.split("\\R")) {
+        String[] lines = source.split("\\R");
+        boolean fixed = fixedFormat(lines);
+        for (String raw : lines) {
             String line = raw;
             // Fixed format: columns 1-6 are a sequence number, 7 the indicator.
-            if (line.length() >= 7 && line.substring(0, 6).matches("[0-9 ]{6}|[A-Z0-9 ]{6}") && line.length() > 6
-                    && (line.charAt(6) == ' ' || line.charAt(6) == '*' || line.charAt(6) == '/' || line.charAt(6) == '-')
-                    && line.substring(0, 6).trim().matches("\\d*")) {
+            if (fixed && line.length() >= 7) {
                 if (line.charAt(6) == '*' || line.charAt(6) == '/') {
                     continue;
                 }
@@ -146,6 +163,38 @@ public final class Copybook {
         return out;
     }
 
+    /**
+     * Whether a copybook is in fixed format (columns 1-6 a sequence area, 7
+     * the indicator, 8-72 the text): some line has six digits in columns
+     * 1-6, or every line leaves columns 1-7 blank but for an indicator.
+     * Otherwise it is free format, indented as it likes: "    05 A PIC X."
+     * must not lose its level number to a sequence area.
+     */
+    static boolean fixedFormat(String[] lines) {
+        boolean any = false;
+        for (String l : lines) {
+            if (l.isBlank()) {
+                continue;
+            }
+            any = true;
+            if (l.length() >= 7 && l.substring(0, 6).matches("\\d{6}")) {
+                return true;
+            }
+        }
+        if (!any) {
+            return false;
+        }
+        for (String l : lines) {
+            if (l.isBlank()) {
+                continue;
+            }
+            if (l.length() < 8 || !l.substring(0, 6).isBlank() || " */-".indexOf(l.charAt(6)) < 0) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     /** Items from index i at levels deeper than parent, laid out from pos. */
     private static List<Item> children(List<Entry> es, int i, int depth, int[] pos, int parentLevel) throws ConnectorException.Invalid {
         List<Item> out = new ArrayList<>();
@@ -160,6 +209,16 @@ public final class Copybook {
         Entry e = es.get(at[0]++);
         String rest = e.rest();
         boolean redefines = rest.toUpperCase(Locale.ROOT).contains("REDEFINES");
+        String upper = rest.toUpperCase(Locale.ROOT);
+        if (upper.matches(".*\\bOCCURS\\s+\\d+\\s+TO\\b.*") || upper.contains("DEPENDING")) {
+            throw new ConnectorException.Invalid(e.name() + ": OCCURS ... DEPENDING ON is not supported: the record's length would vary; lay it out with the maximum count");
+        }
+        if (upper.matches(".*\\bSEPARATE\\b.*")) {
+            throw new ConnectorException.Invalid(e.name() + ": SIGN ... SEPARATE is not supported");
+        }
+        if (upper.matches(".*\\bSYNC(HRONIZED)?\\b.*")) {
+            throw new ConnectorException.Invalid(e.name() + ": SYNCHRONIZED is not supported: write the slack bytes as FILLER");
+        }
         int occurs = 1;
         Matcher om = OCCURS.matcher(rest);
         if (om.find()) {
@@ -181,11 +240,11 @@ public final class Copybook {
                 throw new ConnectorException.Invalid(e.name() + " has neither a PIC nor items under it");
             }
             int one = inner[0] - start;
-            Item g = new Item(e.level(), e.name(), start, one, Kind.GROUP, 0, 0, false, occurs, kids);
+            Item g = new Item(e.level(), e.name(), start, one, Kind.GROUP, 0, 0, false, occurs, kids, om.reset().find());
             if (!redefines) {
                 pos[0] = start + one * occurs;
             }
-            return redefines ? new Item(e.level(), e.name(), start, one, Kind.GROUP, 0, 0, false, 0, kids) : g;
+            return redefines ? new Item(e.level(), e.name(), start, one, Kind.GROUP, 0, 0, false, 0, kids, false) : g;
         }
         String pic = pm.group(1).toUpperCase(Locale.ROOT).replaceAll("\\.$", "");
         Matcher um = USAGE.matcher(rest.substring(pm.end()) + " " + rest.substring(0, pm.start()));
@@ -228,7 +287,7 @@ public final class Copybook {
         } else {
             throw new ConnectorException.Invalid(e.name() + ": PIC " + pic + " is not supported (X, A, 9, S9, V9; edited pictures are not)");
         }
-        Item it = new Item(e.level(), e.name(), start, len, kind, digits, scale, signed, redefines ? 0 : occurs, List.of());
+        Item it = new Item(e.level(), e.name(), start, len, kind, digits, scale, signed, redefines ? 0 : occurs, List.of(), om.reset().find());
         if (!redefines) {
             pos[0] = start + len * occurs;
         }
@@ -274,20 +333,30 @@ public final class Copybook {
 
     private void write(List<Item> list, JsonNode doc, byte[] rec, int base, String path) throws ConnectorException.Invalid {
         for (Item it : list) {
-            if (it.occurs() == 0 || it.name().equals("FILLER")) {
-                if (!it.group() && it.occurs() > 0) {
-                    zero(it, rec, base + it.offset(), 1);
+            if (it.occurs() == 0) {
+                continue; // a REDEFINES: the bytes of what it redefines
+            }
+            if (it.name().equals("FILLER")) {
+                // Spaces, or zeros for a number: a host program reading
+                // spaces as packed data would abend.
+                for (int n = 0; n < it.occurs(); n++) {
+                    int at = base + it.offset() + n * it.length();
+                    if (it.group()) {
+                        write(it.children(), JSON.createObjectNode(), rec, at - it.offset(), path);
+                    } else {
+                        zero(it, rec, at, 1);
+                    }
                 }
-                continue; // a REDEFINES, or FILLER: spaces (or zeros)
+                continue;
             }
             JsonNode v = doc.get(it.name());
             String where = path + it.name();
             for (int n = 0; n < it.occurs(); n++) {
-                JsonNode one = it.occurs() > 1 ? (v != null && v.isArray() ? v.get(n) : null) : v;
-                if (it.occurs() > 1 && v != null && !v.isArray()) {
+                JsonNode one = it.array() ? (v != null && v.isArray() ? v.get(n) : null) : v;
+                if (it.array() && v != null && !v.isNull() && !v.isArray()) {
                     throw new ConnectorException.Invalid(where + " occurs " + it.occurs() + " times: give a list");
                 }
-                if (it.occurs() > 1 && v != null && v.size() > it.occurs()) {
+                if (it.array() && v != null && v.size() > it.occurs()) {
                     throw new ConnectorException.Invalid(where + " occurs " + it.occurs() + " times, not " + v.size());
                 }
                 int at = base + it.offset() + n * it.length();
@@ -309,9 +378,20 @@ public final class Copybook {
     }
 
     private void put(Item it, JsonNode v, byte[] rec, int at, String where) throws ConnectorException.Invalid {
+        if (v != null && (v.isContainerNode() || v.isBinary() || v.isPojo())) {
+            throw new ConnectorException.Invalid(where + " is a single field: give it a " + (it.kind() == Kind.TEXT ? "text" : "number") + ", not " + v.getNodeType().toString().toLowerCase(Locale.ROOT));
+        }
         if (it.kind() == Kind.TEXT) {
             String s = v == null || v.isNull() ? "" : v.asText();
-            byte[] b = s.getBytes(charset);
+            byte[] b;
+            try {
+                ByteBuffer bb = charset.newEncoder().onMalformedInput(CodingErrorAction.REPORT)
+                        .onUnmappableCharacter(CodingErrorAction.REPORT).encode(CharBuffer.wrap(s));
+                b = new byte[bb.remaining()];
+                bb.get(b);
+            } catch (CharacterCodingException e) {
+                throw new ConnectorException.Invalid(where + ": \"" + s + "\" has characters code page " + charset.name() + " cannot hold");
+            }
             if (b.length > it.length()) {
                 throw new ConnectorException.Invalid(where + " holds " + it.length() + " characters, not " + b.length);
             }
@@ -385,7 +465,7 @@ public final class Copybook {
             if (it.occurs() == 0 || it.name().equals("FILLER")) {
                 continue;
             }
-            ArrayNode arr = it.occurs() > 1 ? out.putArray(it.name()) : null;
+            ArrayNode arr = it.array() ? out.putArray(it.name()) : null;
             for (int n = 0; n < it.occurs(); n++) {
                 int at = base + it.offset() + n * it.length();
                 if (it.group()) {
@@ -416,6 +496,9 @@ public final class Copybook {
             }
             case ZONED -> {
                 byte[] b = Arrays.copyOfRange(rec, at, at + it.length());
+                if (new String(b, charset).isBlank()) {
+                    return f.numberNode(BigDecimal.ZERO.setScale(it.scale()));
+                }
                 boolean neg = false;
                 int lastZone = (b[b.length - 1] & 0xF0) >> 4;
                 if (it.signed()) {
