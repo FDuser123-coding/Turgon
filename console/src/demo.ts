@@ -1,3 +1,5 @@
+import demoLegacy from "./demo-legacy.json";
+import type { LegacyAnalyzeRequest, LegacyDrafts } from "./types";
 import demoIntegrations from "./demo-integrations.json";
 import demoMeta from "./demo-meta.json";
 
@@ -360,6 +362,28 @@ export function createDemoApi() {
   };
 
   return {
+    legacyInfo: () => delay({ aiAvailable: true }),
+    // The demo analyzes only its sample sources (pkg/legacy/testdata), with
+    // the answer the real console gave for them.
+    legacyAnalyze: (r: LegacyAnalyzeRequest): Promise<LegacyDrafts> => {
+      audit(user.id, "legacy.analyzed", { system: r.system, files: r.files.map((f) => f.name), sentToClaude: r.ai }, 0);
+      const d = structuredClone(demoLegacy.drafts) as LegacyDrafts;
+      if (!r.ai) d.mappings = [];
+      d.ai = r.ai;
+      return delay(d);
+    },
+    legacyMapping: (r: { yaml: string; decisions: Record<string, "approved" | "rejected">; note?: string }) => {
+      const m = demoLegacy.drafts.mappings.find((x) => x.yaml === r.yaml);
+      if (!m) return Promise.reject(new Error("not a drafted mapping"));
+      const rejected = m.fields.filter((f) => r.decisions[f.target] === "rejected").map((f) => f.target);
+      if (m.fields.some((f) => !r.decisions[f.target])) return Promise.reject(new Error("approve or reject every field"));
+      if (rejected.length > 0 && !r.note?.trim()) return Promise.reject(new Error("say why the rejected fields are wrong, so they can be mapped by hand"));
+      audit(user.id, "legacy.mapping.reviewed", { mapping: m.name, rejected, note: r.note ?? "" }, 0);
+      const kept = m.fields.filter((f) => r.decisions[f.target] === "approved");
+      const yaml = [`# Reviewed by ${user.id} in the console (demo).`, "apiVersion: turgon.dev/v1alpha1", "kind: Mapping", "metadata:", `  name: ${m.name}`, "  version: 0.1.0", "spec:", "  from: model.SalesOrder", "  to: model.SalesOrder", "  fields:",
+        ...kept.map((f) => `  - target: ${f.target}\n    expression: ${JSON.stringify(f.expression)}\n    origin: ai\n    confidence: ${f.confidence}\n    approved: true`)].join("\n");
+      return delay({ name: m.name, yaml });
+    },
     me: () => delay(user),
     alerts: () => delay(alerts),
     silence: (s: { labels: Record<string, string>; for: string; note: string }) => {

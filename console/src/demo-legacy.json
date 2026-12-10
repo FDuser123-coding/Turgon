@@ -1,0 +1,183 @@
+{
+ "drafts": {
+  "findings": {
+   "programs": [
+    {
+     "name": "CUSTINQ",
+     "file": "CUSTINQ.cbl",
+     "language": "cobol",
+     "online": true,
+     "cics": true,
+     "direction": "read",
+     "interface": "01  DFHCOMMAREA.\n    05  CUST-NO            PIC 9(8).\n    05  CUST-NAME          PIC X(40).\n    05  CREDIT-LIMIT       PIC S9(9)V99 COMP-3.\n    05  RETURN-CODE        PIC XX.\n    05  RETURN-MSG         PIC X(60).",
+     "fields": [
+      {
+       "name": "CUST-NO",
+       "picture": "9(8)"
+      },
+      {
+       "name": "CUST-NAME",
+       "picture": "X(40)"
+      },
+      {
+       "name": "CREDIT-LIMIT",
+       "picture": "S9(9)V99",
+       "usage": "COMP-3"
+      },
+      {
+       "name": "RETURN-CODE",
+       "picture": "XX"
+      },
+      {
+       "name": "RETURN-MSG",
+       "picture": "X(60)"
+      }
+     ],
+     "statusField": "RETURN-CODE",
+     "messageField": "RETURN-MSG",
+     "idField": "CUST-NO",
+     "tables": [
+      "CUSTOMERS"
+     ]
+    },
+    {
+     "name": "ORDCRT",
+     "file": "ORDCRT.cbl",
+     "language": "cobol",
+     "online": true,
+     "cics": true,
+     "direction": "write",
+     "interface": "01  ORDCRT-COMMAREA.\n    05  ORD-REF            PIC X(20).\n    05  CUST-NO            PIC 9(8).\n    05  ORD-DATE           PIC 9(8).\n    05  LINE-COUNT         PIC S9(4) COMP.\n    05  ORD-LINE OCCURS 10 TIMES.\n        10  ITEM-NO        PIC X(10).\n        10  QTY            PIC S9(5)V9(3) COMP-3.\n        10  PRICE          PIC S9(7)V99 COMP-3.\n    05  ORDER-NO           PIC X(10).\n    05  ORD-TOTAL          PIC S9(9)V99 COMP-3.\n    05  RETURN-CODE        PIC XX.\n        88  RC-OK          VALUE '00'.\n    05  RETURN-MSG         PIC X(60).",
+     "fields": [
+      {
+       "name": "ORD-REF",
+       "picture": "X(20)"
+      },
+      {
+       "name": "CUST-NO",
+       "picture": "9(8)"
+      },
+      {
+       "name": "ORD-DATE",
+       "picture": "9(8)"
+      },
+      {
+       "name": "LINE-COUNT",
+       "picture": "S9(4)",
+       "usage": "COMP"
+      },
+      {
+       "name": "ITEM-NO",
+       "picture": "X(10)"
+      },
+      {
+       "name": "QTY",
+       "picture": "S9(5)V9(3)",
+       "usage": "COMP-3"
+      },
+      {
+       "name": "PRICE",
+       "picture": "S9(7)V99",
+       "usage": "COMP-3"
+      },
+      {
+       "name": "ORDER-NO",
+       "picture": "X(10)"
+      },
+      {
+       "name": "ORD-TOTAL",
+       "picture": "S9(9)V99",
+       "usage": "COMP-3"
+      },
+      {
+       "name": "RETURN-CODE",
+       "picture": "XX"
+      },
+      {
+       "name": "RETURN-MSG",
+       "picture": "X(60)"
+      }
+     ],
+     "statusField": "RETURN-CODE",
+     "messageField": "RETURN-MSG",
+     "keyField": "ORD-REF",
+     "idField": "CUST-NO",
+     "tables": [
+      "ORDERS"
+     ]
+    }
+   ],
+   "tables": [
+    {
+     "name": "ORDERS",
+     "file": "orders.sql",
+     "columns": [
+      "ORDER_NO",
+      "ORD_REF",
+      "CUST_NO",
+      "TOTAL"
+     ],
+     "key": [
+      "ORDER_NO"
+     ]
+    },
+    {
+     "name": "ORDER_LINES",
+     "file": "orders.sql",
+     "columns": [
+      "ORDER_NO",
+      "LINE_NO",
+      "ITEM_NO"
+     ],
+     "key": [
+      "ORDER_NO",
+      "LINE_NO"
+     ]
+    }
+   ]
+  },
+  "connection": "# Drafted by turgon legacy analyze: check every program's operation\n# name, keyField, idField and status codes against the programs, and set\n# the transport's CHANGE-ME values. The copybooks are the programs' own.\napiVersion: turgon.dev/v1alpha1\nkind: Connection\nmetadata:\n  description: 'Drafted by turgon legacy analyze from 2 programs (create-order, custinq):\n    review before use.'\n  name: zos-orders\nspec:\n  config:\n    encoding: IBM037\n    mq:\n      channel: TURGON.SVRCONN\n      host: CHANGE-ME\n      port: \"1414\"\n      queueManager: CHANGE-ME\n      replyQueue: TURGON.REPLY\n      requestQueue: SYSTEM.CICS.BRIDGE.QUEUE\n    programs:\n      create-order:\n        keyField: ORD-REF\n        program: ORDCRT\n        request: |2\n                 01  ORDCRT-COMMAREA.\n                     05  ORD-REF            PIC X(20).\n                     05  CUST-NO            PIC 9(8).\n                     05  ORD-DATE           PIC 9(8).\n                     05  LINE-COUNT         PIC S9(4) COMP.\n                     05  ORD-LINE OCCURS 10 TIMES.\n                         10  ITEM-NO        PIC X(10).\n                         10  QTY            PIC S9(5)V9(3) COMP-3.\n                         10  PRICE          PIC S9(7)V99 COMP-3.\n                     05  ORDER-NO           PIC X(10).\n                     05  ORD-TOTAL          PIC S9(9)V99 COMP-3.\n                     05  RETURN-CODE        PIC XX.\n                         88  RC-OK          VALUE '00'.\n                     05  RETURN-MSG         PIC X(60).\n        status:\n          field: RETURN-CODE\n          message: RETURN-MSG\n          ok:\n          - \"00\"\n      custinq:\n        direction: read\n        idField: CUST-NO\n        program: CUSTINQ\n        request: |2\n                 01  DFHCOMMAREA.\n                     05  CUST-NO            PIC 9(8).\n                     05  CUST-NAME          PIC X(40).\n                     05  CREDIT-LIMIT       PIC S9(9)V99 COMP-3.\n                     05  RETURN-CODE        PIC XX.\n                     05  RETURN-MSG         PIC X(60).\n        status:\n          field: RETURN-CODE\n          message: RETURN-MSG\n          ok:\n          - \"00\"\n    timeoutSeconds: 30\n    transport: mq\n  connector: mainframe@^0.1\n  entities:\n  - SalesOrder\n  limits:\n    maxConcurrentCalls: 4\n    requestsPerSecond: 10\n  secretRef: openbao://mainframe/zos-orders\n",
+  "mappings": [
+   {
+    "name": "sales-order-to-ordcrt",
+    "yaml": "# Drafted by the advisor: origin ai, so every field waits in the review queue.\napiVersion: turgon.dev/v1alpha1\nkind: Mapping\nmetadata:\n  description: 'Drafted by the advisor for ORDCRT: creates an order'\n  name: sales-order-to-ordcrt\n  version: 0.1.0\nspec:\n  fields:\n  - confidence: 0.9\n    expression: $number(customerId)\n    origin: ai\n    rationale: the customer\n    target: CUST-NO\n  - confidence: 0.4\n    expression: orderDate\n    origin: ai\n    rationale: a date\n    target: ORD-DATE\n  from: model.SalesOrder\n  to: model.SalesOrder\n",
+    "fields": [
+     {
+      "target": "CUST-NO",
+      "expression": "$number(customerId)",
+      "origin": "ai",
+      "confidence": 0.9,
+      "rationale": "the customer"
+     },
+     {
+      "target": "ORD-DATE",
+      "expression": "orderDate",
+      "origin": "ai",
+      "confidence": 0.4,
+      "rationale": "a date"
+     }
+    ]
+   }
+  ],
+  "report": "# Legacy analysis: zos-orders\n\n2 programs, 2 tables. Everything below is a draft: check it against the programs before it runs.\n\n## Programs\n\n| Program | Language | Callable | Does | Operation | Key / ID | Status |\n|---|---|---|---|---|---|---|\n| CUSTINQ | cobol | yes (CICS) | read | custinq | CUST-NO | RETURN-CODE |\n| ORDCRT | cobol | yes (CICS) | write | create-order | ORD-REF / CUST-NO | RETURN-CODE |\n\n### CUSTINQ (CUSTINQ.cbl)\n\nTables: CUSTOMERS.\n\n### ORDCRT (ORDCRT.cbl)\n\nAdvisor: creates an order (SalesOrder, risk high).\n\nTables: ORDERS.\n\n## Tables\n\nChange capture (the debezium connector, from Db2 for z/OS or Db2 for i journals) can follow these to raise events when they change:\n\n| Table | Key | Columns |\n|---|---|---|\n| ORDERS | ORDER_NO | ORDER_NO, ORD_REF, CUST_NO, TOTAL |\n| ORDER_LINES | ORDER_NO, LINE_NO | ORDER_NO, LINE_NO, ITEM_NO |\n",
+  "ai": true
+ },
+ "files": [
+  {
+   "name": "ORDCRT.cbl",
+   "content": "000100 IDENTIFICATION DIVISION.\n000200 PROGRAM-ID. ORDCRT.\n000300* Creates a sales order from the COMMAREA; finds one already made\n000400* with the same ORD-REF.\n000500 DATA DIVISION.\n000600 WORKING-STORAGE SECTION.\n000700 01  WS-NEXT                PIC 9(10).\n000800 LINKAGE SECTION.\n000900 01  DFHCOMMAREA.\n001000     COPY ORDCOMM.\n001100 PROCEDURE DIVISION.\n001200     EXEC SQL SELECT ORDER_NO INTO :ORDER-NO FROM ORDERS\n001300          WHERE ORD_REF = :ORD-REF END-EXEC.\n001400     IF SQLCODE = 0\n001500        MOVE '00' TO RETURN-CODE\n001600        EXEC CICS RETURN END-EXEC\n001700     END-IF.\n001800     EXEC SQL INSERT INTO ORDERS (ORDER_NO, ORD_REF, CUST_NO)\n001900          VALUES (:ORDER-NO, :ORD-REF, :CUST-NO) END-EXEC.\n002000     MOVE '00' TO RETURN-CODE.\n002100     EXEC CICS RETURN END-EXEC.\n"
+  },
+  {
+   "name": "CUSTINQ.cbl",
+   "content": "       IDENTIFICATION DIVISION.\n       PROGRAM-ID. CUSTINQ.\n       DATA DIVISION.\n       LINKAGE SECTION.\n       01  DFHCOMMAREA.\n           05  CUST-NO            PIC 9(8).\n           05  CUST-NAME          PIC X(40).\n           05  CREDIT-LIMIT       PIC S9(9)V99 COMP-3.\n           05  RETURN-CODE        PIC XX.\n           05  RETURN-MSG         PIC X(60).\n       PROCEDURE DIVISION.\n           EXEC SQL SELECT NAME, CREDIT INTO :CUST-NAME, :CREDIT-LIMIT\n                FROM CUSTOMERS WHERE CUST_NO = :CUST-NO END-EXEC.\n           EXEC CICS RETURN END-EXEC.\n"
+  },
+  {
+   "name": "ORDCOMM.cpy",
+   "content": "000100* ORDCRT COMMAREA: an order in, its number out.\n000200 01  ORDCRT-COMMAREA.\n000300     05  ORD-REF            PIC X(20).\n000400     05  CUST-NO            PIC 9(8).\n000500     05  ORD-DATE           PIC 9(8).\n000600     05  LINE-COUNT         PIC S9(4) COMP.\n000700     05  ORD-LINE OCCURS 10 TIMES.\n000800         10  ITEM-NO        PIC X(10).\n000900         10  QTY            PIC S9(5)V9(3) COMP-3.\n001000         10  PRICE          PIC S9(7)V99 COMP-3.\n001100     05  ORDER-NO           PIC X(10).\n001150     05  ORD-TOTAL          PIC S9(9)V99 COMP-3.\n001200     05  RETURN-CODE        PIC XX.\n001300         88  RC-OK          VALUE '00'.\n001400     05  RETURN-MSG         PIC X(60).\n"
+  },
+  {
+   "name": "orders.sql",
+   "content": "CREATE TABLE ORDERS (\n  ORDER_NO CHAR(10) NOT NULL PRIMARY KEY,\n  ORD_REF  CHAR(20) NOT NULL,\n  CUST_NO  DECIMAL(8, 0) NOT NULL,\n  TOTAL    DECIMAL(11, 2),\n  CONSTRAINT ORD_REF_UQ UNIQUE (ORD_REF)\n);\nCREATE TABLE ORDER_LINES (\n  ORDER_NO CHAR(10) NOT NULL,\n  LINE_NO  SMALLINT NOT NULL,\n  ITEM_NO  CHAR(10),\n  PRIMARY KEY (ORDER_NO, LINE_NO)\n);\n"
+  }
+ ]
+}

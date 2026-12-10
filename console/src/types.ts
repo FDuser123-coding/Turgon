@@ -361,3 +361,60 @@ export interface MetaDetail {
   objects: MetaObject[];
   events?: Record<string, string>;
 }
+
+// Legacy code (/api/legacy): drafts from uploaded COBOL, copybooks, SQL and RPG.
+export interface LegacyField {
+  name: string;
+  picture: string;
+  usage?: string;
+  occurs?: number;
+}
+
+export interface LegacyProgram {
+  name: string;
+  file: string;
+  language: string;
+  online: boolean;
+  cics: boolean;
+  direction: string;
+  interface?: string;
+  fields?: LegacyField[];
+  statusField?: string;
+  messageField?: string;
+  keyField?: string;
+  idField?: string;
+  tables?: string[];
+  notes?: string[];
+}
+
+export interface LegacyTable {
+  name: string;
+  file: string;
+  columns: string[];
+  key?: string[];
+}
+
+export interface LegacyMappingField {
+  target: string;
+  expression: string;
+  origin: string;
+  confidence: number;
+  rationale?: string;
+}
+
+export interface LegacyDrafts {
+  findings: { programs: LegacyProgram[]; tables: LegacyTable[]; unsupported?: string[] };
+  connection?: string;
+  mappings: { name: string; yaml: string; fields: LegacyMappingField[] }[];
+  report: string;
+  error?: string;
+  ai: boolean;
+}
+
+export interface LegacyAnalyzeRequest {
+  system: string;
+  transport: "mq" | "dtaq";
+  encoding: string;
+  ai: boolean;
+  files: { name: string; content: string }[];
+}

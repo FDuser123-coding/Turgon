@@ -1,5 +1,5 @@
 import { createDemoApi } from "./demo";
-import type { Alerts, AuditLog, CatalogReport, HeldRequest, LinkResult, MetaDetail, MetaOverview, RunDetail, RunSummary, StewardItem, Sweep, User, Integrations } from "./types";
+import type { LegacyAnalyzeRequest, LegacyDrafts, Alerts, AuditLog, CatalogReport, HeldRequest, LinkResult, MetaDetail, MetaOverview, RunDetail, RunSummary, StewardItem, Sweep, User, Integrations } from "./types";
 
 export class ApiError extends Error {
   constructor(
@@ -80,6 +80,19 @@ const liveApi = {
       body: JSON.stringify(r),
     }),
   steward: () => request<StewardItem[]>("/api/steward"),
+  legacyInfo: () => request<{ aiAvailable: boolean }>("/api/legacy"),
+  legacyAnalyze: (r: LegacyAnalyzeRequest) =>
+    request<LegacyDrafts>("/api/legacy/analyze", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(r),
+    }),
+  legacyMapping: (r: { yaml: string; decisions: Record<string, "approved" | "rejected">; note?: string }) =>
+    request<{ name: string; yaml: string }>("/api/legacy/mapping", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(r),
+    }),
   link: (l: { entity: string; system: string; ref: string; master: string; note?: string }) =>
     request<LinkResult>("/api/steward/links", {
       method: "POST",

@@ -18,6 +18,7 @@ import (
 func consoleCmd() *cobra.Command {
 	var tf temporalFlags
 	var listen, metricsAddr, authMode, devUser, approverGroup, stewardGroup, operatorGroup, viewerGroup, dbURL string
+	var legacyAI bool
 	var oidcIssuer, oidcClientID, oidcGroupsClaim, publicURL, prometheusURL, alertsNamespace, alertmanagerURL string
 	var oidcScopes []string
 	var sessionTTL time.Duration
@@ -125,6 +126,10 @@ func consoleCmd() *cobra.Command {
 				}
 				cfg.Silences = console.Alertmanager{URL: alertmanagerURL}
 			}
+			if legacyAI {
+				// The Legacy code page sends uploaded sources to the Claude API.
+				cfg.LegacyAdvisor = newAdvisor()
+			}
 			s := console.New(cfg)
 			fmt.Fprintf(cmd.ErrOrStderr(), "turgon console on http://%s (auth: %s)\n", listen, authMode)
 			if metricsAddr != "" {
@@ -136,6 +141,7 @@ func consoleCmd() *cobra.Command {
 	tf.register(cmd)
 	cmd.Flags().StringVar(&metricsAddr, "metrics-listen", "", "serve Prometheus /metrics on this address, e.g. :9090")
 	cmd.Flags().StringVar(&listen, "listen", "127.0.0.1:8080", "address to listen on")
+	cmd.Flags().BoolVar(&legacyAI, "legacy-ai", false, "let the Legacy code page ask Claude to name operations and draft mappings (uploaded sources are sent to the Claude API; credentials from ANTHROPIC_API_KEY or ant auth login)")
 	cmd.Flags().StringVar(&prometheusURL, "prometheus-url", os.Getenv("TURGON_PROMETHEUS_URL"), "Prometheus to read Turgon's alerts from, shown with the recipes they concern, e.g. http://prometheus-operated.monitoring:9090")
 	cmd.Flags().StringVar(&alertmanagerURL, "alertmanager-url", os.Getenv("TURGON_ALERTMANAGER_URL"), "Alertmanager to show silences from and let operators silence an alert in (audited; needs --prometheus-url and --database-url), e.g. http://alertmanager-operated.monitoring:9093")
 	cmd.Flags().StringVar(&alertsNamespace, "alerts-namespace", os.Getenv("POD_NAMESPACE"), "with --prometheus-url, show only the alerts of this Kubernetes namespace (their namespace label); default the console's own")

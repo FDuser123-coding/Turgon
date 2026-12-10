@@ -2,6 +2,8 @@ package legacy
 
 import (
 	"fmt"
+	"regexp"
+	"strconv"
 	"sort"
 	"strings"
 
@@ -33,38 +35,22 @@ type Draft struct {
 // MakeDraft drafts a connection, mappings (when the advisor suggested
 // them) and a report from the findings.
 func MakeDraft(f *Findings, s *Suggestions, o DraftOptions) (*Draft, error) {
-	if o.System == "" {
-		o.System = "legacy"
+	o, err := o.defaults()
+	if err != nil {
+		return nil, err
 	}
-	if o.Transport == "" {
-		o.Transport = "mq"
-	}
-	if o.Encoding == "" {
-		o.Encoding = "IBM037"
-	}
-	if o.Transport != "mq" && o.Transport != "dtaq" {
-		return nil, fmt.Errorf("transport must be mq or dtaq, got %q", o.Transport)
-	}
-	byProgram := map[string]OperationSuggestion{}
-	if s != nil {
-		for _, op := range s.Operations {
-			byProgram[strings.ToUpper(op.Program)] = op
-		}
-	}
+	byProgram := suggestionsBy(s)
 	d := &Draft{Mappings: map[string][]byte{}}
 
 	programs := map[string]any{}
 	entities := map[string]bool{}
-	left := map[string]string{}
-	maxName := map[string]int{"mq": 8, "dtaq": 10}[o.Transport]
+	left := leftOut(f, o)
 	var names []string
 	for _, p := range f.Programs {
 		if !p.Online || p.Interface == "" || p.Language != "cobol" {
 			continue
 		}
-		if len(p.Name) > maxName {
-			left[p.Name] = fmt.Sprintf("its name is %d characters; %s programs have at most %d: call it from a program with a shorter name, or translate it", len(p.Name),
-				map[string]string{"mq": "CICS", "dtaq": "IBM i"}[o.Transport], maxName)
+		if _, out := left[p.Name]; out {
 			continue
 		}
 		op := opName(p, byProgram)
@@ -77,7 +63,7 @@ func MakeDraft(f *Findings, s *Suggestions, o DraftOptions) (*Draft, error) {
 			write = false
 		}
 		if write {
-			if p.KeyField != "" {
+			if p.KeyField != "" && keyFits(p, p.KeyField) {
 				pc["keyField"] = p.KeyField
 			}
 		} else {
@@ -170,6 +156,78 @@ func MakeDraft(f *Findings, s *Suggestions, o DraftOptions) (*Draft, error) {
 	return d, nil
 }
 
+// Report is MakeDraft's report alone: what was found, and why no
+// connection could be drafted when none could.
+func Report(f *Findings, s *Suggestions, o DraftOptions) []byte {
+	o, err := o.defaults()
+	if err != nil {
+		o.Transport = "mq"
+	}
+	return report(f, suggestionsBy(s), leftOut(f, o), o)
+}
+
+func (o DraftOptions) defaults() (DraftOptions, error) {
+	if o.System == "" {
+		o.System = "legacy"
+	}
+	if o.Transport == "" {
+		o.Transport = "mq"
+	}
+	if o.Encoding == "" {
+		o.Encoding = "IBM037"
+	}
+	if o.Transport != "mq" && o.Transport != "dtaq" {
+		return o, fmt.Errorf("transport must be mq or dtaq, got %q", o.Transport)
+	}
+	return o, nil
+}
+
+func suggestionsBy(s *Suggestions) map[string]OperationSuggestion {
+	by := map[string]OperationSuggestion{}
+	if s != nil {
+		for _, op := range s.Operations {
+			by[strings.ToUpper(op.Program)] = op
+		}
+	}
+	return by
+}
+
+// leftOut is the callable programs the transport cannot call by name.
+func leftOut(f *Findings, o DraftOptions) map[string]string {
+	left := map[string]string{}
+	maxName := map[string]int{"mq": 8, "dtaq": 10}[o.Transport]
+	for _, p := range f.Programs {
+		if p.Online && p.Interface != "" && p.Language == "cobol" && len(p.Name) > maxName {
+			left[p.Name] = fmt.Sprintf("its name is %d characters; %s programs have at most %d: call it from a program with a shorter name, or translate it", len(p.Name),
+				map[string]string{"mq": "CICS", "dtaq": "IBM i"}[o.Transport], maxName)
+		}
+	}
+	return left
+}
+
+var textPicRE = regexp.MustCompile(`^X(?:\((\d+)\))?$|^X+$`)
+
+// keyFits is whether a field can hold an idempotency key: text of at
+// least 12 characters (the mainframe connector cuts a longer key with a
+// hash, and refuses a shorter field).
+func keyFits(p Program, name string) bool {
+	for _, f := range p.Fields {
+		if f.Name != name || f.Occurs > 0 {
+			continue
+		}
+		m := textPicRE.FindStringSubmatch(f.Picture)
+		if m == nil {
+			return false
+		}
+		n := len(f.Picture)
+		if m[1] != "" {
+			n, _ = strconv.Atoi(m[1])
+		}
+		return n >= 12
+	}
+	return false
+}
+
 func opName(p Program, by map[string]OperationSuggestion) string {
 	if sg, ok := by[p.Name]; ok && validOp(sg.Operation) {
 		return sg.Operation
@@ -226,7 +284,7 @@ func report(f *Findings, by map[string]OperationSuggestion, left map[string]stri
 	}
 	for _, p := range f.Programs {
 		sg, ok := by[p.Name]
-		noKey := p.Online && p.Language == "cobol" && p.Direction == "write" && p.KeyField == ""
+		noKey := p.Online && p.Language == "cobol" && p.Direction == "write" && (p.KeyField == "" || !keyFits(p, p.KeyField))
 		why, out := left[p.Name]
 		if len(p.Notes) == 0 && len(p.Tables) == 0 && !ok && !noKey && !out {
 			continue

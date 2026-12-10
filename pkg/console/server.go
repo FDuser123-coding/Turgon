@@ -23,6 +23,7 @@ import (
 	"github.com/fduser123-coding/turgon/pkg/audit"
 	"github.com/fduser123-coding/turgon/pkg/catalog"
 	"github.com/fduser123-coding/turgon/pkg/engine"
+	"github.com/fduser123-coding/turgon/pkg/legacy"
 	"github.com/fduser123-coding/turgon/pkg/verifier"
 )
 
@@ -64,6 +65,9 @@ type Config struct {
 	// Silences lets operators silence an alert in Alertmanager (audited in
 	// Recorder), and shows which alerts are silenced.
 	Silences Silencer
+	// LegacyAdvisor, when set, lets the Legacy code page ask Claude for
+	// operation names and mappings (the uploaded sources are sent to it).
+	LegacyAdvisor legacy.Advisor
 	// Assets overrides the embedded web app; for tests and development.
 	Assets fs.FS
 }
@@ -97,6 +101,9 @@ func New(cfg Config) *Server {
 	s.mux.HandleFunc("GET /api/sweeps", s.sweeps)
 	s.mux.HandleFunc("GET /api/alerts", s.alerts)
 	s.mux.HandleFunc("POST /api/alerts/silence", s.silenceAlert)
+	s.mux.HandleFunc("GET /api/legacy", s.legacyInfo)
+	s.mux.HandleFunc("POST /api/legacy/analyze", s.legacyAnalyze)
+	s.mux.HandleFunc("POST /api/legacy/mapping", s.legacyMapping)
 	s.mux.HandleFunc("GET /api/meta", s.metaOverview)
 	s.mux.HandleFunc("GET /api/meta/{endpoint}", s.metaDetail)
 	s.mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
