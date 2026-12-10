@@ -1,7 +1,7 @@
 import { Fragment, useCallback, useState } from "react";
 import { api } from "../api";
 import { Empty, ErrorBanner, Json, Link, Pill, Status } from "../components";
-import { ago, display, duration, until } from "../format";
+import { ago, display, duration, humanize, until } from "../format";
 import { refreshAll, usePoll, useSearch } from "../hooks";
 import { SweepChart, SweepLegend } from "../SweepChart";
 import type { User } from "../types";
@@ -15,7 +15,14 @@ export function Runs() {
   const onlySkipped = useSearch("skipped") === "1";
   const inFlow = flow && all ? all.filter((r) => r.workflow === flow) : all;
   const skippedCount = (inFlow ?? []).filter((r) => r.skipped).length;
-  const data = onlySkipped && inFlow ? inFlow.filter((r) => r.skipped) : inFlow;
+  const [show, setShow] = useState<"all" | "attention" | "running" | "completed">("all");
+  const needs = (r: { status: string; pending?: unknown }) => !!r.pending || retryable(r.status);
+  const counted = onlySkipped && inFlow ? inFlow.filter((r) => r.skipped) : inFlow;
+  const data = counted?.filter((r) =>
+    show === "all" ? true : show === "attention" ? needs(r) : show === "running" ? r.status === "running" && !r.pending : r.status === "completed",
+  );
+  const count = (k: typeof show) =>
+    (counted ?? []).filter((r) => (k === "all" ? true : k === "attention" ? needs(r) : k === "running" ? r.status === "running" && !r.pending : r.status === "completed")).length;
   const here = flow ? `/runs?flow=${encodeURIComponent(flow)}` : "/runs";
   return (
     <section>
@@ -24,7 +31,7 @@ export function Runs() {
         <p className="muted">One run per source event or agent write. A failed recipe run can be retried.</p>
         {flow && (
           <p className="small">
-            Flow <span className="mono">{flow}</span> only · <Link to="/runs">all runs</Link>
+            <Link to={`/recipes/${encodeURIComponent(flow)}`}>{humanize(flow)}</Link> only · <Link to="/runs">all runs</Link>
           </p>
         )}
         {skippedCount > 0 && (
@@ -40,38 +47,63 @@ export function Runs() {
         )}
       </header>
       <ErrorBanner error={error} />
-      {data && data.length === 0 && <Empty>No runs yet. Runs start when a source emits an event.</Empty>}
-      {data && data.length > 0 && (
-        <div className="table-wrap">
-          <table className="list">
-          <thead>
-            <tr>
-              <th>Status</th>
-              <th>Run</th>
-              <th>Started</th>
-              <th className="hide-sm">Duration</th>
-            </tr>
-          </thead>
-          <tbody>
-            {data.map((r) => (
-              <tr key={r.id + r.runId}>
-                <td>
-                  <Status status={r.status} /> {r.pending && <Pill tone="info">awaiting approval</Pill>}
-                  {r.skipped && <Pill tone="neutral">skipped</Pill>}
-                </td>
-                <td>
-                  <Link to={`/runs/${r.id}`} className="mono">
-                    {r.id}
-                  </Link>
-                  {r.skipped && <div className="muted small">{r.skipped}</div>}
-                </td>
-                <td title={r.started}>{ago(r.started)}</td>
-                <td className="hide-sm">{duration(r.started, r.closed)}</td>
-              </tr>
+      {counted && counted.length > 0 && (
+        <div className="section-head">
+          <span />
+          <div className="segmented" role="tablist" aria-label="Show runs">
+            {(
+              [
+                ["all", "All"],
+                ["attention", "Needs attention"],
+                ["running", "Running"],
+                ["completed", "Completed"],
+              ] as const
+            ).map(([k, label]) => (
+              <button key={k} role="tab" aria-selected={show === k} className={show === k ? "on" : ""} onClick={() => setShow(k)}>
+                {label} {count(k)}
+              </button>
             ))}
-          </tbody>
-        </table>
           </div>
+        </div>
+      )}
+      {counted && counted.length === 0 && <Empty>No runs yet. Runs start when a source emits an event.</Empty>}
+      {counted && counted.length > 0 && data?.length === 0 && <Empty>No run here.</Empty>}
+      {data && data.length > 0 && (
+        <div className="card list-card">
+          <table>
+            <thead>
+              <tr>
+                <th>Run</th>
+                <th>Status</th>
+                <th className="nowrap">Started</th>
+                <th className="hide-sm nowrap">Took</th>
+              </tr>
+            </thead>
+            <tbody>
+              {data.map((r) => (
+                <tr key={r.id + r.runId}>
+                  <td>
+                    <Link to={`/runs/${r.id}`} className="recipe-name">
+                      {humanize(r.workflow)}
+                    </Link>
+                    <span className="mono muted small recipe-id">{r.id.startsWith(r.workflow + "/") ? r.id.slice(r.workflow.length + 1) : r.id}</span>
+                    {r.skipped && <div className="muted small">{r.skipped}</div>}
+                  </td>
+                  <td>
+                    <span className="pills">
+                      {r.pending ? <Pill tone="info">to approve</Pill> : <Status status={r.status} />}
+                      {r.skipped && <Pill tone="neutral">skipped</Pill>}
+                    </span>
+                  </td>
+                  <td className="nowrap muted" title={r.started}>
+                    {ago(r.started)}
+                  </td>
+                  <td className="hide-sm nowrap muted">{duration(r.started, r.closed)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       )}
       <Sweeps />
     </section>
@@ -161,10 +193,21 @@ export function RunDetail({ id, user }: { id: string; user: User }) {
   return (
     <section>
       <header className="page-head">
-        <p className="small">
-          <Link to="/runs">← Runs</Link>
+        <p className="crumb">
+          <Link to="/runs">Runs</Link> <span className="muted">/</span> <span className="muted">Run</span>
         </p>
-        <h1 className="mono">{id}</h1>
+        {run ? (
+          <>
+            <h1>
+              <Link to={`/recipes/${encodeURIComponent(run.workflow)}`} className="plain">
+                {humanize(run.workflow)}
+              </Link>
+            </h1>
+            <p className="mono muted small">{id}</p>
+          </>
+        ) : (
+          <h1 className="mono">{id}</h1>
+        )}
       </header>
       <ErrorBanner error={error} />
       {run && (
@@ -185,6 +228,11 @@ export function RunDetail({ id, user }: { id: string; user: User }) {
           {run.failure && (
             <div className="banner banner-bad">
               <strong>{run.failureType ?? "Failed"}</strong>: {run.failure}
+              {run.failureType === "TurgonUnresolved" && (
+                <p>
+                  <Link to="/steward">Link the record in Data steward</Link>: the run starts again once it has a master record.
+                </p>
+              )}
               {run.missingFields?.length ? (
                 <p>
                   The system requires {run.missingFields.join(", ")}, which the write did not send. Map{" "}

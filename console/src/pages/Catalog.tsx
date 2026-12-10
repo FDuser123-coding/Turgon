@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { api } from "../api";
 import { Empty, ErrorBanner, Pill } from "../components";
+import { humanize } from "../format";
 import { usePoll } from "../hooks";
 import type { Report, ReviewItem, User } from "../types";
 
@@ -11,7 +12,7 @@ export function Catalog({ user }: { user: User }) {
   return (
     <section>
       <header className="page-head">
-        <h1>Catalog</h1>
+        <h1>Mappings and verification</h1>
         <p className="muted">
           What the verifier says about each recipe and stack: its one-click level (L0 certified to L3 engineered),
           whether it can deploy, and mapped fields waiting for a person. A data steward approves or rejects each
@@ -23,38 +24,63 @@ export function Catalog({ user }: { user: User }) {
       {reviews.length === 0 ? (
         <Empty>No mapped fields are waiting for review.</Empty>
       ) : (
-        <div className="table-wrap">
-          <table className="list">
-          <thead>
-            <tr>
-              <th>Mapping</th>
-              <th>Field</th>
-              <th>Expression</th>
-              <th>Origin</th>
-              <th>Confidence</th>
-              <th>Review</th>
-            </tr>
-          </thead>
-          <tbody>
+        <div className="card">
+          <ul className="fields">
             {reviews.map((r) => (
-              <tr key={r.mapping + r.target}>
-                <td className="mono">{r.mapping}</td>
-                <td className="mono">{r.target}</td>
-                <td className="mono small" title={r.rationale}>
-                  {r.expression}
-                </td>
-                <td>{r.origin}</td>
-                <td>{(r.confidence * 100).toFixed(0)}%</td>
-                <td>{canReview ? <ReviewForm item={r} onDone={refresh} /> : <span className="muted small">Data stewards review</span>}</td>
-              </tr>
+              <li key={r.mapping + r.target}>
+                <div className="field-main">
+                  <span className="mono">{r.target}</span>
+                  <span className="muted">←</span>
+                  <code>{r.expression}</code>
+                  <Pill tone={r.confidence >= 0.95 ? "ok" : r.confidence >= 0.8 ? "warn" : "bad"}>{(r.confidence * 100).toFixed(0)}%</Pill>
+                  <Pill tone="neutral">origin {r.origin}</Pill>
+                </div>
+                <div className="muted small">
+                  in <span className="mono">{r.mapping}</span>
+                  {r.rationale ? ` · ${r.rationale}` : ""}
+                </div>
+                {canReview ? <ReviewForm item={r} onDone={refresh} /> : <span className="muted small">A data steward reviews it.</span>}
+              </li>
             ))}
-          </tbody>
-        </table>
-          </div>
+          </ul>
+        </div>
       )}
       <h2>Recipes and stacks</h2>
       {data?.reports.length === 0 && <Empty>No catalog configured. Start the console with --catalog.</Empty>}
-      {data?.reports.map((r) => <ReportCard key={r.subject} report={r} />)}
+      {(data?.reports ?? []).filter(noisy).map((r) => (
+        <ReportCard key={r.subject} report={r} />
+      ))}
+      {(data?.reports ?? []).some((r) => !noisy(r)) && (
+        <div className="card list-card">
+          <table>
+            <thead>
+              <tr>
+                <th>Verified with nothing to report</th>
+                <th>Level</th>
+                <th>Status</th>
+              </tr>
+            </thead>
+            <tbody>
+              {(data?.reports ?? [])
+                .filter((r) => !noisy(r))
+                .map((r) => (
+                  <tr key={r.subject}>
+                    <td>
+                      <span className="recipe-name">{title(r.subject)}</span>
+                      <span className="mono muted small recipe-id">{r.subject}</span>
+                    </td>
+                    <td>
+                      <Level level={r.level} />
+                    </td>
+                    <td>
+                      <Pill tone="ok">deployable</Pill>
+                    </td>
+                  </tr>
+                ))}
+            </tbody>
+          </table>
+        </div>
+      )}
     </section>
   );
 }
@@ -92,6 +118,26 @@ function ReviewForm({ item, onDone }: { item: ReviewItem; onDone: () => void }) 
   );
 }
 
+// noisy is a report a person should read: blocked, with findings, or a stack.
+function noisy(r: Report): boolean {
+  return !r.deployable || (r.findings ?? []).some((f) => f.severity !== "info") || (r.children ?? []).length > 0;
+}
+
+// title reads "Recipe/shop-orders-to-erp@1.0.0" as "Shop orders to ERP".
+function title(subject: string): string {
+  return humanize(subject.replace(/^[A-Za-z]+\//, "").replace(/@.*$/, ""));
+}
+
+function Level({ level }: { level: string }) {
+  const what: Record<string, string> = { L0: "certified", L1: "configured", L2: "extended", L3: "engineered" };
+  return (
+    <Pill tone={level === "L0" ? "ok" : level === "L3" ? "bad" : "info"}>
+      {level}
+      {what[level] ? ` ${what[level]}` : ""}
+    </Pill>
+  );
+}
+
 function collectReviews(r: Report): NonNullable<Report["reviewQueue"]> {
   return [...(r.reviewQueue ?? []), ...(r.children ?? []).flatMap(collectReviews)];
 }
@@ -101,9 +147,12 @@ function ReportCard({ report, nested }: { report: Report; nested?: boolean }) {
   return (
     <article className={nested ? "nested" : "card"}>
       <div className="card-head">
-        <div className="title mono">{report.subject}</div>
         <div>
-          <Pill tone={report.level === "L0" ? "ok" : report.level === "L3" ? "bad" : "info"}>{report.level}</Pill>{" "}
+          <div className="title">{title(report.subject)}</div>
+          <div className="mono muted small">{report.subject}</div>
+        </div>
+        <div className="pills">
+          <Level level={report.level} />
           <Pill tone={report.deployable ? "ok" : "bad"}>{report.deployable ? "deployable" : "blocked"}</Pill>
         </div>
       </div>

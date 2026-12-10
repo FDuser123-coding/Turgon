@@ -1,6 +1,6 @@
 import { api } from "../api";
 import { Empty, ErrorBanner, Pill } from "../components";
-import { display } from "../format";
+import { display, humanize } from "../format";
 import { usePoll } from "../hooks";
 
 export function Audit() {
@@ -8,7 +8,7 @@ export function Audit() {
   return (
     <section>
       <header className="page-head">
-        <h1>Audit</h1>
+        <h1>Audit log</h1>
         <p className="muted">
           Every write, approval and policy decision, in hash-chained logs. The chain is verified each time this page
           loads; any edited or deleted entry breaks it.
@@ -27,38 +27,39 @@ export function Audit() {
             )}
           </div>
           {log.error && <div className="banner banner-bad">{log.error}</div>}
-          <div className="table-wrap">
-          <table className="list">
-            <thead>
-              <tr>
-                <th>#</th>
-                <th className="hide-sm">Time</th>
-                <th>Actor</th>
-                <th>Action</th>
-                <th>Details</th>
-              </tr>
-            </thead>
-            <tbody>
-              {log.entries.map((e) => (
-                <tr key={e.seq}>
-                  <td className="mono">{e.seq}</td>
-                  <td className="hide-sm" title={e.time}>
-                    {new Date(e.time).toLocaleString()}
-                  </td>
-                  <td className="mono">{e.actor}</td>
-                  <td className="mono">{e.action}</td>
-                  <td className="mono small truncate" title={display(e.data)}>
+          <ol className="timeline">
+            {log.entries.map((e) => (
+              <li key={e.seq}>
+                <span className="tl-when muted small nowrap" title={e.time}>
+                  {when(e.time)}
+                </span>
+                <span className="tl-what">
+                  <span>
+                    <strong>{who(e.actor)}</strong> <span className="tl-action">{e.action.replace(/[._]/g, " ")}</span>
+                  </span>
+                  <span className="mono muted small tl-detail" title={display(e.data)}>
                     {summary(e.data)}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-          </div>
+                  </span>
+                </span>
+                <span className="mono muted small tl-seq">#{e.seq}</span>
+              </li>
+            ))}
+          </ol>
         </article>
       ))}
     </section>
   );
+}
+
+// who names an actor: a recipe by its title, a person by their ID.
+function who(actor: string): string {
+  return actor.startsWith("turgon/recipe/") ? humanize(actor.slice("turgon/recipe/".length)) : actor;
+}
+
+function when(iso: string): string {
+  const d = new Date(iso);
+  const today = new Date().toDateString() === d.toDateString();
+  return today ? d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" }) : d.toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
 }
 
 function summary(d: Record<string, unknown> | undefined): string {

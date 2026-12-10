@@ -459,3 +459,16 @@ ul.fields li.field-rejected .field-main { opacity: 0.55; text-decoration: line-t
 @media (max-width: 640px) {
   .form-row { flex-direction: column; align-items: stretch; }
 }
+.nowrap { white-space: nowrap; }
+
+/* Audit log as a timeline */
+ol.timeline { list-style: none; margin: 4px 0 0; padding: 0; }
+ol.timeline li { display: grid; grid-template-columns: 96px 1fr auto; gap: 14px; align-items: baseline; padding: 10px 0; border-top: 1px solid var(--hairline); }
+.tl-what { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.tl-action { color: var(--muted); }
+.tl-detail { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (max-width: 640px) {
+  ol.timeline li { grid-template-columns: 1fr auto; }
+  .tl-when { grid-column: 1 / -1; }
+}
+a.plain { color: inherit; }
