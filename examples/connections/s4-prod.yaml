@@ -6,7 +6,9 @@
 # order's ID goes into PurchaseOrderByCustomer, so a retried create finds
 # the order instead of making a second one. Changed orders are polled
 # events; new orders arrive as S/4HANA business events through SAP Event
-# Mesh (communication scenario SAP_COM_0092), taken from a queue.
+# Mesh (communication scenario SAP_COM_0092), taken from a queue. Orders
+# rejected (S/4HANA's way to cancel one) are polled too; deleted ones
+# arrive as business events on a queue of their own, with a sweep behind.
 apiVersion: turgon.dev/v1alpha1
 kind: Connection
 metadata:
@@ -20,6 +22,8 @@ spec:
   events:
     - { name: SalesOrder.Changed, entity: SalesOrder, interface: odata-poll }
     - { name: SalesOrder.Created, entity: SalesOrder, interface: event-mesh }
+    - { name: SalesOrder.Rejected, entity: SalesOrder, interface: odata-poll }
+    - { name: SalesOrder.Deleted, entity: SalesOrder, interface: event-mesh }
   operations:
     - { name: create-sales-order, entity: SalesOrder, direction: write, interface: odata, risk: high, compensation: delete-sales-order }
     - { name: delete-sales-order, entity: SalesOrder, direction: write, interface: odata, risk: high }
@@ -34,6 +38,17 @@ spec:
         key: SalesOrder
         filter: "SalesOrderType eq 'OR'"
         expand: [to_Item]
+      # Orders whose every item was rejected (overall rejection status C):
+      # how a person cancels an order in S/4HANA. The first poll reads from
+      # the time the event is deployed (start: now), not every order ever
+      # rejected.
+      SalesOrder.Rejected:
+        service: API_SALES_ORDER_SRV
+        entitySet: A_SalesOrder
+        key: SalesOrder
+        filter: "SalesOrderType eq 'OR' and OverallSDDocumentRejectionSts eq 'C'"
+        select: [SalesOrder, OverallSDDocumentRejectionSts, PurchaseOrderByCustomer]
+        start: now
     # The Event Mesh instance's service key: the httprest messaging uri,
     # oa2.tokenendpoint, and its oa2 section as the secret.
     eventMesh:
@@ -52,6 +67,28 @@ spec:
           entitySet: A_SalesOrder
           key: SalesOrder
           expand: [to_Item]
+      # Orders deleted (VA02, Sales Document > Delete), on a queue of their
+      # own subscribed to .../SalesOrder/Deleted/v1. The order is gone, so
+      # the event's data is the payload, and its ID is the order's number:
+      # the sweep below then starts no second run for it.
+      SalesOrder.Deleted:
+        queue: acme/s4/turgon/salesorders-deleted
+        types: [sap.s4.beh.salesorder.v1.SalesOrder.Deleted.v1]
+        match: { SalesOrderType: OR }
+        id: SalesOrder
+    # A message is lost if the queue was not subscribed yet, was deleted, or
+    # set it aside after its redelivery limit: every 6 hours the orders
+    # Turgon linked are looked up, 50 at a time, and one gone two rounds
+    # running starts SalesOrder.Deleted, dated when it was found gone.
+    sweeps:
+      SalesOrder.Deleted:
+        entity: SalesOrder
+        every: 6h
+        service: API_SALES_ORDER_SRV
+        entitySet: A_SalesOrder
+        key: SalesOrder
+        batch: 50
+        missing: { deletedAt: "{{now}}" }
     operations:
       create-sales-order:
         action: create

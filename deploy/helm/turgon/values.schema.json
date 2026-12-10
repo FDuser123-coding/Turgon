@@ -160,7 +160,10 @@
             "pollStalledMinutes": { "type": "integer", "minimum": 1 },
             "breakerOpenMinutes": { "type": "integer", "minimum": 1 },
             "webhookRejections": { "type": "integer", "minimum": 1 },
-            "cdcRetainedWALMiB": { "type": "integer", "minimum": 1 }
+            "cdcRetainedWALMiB": { "type": "integer", "minimum": 1 },
+            "sweepFailingMinutes": { "type": "integer", "minimum": 1 },
+            "sweepOverdueRounds": { "type": "integer", "minimum": 2 },
+            "sweepPending": { "type": "integer", "minimum": 1 }
           }
         }
       }

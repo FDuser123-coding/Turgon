@@ -1,0 +1,26 @@
+# An S/4HANA sales order rejected (polled: overall rejection status C,
+# LastChangeDateTime), deleted (a SalesOrder.Deleted business event: its
+# data, and cloudEvent.time), or found deleted by a sweep (deletedAt): its
+# number, to resolve back to the order it was made for, how it ended and
+# the day.
+apiVersion: turgon.dev/v1alpha1
+kind: Mapping
+metadata:
+  name: s4-ended-order-to-sales-order
+  version: 1.0.0
+spec:
+  from: s4-prod.SalesOrder
+  to: model.SalesOrder
+  fields:
+    - { target: salesOrderRef, expression: "SalesOrder",    origin: human, confidence: 1.0 }
+    - { target: erpNumber,     expression: "SalesOrder",    origin: human, confidence: 1.0 }
+    - { target: erpSystem,     expression: "'SAP S/4HANA'", origin: human, confidence: 1.0 }
+    - target: endedAs
+      expression: "OverallSDDocumentRejectionSts = 'C' ? 'rejected' : 'deleted'"
+      origin: human
+      confidence: 1.0
+    # All three are UTC (RFC 3339).
+    - target: endedOn
+      expression: "$substring($exists(deletedAt) ? deletedAt : $exists(cloudEvent.time) ? cloudEvent.time : LastChangeDateTime, 0, 10)"
+      origin: human
+      confidence: 1.0

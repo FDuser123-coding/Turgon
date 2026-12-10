@@ -91,4 +91,29 @@ spec:
           annotations:
             summary: "{{ "{{ $labels.slot }}" }}: the source database keeps more than {{ $r.cdcRetainedWALMiB }} MiB of write-ahead log for change capture"
             description: "The slot advances only as events are dispatched. Workers stopped or failing to start runs make the database keep its log until the disk fills; max_slot_wal_keep_size bounds it. A slot no longer used should be dropped."
+        - alert: TurgonSweepFailing
+          expr: |
+            sum by (workflow) (increase(turgon_sweep_passes_total{result="error"}[{{ $r.sweepFailingMinutes }}m])) > 0
+              unless sum by (workflow) (increase(turgon_sweep_passes_total{result="ok"}[{{ $r.sweepFailingMinutes }}m])) > 0
+          for: 5m
+          labels: { severity: warning }
+          annotations:
+            summary: "{{ "{{ $labels.workflow }}" }}: its sweep has failed every pass for over {{ $r.sweepFailingMinutes }} minutes"
+            description: "Deletions the source does not report go unnoticed meanwhile. The console's Runs page and `turgon sweeps` show the last error; the sweep retries every 10 minutes from where it stopped."
+        - alert: TurgonSweepOverdue
+          expr: |
+            (time() - max by (workflow) (turgon_sweep_last_round_timestamp_seconds))
+              > {{ $r.sweepOverdueRounds }} * max by (workflow) (turgon_sweep_every_seconds)
+          for: 15m
+          labels: { severity: warning }
+          annotations:
+            summary: "{{ "{{ $labels.workflow }}" }}: its sweep has not finished a round in {{ $r.sweepOverdueRounds }} periods"
+            description: "Rounds are paced at 10 batches a pass, so a large set of linked records takes several passes; one never finishing means passes fail or the dispatcher stopped. See turgon_sweep_passes_total and the worker's log."
+        - alert: TurgonSweepManyPending
+          expr: max by (workflow) (turgon_sweep_pending) > {{ $r.sweepPending }}
+          for: 30m
+          labels: { severity: warning }
+          annotations:
+            summary: "{{ "{{ $labels.workflow }}" }}: its sweep found more than {{ $r.sweepPending }} linked records gone"
+            description: "They start their deletion recipe if the next round still finds them gone. So many at once may mean the source stopped answering them (a permission or filter change) rather than real deletions: check before the next round, and stop the recipe if need be."
 {{- end }}

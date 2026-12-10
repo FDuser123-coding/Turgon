@@ -254,3 +254,17 @@ func TestEventMeshCredentialsOnlyWhenUsed(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+// A subscription with an id field names its events by that data field (the
+// order's number), not by the message: a deletion found by a sweep too
+// starts one run. A message without it stays on the queue.
+func TestEventMeshIDFromData(t *testing.T) {
+	sub := sap.Subscription{Queue: queue, Types: []string{saptest.SalesOrderDeleted}, Idle: "100ms", ID: "SalesOrder"}
+	s4, mesh, conn := meshSetup(t, map[string]sap.Subscription{"SalesOrder.Deleted": sub})
+	s4.Events = nil
+	mesh.Publisher(queue, "/default/sap.s4.beh/100")(saptest.SalesOrderDeleted, map[string]any{"SalesOrder": "4711", "SalesOrderType": "OR"})
+	evs := collect(t, conn, "SalesOrder.Deleted", 1)
+	if evs[0].ID != "4711" || !strings.Contains(string(evs[0].Payload), `"SalesOrder":"4711"`) {
+		t.Fatalf("event %s: %s", evs[0].ID, evs[0].Payload)
+	}
+}

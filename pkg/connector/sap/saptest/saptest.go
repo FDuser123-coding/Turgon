@@ -169,6 +169,37 @@ func (s *S4) Change(id, prop string, v any) {
 	}
 }
 
+// Reject rejects every item of an order, as a person would with a reason
+// for rejection in VA02: S/4HANA's way to cancel an order. Its overall
+// rejection status becomes C (fully rejected). It reports whether the
+// order exists.
+func (s *S4) Reject(id string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	o := s.orders[id]
+	if o == nil {
+		return false
+	}
+	o["OverallSDDocumentRejectionSts"] = "C"
+	s.touch(o)
+	s.emit(SalesOrderChanged, o)
+	return true
+}
+
+// Remove deletes an order, as a person would in VA02 (Sales Document >
+// Delete). It reports whether the order existed.
+func (s *S4) Remove(id string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	o := s.orders[id]
+	if o == nil {
+		return false
+	}
+	delete(s.orders, id)
+	s.emit(SalesOrderDeleted, o)
+	return true
+}
+
 func (s *S4) touch(o map[string]any) {
 	t := s.now().UTC()
 	o["LastChangeDateTime"] = t
@@ -415,6 +446,7 @@ func (s *S4) priced(r *http.Request) (map[string]any, *odataError) {
 	o["to_Item"] = items
 	o["TotalNetAmount"] = strconv.FormatFloat(total, 'f', 2, 64)
 	o["OverallSDProcessStatus"] = "A"
+	o["OverallSDDocumentRejectionSts"] = "A"
 	o["CreationDate"] = s.now().UTC().Truncate(24 * time.Hour)
 	s.touch(o)
 	return o, nil
@@ -460,16 +492,25 @@ func (s *S4) query(r *http.Request) ([]map[string]any, *odataError) {
 	}
 	if f := strings.TrimSpace(q.Get("$filter")); f != "" {
 		f = strings.NewReplacer("(", "", ")", "").Replace(f)
+		// "a and b", where each part may be "x or y or ..." (a sweep's
+		// key list, in parentheses).
 		for _, part := range strings.Split(f, " and ") {
-			m := clause.FindStringSubmatch(strings.TrimSpace(part))
-			if m == nil {
-				return nil, &odataError{http.StatusBadRequest, "/IWBEP/CM_MGW_RT/004", "Invalid filter expression: " + part}
+			type term struct{ prop, op, val string }
+			var alts []term
+			for _, alt := range strings.Split(part, " or ") {
+				m := clause.FindStringSubmatch(strings.TrimSpace(alt))
+				if m == nil {
+					return nil, &odataError{http.StatusBadRequest, "/IWBEP/CM_MGW_RT/004", "Invalid filter expression: " + alt}
+				}
+				alts = append(alts, term{m[1], m[2], strings.ReplaceAll(m[3], "''", "'")})
 			}
-			prop, op, val := m[1], m[2], strings.ReplaceAll(m[3], "''", "'")
 			var keep []map[string]any
 			for _, o := range list {
-				if match(o[prop], op, val) {
-					keep = append(keep, o)
+				for _, t := range alts {
+					if match(o[t.prop], t.op, t.val) {
+						keep = append(keep, o)
+						break
+					}
 				}
 			}
 			list = keep
@@ -540,7 +581,7 @@ var metadata = map[string]string{
  <Property Name="OrganizationDivision" Type="Edm.String"/><Property Name="SoldToParty" Type="Edm.String"/>
  <Property Name="PurchaseOrderByCustomer" Type="Edm.String" MaxLength="35" sap:label="Customer Reference"/><Property Name="SalesOrderDate" Type="Edm.DateTime"/>
  <Property Name="TransactionCurrency" Type="Edm.String"/><Property Name="TotalNetAmount" Type="Edm.Decimal"/>
- <Property Name="OverallSDProcessStatus" Type="Edm.String"/><Property Name="CreationDate" Type="Edm.DateTime"/>
+ <Property Name="OverallSDProcessStatus" Type="Edm.String"/><Property Name="OverallSDDocumentRejectionSts" Type="Edm.String"/><Property Name="CreationDate" Type="Edm.DateTime"/>
  <Property Name="LastChangeDateTime" Type="Edm.DateTimeOffset"/>
  <NavigationProperty Name="to_Item" Relationship="API_SALES_ORDER_SRV.assoc_SalesOrder_Item" FromRole="FromRole_assoc" ToRole="ToRole_assoc"/></EntityType>
 <EntityType Name="A_SalesOrderItemType"><Key><PropertyRef Name="SalesOrder"/><PropertyRef Name="SalesOrderItem"/></Key>

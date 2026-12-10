@@ -237,6 +237,8 @@ type SweepStore interface {
 	MarkSkipped(ctx context.Context, sweep string, ids []string) error
 	// RecordSweepPass logs what a pass did, for the console's history.
 	RecordSweepPass(ctx context.Context, sweep string, p connector.SweepPass) error
+	// SweepPendingCount counts the records the sweep found gone once.
+	SweepPendingCount(ctx context.Context, sweep string) (int, error)
 	// SweepPending reports which of ids an earlier round found gone.
 	SweepPending(ctx context.Context, sweep string, ids []string) (map[string]bool, error)
 	// ClearPending forgets pending records found there again.
@@ -288,6 +290,12 @@ func (d *Dispatcher) Poll(ctx context.Context) (int, error) {
 		if streamed && d.Inbox == nil {
 			errs = append(errs, fmt.Errorf("%s: arrives by subscription, which needs an inbox", name))
 			continue
+		}
+		if !streamed {
+			if err := d.seedCursor(ctx, src, wf, name, now()); err != nil {
+				errs = append(errs, err)
+				continue
+			}
 		}
 		if !streamed && (!hooked || d.Inbox == nil) {
 			n, err := d.drain(ctx, wf, name, func(after int64) ([]connector.Event, error) {
@@ -410,6 +418,7 @@ func (d *Dispatcher) sweep(ctx context.Context, wf compiler.Workflow, now time.T
 		if rerr := d.Links.RecordSweepPass(ctx, name, pass); rerr != nil {
 			err = errors.Join(err, rerr)
 		}
+		sweepMetrics(ctx, d.Links, wf.Name, name, every, pass, roundDone, err)
 		if err != nil {
 			return started, fmt.Errorf("%s: %w", name, err)
 		}
@@ -487,6 +496,45 @@ func (d *Dispatcher) sweep(ctx context.Context, wf compiler.Workflow, now time.T
 	}
 	// More to read: the next pass carries on from here.
 	return done(now, after, false, nil)
+}
+
+// seedCursor starts a cursor never moved at the position its source gives
+// for the time of the first poll (connector.Starter), for an event that
+// reads from then rather than from the beginning.
+func (d *Dispatcher) seedCursor(ctx context.Context, src connector.Source, wf compiler.Workflow, cursor string, now time.Time) error {
+	st, ok := src.(connector.Starter)
+	if !ok {
+		return nil
+	}
+	pos, err := d.Cursors.Cursor(ctx, cursor)
+	if err != nil || pos != 0 {
+		return err
+	}
+	start, ok := st.StartPosition(wf.Trigger.Event, now)
+	if !ok {
+		return nil
+	}
+	return d.Cursors.SetCursor(ctx, cursor, start)
+}
+
+// sweepMetrics records a sweep pass for Prometheus: its result, what it did
+// with the linked records, the records pending, and when a round ended.
+func sweepMetrics(ctx context.Context, links SweepStore, workflow, sweep string, every time.Duration, p connector.SweepPass, roundDone bool, err error) {
+	result := "ok"
+	if err != nil {
+		result = "error"
+	}
+	metrics.SweepPasses.WithLabelValues(workflow, result).Inc()
+	for kind, n := range map[string]int{"asked": p.Asked, "found": p.Found, "started": p.Started, "skipped": p.Skipped} {
+		metrics.SweepRecords.WithLabelValues(workflow, kind).Add(float64(n))
+	}
+	metrics.SweepEvery.WithLabelValues(workflow).Set(every.Seconds())
+	if roundDone && err == nil {
+		metrics.SweepLastRound.WithLabelValues(workflow).SetToCurrentTime()
+	}
+	if n, perr := links.SweepPendingCount(ctx, sweep); perr == nil {
+		metrics.SweepPending.WithLabelValues(workflow).Set(float64(n))
+	}
 }
 
 // polled records a poll of a workflow's source.

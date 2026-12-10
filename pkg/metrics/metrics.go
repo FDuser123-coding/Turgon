@@ -44,6 +44,18 @@ var (
 	// keeps the source database from recycling.
 	CDCRetainedWAL = gauge("turgon_cdc_retained_wal_bytes", "Write-ahead log a change capture replication slot holds on the source database.", "slot")
 	Webhooks       = counter("turgon_webhooks_total", "Webhook deliveries by result (accepted, ignored, unauthenticated, invalid, error).", "endpoint", "event", "result")
+	// SweepPasses counts a workflow's sweep passes by result (ok, error).
+	SweepPasses = counter("turgon_sweep_passes_total", "Sweep passes by result (ok, error).", "workflow", "result")
+	// SweepRecords counts what sweep passes did with linked records:
+	// asked about, found gone (pending), started, skipped (gone another way).
+	SweepRecords = counter("turgon_sweep_records_total", "Linked records a sweep asked about, found gone, started or skipped.", "workflow", "kind")
+	// SweepPending is how many records a sweep found gone once, waiting for
+	// the next round to start them.
+	SweepPending = gauge("turgon_sweep_pending", "Records a sweep found gone once, to start if the next round still finds them gone.", "workflow")
+	// SweepLastRound is when a sweep last finished a round.
+	SweepLastRound = gauge("turgon_sweep_last_round_timestamp_seconds", "When a sweep last finished a round over its linked records.", "workflow")
+	// SweepEvery is a sweep's period, for alerts on rounds overdue.
+	SweepEvery = gauge("turgon_sweep_every_seconds", "How often a sweep is due to go over its linked records.", "workflow")
 )
 
 func init() {

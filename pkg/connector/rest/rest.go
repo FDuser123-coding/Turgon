@@ -144,6 +144,11 @@ type Event struct {
 	// Sweep checks now and then which linked records still exist, and
 	// makes this event for those gone (see Sweep).
 	Sweep *Sweep `json:"sweep,omitempty"`
+	// Start "now" makes the first poll read from the time the event is
+	// first polled, not from the beginning: for an event such as "orders
+	// closed", whose history would start a run per order ever closed. Only
+	// with a time position.
+	Start string `json:"start,omitempty"`
 }
 
 // versioned reports whether the event's IDs name the item's version.
@@ -295,6 +300,15 @@ func (c Config) validate() error {
 		}
 		if e.Unordered && (e.MaxItems <= 0 || (e.PositionFormat == "" || e.PositionFormat == "number") || e.Order == "desc") {
 			return fmt.Errorf("event %s: unordered needs maxItems and a time positionFormat (rfc3339, unix or msjson), and an ascending list", name)
+		}
+		switch e.Start {
+		case "":
+		case "now":
+			if e.PositionFormat == "" || e.PositionFormat == "number" {
+				return fmt.Errorf("event %s: start: now needs a time position (positionFormat rfc3339, unix or msjson)", name)
+			}
+		default:
+			return fmt.Errorf("event %s: start must be now, or none", name)
 		}
 		if e.Sweep != nil {
 			if err := e.Sweep.validate(name, e); err != nil {
@@ -1099,6 +1113,16 @@ func renderWith(tmpl string, vars map[string]any, escape func(string) string) (s
 		return "", nil, fmt.Errorf("%w: path %s needs %s (not empty, \".\" or \"..\")", writeguard.ErrInvalid, tmpl, strings.Join(missing, ", "))
 	}
 	return b.String(), used, nil
+}
+
+// StartPosition is where an event with start: now begins: the time it is
+// first polled.
+func (c *Conn) StartPosition(event string, now time.Time) (int64, bool) {
+	e, ok := c.cfg.Events[event]
+	if !ok || e.Start != "now" {
+		return 0, false
+	}
+	return now.UnixMilli(), true
 }
 
 // headerOf turns configured headers into request headers.

@@ -257,12 +257,24 @@
           "name": "SalesOrder.Created",
           "entity": "SalesOrder",
           "delivery": "subscription"
+        },
+        {
+          "name": "SalesOrder.Deleted",
+          "entity": "SalesOrder",
+          "delivery": "subscription"
+        },
+        {
+          "name": "SalesOrder.Rejected",
+          "entity": "SalesOrder",
+          "delivery": "polling"
         }
       ],
       "operations": [
         "create-sales-order"
       ],
       "flows": [
+        "s4-prod-deleted-orders-to-shopify-note",
+        "s4-prod-rejected-orders-to-shopify-note",
         "s4-sales-orders-to-dynamics",
         "shopify-store-orders-to-s4"
       ]
@@ -389,6 +401,8 @@
         "netsuite-erp-deleted-orders-to-shopify-note",
         "odoo-erp-cancelled-orders-to-shopify-note",
         "quickbooks-deleted-receipts-to-shopify-note",
+        "s4-prod-deleted-orders-to-shopify-note",
+        "s4-prod-rejected-orders-to-shopify-note",
         "shopify-store-orders-to-business-central",
         "shopify-store-orders-to-business-one",
         "shopify-store-orders-to-erp",
@@ -975,6 +989,100 @@
         {
           "kind": "map",
           "mapping": "deleted-sales-order-to-shopify-note@1.1.0",
+          "from": "model.SalesOrder",
+          "to": "model.Order",
+          "fields": 2
+        },
+        {
+          "kind": "write",
+          "entity": "Order",
+          "system": "shopify-store",
+          "operation": "update-order",
+          "risk": "low",
+          "approval": "policy",
+          "simulation": "preview",
+          "compensation": "restore-order"
+        }
+      ],
+      "targets": [
+        "shopify-store"
+      ],
+      "slo": "p95 10s"
+    },
+    {
+      "name": "s4-prod-deleted-orders-to-shopify-note",
+      "version": "1.0.0",
+      "description": "An S/4HANA sales order made for a Shopify order is deleted; the Shopify order's note says so.",
+      "level": "L1",
+      "deployable": true,
+      "trigger": {
+        "system": "s4-prod",
+        "event": "SalesOrder.Deleted",
+        "delivery": "subscription"
+      },
+      "steps": [
+        {
+          "kind": "map",
+          "mapping": "s4-ended-order-to-sales-order@1.0.0",
+          "from": "s4-prod.SalesOrder",
+          "to": "model.SalesOrder",
+          "fields": 5
+        },
+        {
+          "kind": "resolve",
+          "entity": "model.SalesOrder",
+          "strategy": "exact"
+        },
+        {
+          "kind": "map",
+          "mapping": "ended-sales-order-to-shopify-note@1.0.0",
+          "from": "model.SalesOrder",
+          "to": "model.Order",
+          "fields": 2
+        },
+        {
+          "kind": "write",
+          "entity": "Order",
+          "system": "shopify-store",
+          "operation": "update-order",
+          "risk": "low",
+          "approval": "policy",
+          "simulation": "preview",
+          "compensation": "restore-order"
+        }
+      ],
+      "targets": [
+        "shopify-store"
+      ],
+      "slo": "p95 10s"
+    },
+    {
+      "name": "s4-prod-rejected-orders-to-shopify-note",
+      "version": "1.0.0",
+      "description": "An S/4HANA sales order made for a Shopify order is rejected (cancelled); the Shopify order's note says so.",
+      "level": "L1",
+      "deployable": true,
+      "trigger": {
+        "system": "s4-prod",
+        "event": "SalesOrder.Rejected",
+        "delivery": "polling"
+      },
+      "steps": [
+        {
+          "kind": "map",
+          "mapping": "s4-ended-order-to-sales-order@1.0.0",
+          "from": "s4-prod.SalesOrder",
+          "to": "model.SalesOrder",
+          "fields": 5
+        },
+        {
+          "kind": "resolve",
+          "entity": "model.SalesOrder",
+          "strategy": "exact"
+        },
+        {
+          "kind": "map",
+          "mapping": "ended-sales-order-to-shopify-note@1.0.0",
           "from": "model.SalesOrder",
           "to": "model.Order",
           "fields": 2

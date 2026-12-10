@@ -68,6 +68,9 @@ type fixture struct {
 	// time.Now).
 	sweeps bool
 	now    func() time.Time
+	// inbox makes dispatch drain the inbox, for events that arrive by
+	// subscription.
+	inbox bool
 }
 
 // linked checks that the saga linked its ERP order to the Shopify order,
@@ -273,6 +276,9 @@ func (f *fixture) tryDispatch() ([]RunInput, error) {
 	d := &Dispatcher{Runtime: f.rt, Cursors: f.store, Starter: rec, Now: f.now}
 	if f.sweeps {
 		d.Links = f.store
+	}
+	if f.inbox {
+		d.Inbox = f.store
 	}
 	_, err := d.Poll(context.Background())
 	var out []RunInput

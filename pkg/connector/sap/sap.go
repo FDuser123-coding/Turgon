@@ -67,6 +67,9 @@ type Config struct {
 	// an SAP Event Mesh queue instead of polling (eventmesh.go).
 	EventMesh     *EventMesh              `json:"eventMesh,omitempty"`
 	Subscriptions map[string]Subscription `json:"subscriptions,omitempty"`
+	// Sweeps look up now and then which linked entities still exist, for
+	// a subscription that reports deletions but can miss some (see Sweep).
+	Sweeps map[string]Sweep `json:"sweeps,omitempty"`
 }
 
 // Event defines an event as the entities changed after the cursor.
@@ -82,6 +85,10 @@ type Event struct {
 	Filter string   `json:"filter,omitempty"`
 	Select []string `json:"select,omitempty"`
 	Expand []string `json:"expand,omitempty"`
+	// Start "now" makes the first poll read from the time the event is
+	// first polled, not from the beginning: for an event such as "orders
+	// rejected", whose history would start a run per order ever rejected.
+	Start string `json:"start,omitempty"`
 }
 
 // Operation binds a manifest operation to an entity set.
@@ -193,6 +200,9 @@ func (c Config) validate() error {
 		if !serviceRE.MatchString(e.Service) || !identRE.MatchString(e.EntitySet) || !identRE.MatchString(e.Key) {
 			return fmt.Errorf("event %s: service, entitySet and key are required", name)
 		}
+		if e.Start != "" && e.Start != "now" {
+			return fmt.Errorf("event %s: start must be now, or none", name)
+		}
 		if e.Changed != "" && !identRE.MatchString(e.Changed) {
 			return fmt.Errorf("event %s: invalid changed property %q", name, e.Changed)
 		}
@@ -208,6 +218,9 @@ func (c Config) validate() error {
 		}
 	}
 	if err := c.validateSubscriptions(); err != nil {
+		return err
+	}
+	if err := c.validateSweeps(); err != nil {
 		return err
 	}
 	for name, op := range c.Operations {
@@ -304,6 +317,14 @@ func Factory(ctx context.Context, cfg compiler.ConnectorConfig, secrets connecto
 	if c.EventMesh != nil && !slices.Contains(cfg.Interfaces, InterfaceEventMesh) {
 		c.EventMesh, c.Subscriptions = nil, nil
 	}
+	// A sweep of a subscription left out with Event Mesh goes too.
+	for name := range c.Sweeps {
+		if _, sub := c.Subscriptions[name]; !sub {
+			if _, polled := c.Events[name]; !polled {
+				delete(c.Sweeps, name)
+			}
+		}
+	}
 	secret, err := secrets.Resolve(ctx, cfg.SecretRef)
 	if err != nil {
 		return nil, fmt.Errorf("sap %s: %w", cfg.Endpoint, err)
@@ -349,6 +370,8 @@ var (
 	_ connector.Source     = (*Conn)(nil)
 	_ writeguard.Confirmer = (*Conn)(nil)
 	_ writeguard.Reader    = (*Conn)(nil)
+	_ connector.Sweeper    = (*Conn)(nil)
+	_ connector.Starter    = (*Conn)(nil)
 )
 
 // New returns a connector. The client gets a cookie jar of its own: SAP
@@ -721,6 +744,16 @@ func (c *Conn) Poll(ctx context.Context, name string, after int64, limit int) ([
 		}
 	}
 	return nil, fmt.Errorf("sap: more than %d entities of %s share one %s", c.MaxPages*limit, e.EntitySet, e.Changed)
+}
+
+// StartPosition is where an event with start: now begins: the time it is
+// first polled.
+func (c *Conn) StartPosition(event string, now time.Time) (int64, bool) {
+	e, ok := c.cfg.Events[event]
+	if !ok || e.Start != "now" {
+		return 0, false
+	}
+	return now.UnixMilli(), true
 }
 
 func boundary(events []connector.Event) int {

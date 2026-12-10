@@ -820,6 +820,11 @@ which is not a deletion.
   - The event's `filter: {status: Deleted}` keeps the deleted ones, and the cursor moves past the
     rest.
   - The receipt's `Id` alone names the event, since a receipt is deleted once.
+- **`start: now`, for any `rest` or `sap-odata` event with a time position:** the first poll
+  reads from the time the event is first polled, not from the beginning. The engine stores that
+  position as the cursor, so a restart does not move it. `SalesOrder.Closed` and
+  `SalesOrder.Deleted` on NetSuite, and `SalesOrder.Rejected` on S/4HANA, use it. Without it,
+  deploying a recipe on "orders closed" starts a run for every order ever closed.
 - **`lookback`, a new `rest` event setting:** change data capture refuses a `changedSince` more
   than 30 days back. With `lookback: 720h`, a cursor older than that is moved up to it, starting
   with the first poll's, which would otherwise ask from 1970. The API has nothing older to give.
@@ -1296,6 +1301,48 @@ target's dry run shows. It does so with
 - **Measured live:** a 420.00 shop order that SAP priced at 10.00 asked for approval with
   `high-risk tool; the target's dry run shows 10.00 at record.TotalNetAmount, the source
   420.00`, as the notification's "Why approval". Once approved, it became sales order 36965750.
+
+#### Orders rejected or deleted in S/4HANA: back to the Shopify order
+
+Two recipes note on the Shopify order when the S/4HANA order the saga made ends:
+`ERP order 69007540 rejected in SAP S/4HANA on 2026-12-10`, or `… deleted …`. They write with
+the same idempotency key, `S4-ENDED-<order>`, so an order gets one note, the first.
+
+- **Rejected:** `s4-prod-rejected-orders-to-shopify-note` polls `SalesOrder.Rejected`, the orders
+  whose every item was rejected (`OverallSDDocumentRejectionSts eq 'C'`). That is how a person
+  cancels an order in S/4HANA. With `start: now`, it reads from the recipe's first poll, not
+  every order ever rejected.
+- **Deleted:** `s4-prod-deleted-orders-to-shopify-note` takes the `SalesOrder.Deleted` business
+  event from a queue of its own (`acme/s4/turgon/salesorders-deleted`).
+  - The order is gone, so the event's data is the payload.
+  - The subscription's new `id: SalesOrder` names the event by the order's number, not the
+    message. The run is the order's, and the sweep starts no second one.
+- **A sweep behind the queue:** a message is lost if the queue was not subscribed yet, was
+  deleted, or set the message aside after its redelivery limit.
+  - The `sap-odata` connector's new `sweeps` look up the linked orders every 6 hours, 50 at a
+    time (`SalesOrder eq '…' or …`).
+  - An order gone two rounds running starts the event, with `deletedAt`.
+  - An answer with a `__next` page fails the pass.
+  - Only a subscription with an `id` can be swept.
+- **The saga's own undo** deletes its order, and removes the order's link first, so that run ends
+  without writing.
+- **The mapping:** `s4-ended-order-to-sales-order` reads all three shapes, and
+  `ended-sales-order-to-shopify-note` writes the note.
+- **The fake:** `saptest` has `Reject` and `Remove`, and answers `or` filters. `fakesap -mesh`
+  publishes deletions to their own queue. On its standard input, `reject <order>`,
+  `delete <order>` and `lose <order>` (deleted, its event lost) do what a person would.
+
+Measured against a Temporal dev server, Postgres, `fakeshop` and `fakesap -mesh`, with the saga,
+both recipes and `every: 1m`. Four Shopify orders became sales orders 69007540 to 69007543:
+- **Rejected:** 69007540 was rejected, and its note said so.
+- **Rejected, then deleted:** 69007543 was rejected and then deleted. It kept its one `rejected`
+  note.
+- **Deleted:** 69007541 was deleted, and its note came 11 seconds later, from the business event.
+- **Deleted, event lost:** 69007542 was deleted with its event lost. The sweep found it at its
+  second round, 121 seconds later.
+- **Sweep status:** `turgon sweeps` showed 0 pending and 3 started.
+- **Metrics:** the worker's `/metrics` had `turgon_sweep_passes_total{result="ok"} 4`, 8 records
+  asked about and 1 found.
 
 ### SAP ECC: BAPIs from a Camel/Java connector
 
@@ -2639,6 +2686,8 @@ and the console and MCP servers use `--metrics-listen`.
 | `turgon_breaker_open{target}` | 1 while a target's circuit breaker refuses writes. |
 | `turgon_events_total{workflow,via}`, `turgon_poll_errors_total`, `turgon_last_poll_success_timestamp_seconds` | Events read by polling or from the webhook inbox, and whether polling works. |
 | `turgon_webhooks_total{endpoint,event,result}` | Deliveries: accepted, ignored, unauthenticated, invalid. Only configured endpoints become labels. |
+| `turgon_sweep_passes_total{workflow,result}`, `turgon_sweep_records_total{workflow,kind}` | Sweep passes (ok, error), and the linked records they asked about, found gone, started or skipped. |
+| `turgon_sweep_pending{workflow}`, `turgon_sweep_last_round_timestamp_seconds`, `turgon_sweep_every_seconds` | Records found gone once and waiting for the next round; when a sweep last finished a round, and how often it is due. |
 
 The Temporal SDK's own metrics (`temporal_*`: task latencies, pollers, workflow outcomes by task
 queue) go to the same endpoint.
@@ -2654,6 +2703,11 @@ the `slo.p95Latency` compiled into its spec, plus these alerts:
 - Stalled polling.
 - An open circuit breaker.
 - Bursts of forged webhooks.
+- A sweep failing every pass for `sweepFailingMinutes` (60).
+- A sweep overdue: no round finished in `sweepOverdueRounds` (3) of its periods.
+- A sweep with more than `sweepPending` (50) records found gone at once. That may mean the
+  source stopped answering them, a permission or filter change, rather than real deletions:
+  check before the next round starts their deletion recipe.
 
 CI checks the rules with `promtool` and tests the alerts against synthetic series
 (`deploy/helm/turgon/ci/alerts-test.yaml`).
