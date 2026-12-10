@@ -1,0 +1,51 @@
+# The web shop saga with Magento 2 as the shop and NetSuite as the ERP: each
+# new Magento order becomes a NetSuite sales order (upserted by external
+# ID), and its number is added as a comment on the Magento order. If the
+# comment cannot be added, the NetSuite order is deleted.
+apiVersion: turgon.dev/v1alpha1
+kind: Recipe
+metadata:
+  name: magento-store-orders-to-netsuite
+  version: 1.0.0
+  description: "A Magento order becomes a NetSuite sales order; the NetSuite number is added to the Magento order as a comment."
+spec:
+  trigger:
+    source: magento-store
+    event: Order.Created
+  steps:
+    - map:
+        from: magento-store.Order
+        to: model.SalesOrder
+        mapping: magento-order-to-order@1
+    - resolve:
+        entity: model.Customer
+        strategy: probabilistic
+        autoMatchAbove: 0.95
+        match:
+          - { field: customerRef, kind: email }
+          - { field: customerRef, kind: domain }
+    - map:
+        from: model.SalesOrder
+        to: model.SalesOrder
+        mapping: shop-order-to-netsuite-order@1
+    - write:
+        target: netsuite-erp
+        operation: create-sales-order
+        idempotencyKey: "MAGENTO-{{ source.entity_id }}"
+        simulate: true
+        output: erpOrder
+        link: { entity: model.SalesOrder, id: id, master: shopOrderId }
+    - map:
+        from: model.SalesOrder
+        to: model.Order
+        mapping: sales-order-to-shop-comment@1
+    - write:
+        target: magento-store
+        operation: add-order-comment
+        idempotencyKey: "MAGENTO-{{ source.entity_id }}"
+        simulate: true
+  policies: [writeback-default]
+  capacity:
+    peakPerSecond: 1
+  slo:
+    p95Latency: 10s

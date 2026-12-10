@@ -1,0 +1,16 @@
+# The ERP's order number, as a comment on the web shop's order (Magento's
+# status history, Commerce Cloud's order notes).
+apiVersion: turgon.dev/v1alpha1
+kind: Mapping
+metadata:
+  name: sales-order-to-shop-comment
+  version: 1.0.0
+spec:
+  from: model.SalesOrder
+  to: model.Order
+  fields:
+    - { target: orderId, expression: "shopOrderId", origin: human, confidence: 1.0 }
+    - target: comment
+      expression: "'ERP order ' & $string([erpOrder.number, erpOrder.DocNum, erpOrder.No, erpOrder.id][0])"
+      origin: human
+      confidence: 1.0

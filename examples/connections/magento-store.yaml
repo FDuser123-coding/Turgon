@@ -1,0 +1,58 @@
+# The web shop on Magento 2 / Adobe Commerce (2.4), through its REST API
+# with an integration's access token (System > Integrations; the secret),
+# sent as a bearer token. New orders are read by entity_id with
+# searchCriteria, oldest first; the ERP order number goes back as a comment
+# on the order's status history, which the shop's staff see in the admin.
+apiVersion: turgon.dev/v1alpha1
+kind: Connection
+metadata:
+  name: magento-store
+  description: "The Magento 2 / Adobe Commerce store, through the REST API."
+spec:
+  connector: rest@^1
+  secretRef: openbao://magento-store/integration-token
+  entities: [Order]
+  limits: { maxConcurrentCalls: 2, requestsPerSecond: 4 }
+  events:
+    - { name: Order.Created, entity: Order, interface: polling }
+  operations:
+    - { name: get-order, entity: Order, direction: read, interface: rest-api, risk: read }
+    - { name: add-order-comment, entity: Order, direction: write, interface: rest-api, risk: low, compensation: withdraw-order-comment }
+    - { name: withdraw-order-comment, entity: Order, direction: write, interface: rest-api, risk: low }
+  config:
+    baseURL: https://shop.acme.example/rest/V1
+    auth: { type: bearer }
+    checkPath: /store/storeConfigs
+    events:
+      Order.Created:
+        path: /orders
+        params:
+          "searchCriteria[filterGroups][0][filters][0][field]": entity_id
+          "searchCriteria[filterGroups][0][filters][0][value]": "{{position}}"
+          "searchCriteria[filterGroups][0][filters][0][conditionType]": gt
+          "searchCriteria[sortOrders][0][field]": entity_id
+          "searchCriteria[sortOrders][0][direction]": ASC
+          "searchCriteria[pageSize]": "{{limit}}"
+        items: items
+        id: entity_id
+        position: entity_id
+    operations:
+      get-order:
+        method: GET
+        path: /orders/{{id}}
+        fields: { increment_id: number, customer_email: email, grand_total: total, status: status }
+      add-order-comment:
+        method: POST
+        path: /orders/{{orderId}}/comments
+        wrap: statusHistory
+        fields: { comment: comment }
+        constants: { is_customer_notified: 0, is_visible_on_front: 0 }
+      # Magento keeps every comment of an order's history, and its REST API
+      # deletes none: the undo adds one saying the one above no longer holds.
+      # Magento answers a comment with true, so the result the undo is given
+      # holds the request's params.
+      withdraw-order-comment:
+        method: POST
+        path: /orders/{{params.orderId}}/comments
+        wrap: statusHistory
+        constants: { comment: "Turgon: the ERP order noted above was withdrawn.", is_customer_notified: 0, is_visible_on_front: 0 }
