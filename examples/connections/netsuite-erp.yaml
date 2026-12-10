@@ -24,6 +24,7 @@ spec:
   events:
     - { name: SalesOrder.Changed, entity: SalesOrder, interface: polling }
     - { name: SalesOrder.Closed, entity: SalesOrder, interface: polling }
+    - { name: SalesOrder.Deleted, entity: SalesOrder, interface: polling }
   operations:
     - { name: create-sales-order, entity: SalesOrder, direction: write, interface: rest-api, risk: high, compensation: delete-sales-order }
     - { name: delete-sales-order, entity: SalesOrder, direction: write, interface: rest-api, risk: high }
@@ -94,6 +95,32 @@ spec:
           batch: 200
           items: items
           missing: { status: deleted, modified: "{{now}}" }
+      # Sales orders deleted, as SuiteQL's DeletedRecord lists them, for an
+      # account whose role can read it (what it shows depends on the
+      # account's features). It reports a deletion within a minute, where
+      # SalesOrder.Closed's sweep takes two rounds; the sweep stays as the
+      # backstop. Both recipes write with the same idempotency key, so an
+      # order gets one note however it is found. The type is compared
+      # without case, spaces or underscores: accounts are reported to show
+      # it as "salesorder", "SALES_ORDER" or "Sales Order".
+      SalesOrder.Deleted:
+        method: POST
+        path: /rest/query/v1/suiteql
+        headers: { Prefer: transient }
+        params: { limit: "{{limit}}" }
+        body:
+          q: >-
+            SELECT recordid AS id, 'deleted' AS status,
+            TO_CHAR(deleteddate, 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS modified
+            FROM DeletedRecord
+            WHERE UPPER(REPLACE(REPLACE(type, '_', ''), ' ', '')) = 'SALESORDER'
+            AND deleteddate > TO_TIMESTAMP('{{position}}', 'YYYY-MM-DD"T"HH24:MI:SS.FF3"Z"')
+            ORDER BY deleteddate, recordid
+        items: items
+        position: modified
+        positionFormat: rfc3339
+        settle: 60s
+        versioned: false
     operations:
       create-sales-order:
         method: PUT

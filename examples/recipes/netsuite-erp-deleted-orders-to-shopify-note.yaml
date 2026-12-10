@@ -1,0 +1,44 @@
+# When a sales order that shopify-store-orders-to-netsuite made is deleted
+# in NetSuite, the Shopify order it was made for says so, within a minute:
+# this recipe reads SuiteQL's DeletedRecord, for an account whose role can
+# read it. netsuite-erp-closed-orders-to-shopify-note finds deletions too,
+# by its sweep, in two rounds; it stays as the backstop. Both write with the
+# same idempotency key, so an order gets one note, the first: an order
+# closed and then deleted keeps its "closed" note. The saga's own undo
+# deletes its order, and removes its link first, so its run ends without
+# writing (ifUnknown: skip).
+apiVersion: turgon.dev/v1alpha1
+kind: Recipe
+metadata:
+  name: netsuite-erp-deleted-orders-to-shopify-note
+  version: 1.0.0
+  description: "A NetSuite sales order made for a Shopify order is deleted, as DeletedRecord lists it; the Shopify order's note says so."
+spec:
+  trigger:
+    source: netsuite-erp
+    event: SalesOrder.Deleted
+  steps:
+    - map:
+        from: netsuite-erp.SalesOrder
+        to: model.SalesOrder
+        mapping: netsuite-closed-order-to-sales-order@1
+    - resolve:
+        entity: model.SalesOrder
+        strategy: exact
+        autoMatchAbove: 1
+        ifUnknown: skip
+    - map:
+        from: model.SalesOrder
+        to: model.Order
+        mapping: ended-sales-order-to-shopify-note@1
+    - write:
+        target: shopify-store
+        operation: update-order
+        # The closed-orders recipe's key: one note per order.
+        idempotencyKey: "NETSUITE-CLOSED-{{ source.id }}"
+        simulate: true
+  policies: [writeback-default]
+  capacity:
+    peakPerSecond: 1
+  slo:
+    p95Latency: 10s

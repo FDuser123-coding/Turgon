@@ -663,6 +663,38 @@ and `every: 1m`:
 - **Left alone:** 3044923 was never touched, and its note stayed `ERP order 3044923`.
 - **Sweep status:** `turgon sweeps` showed 0 pending and 3 started.
 
+#### Deleted NetSuite orders within a minute: DeletedRecord
+
+`netsuite-erp-deleted-orders-to-shopify-note` reads deletions from SuiteQL's `DeletedRecord`,
+for an account whose role can read it. A deleted order is noted within a minute, instead of
+after the sweep's two rounds.
+
+- **The event:** `SalesOrder.Deleted` selects `recordid AS id`, `'deleted' AS status` and the
+  `deleteddate`, by `deleteddate`, with `settle: 60s` and `versioned: false`.
+  - Its rows read like the sweep's, so `netsuite-closed-order-to-sales-order` maps them too.
+  - The type is compared without case, spaces or underscores. Accounts are reported to show it
+    as `salesorder`, `SALES_ORDER` or `Sales Order`.
+- **One note per order:** this recipe and the closed-orders recipe write with the same
+  idempotency key, `NETSUITE-CLOSED-<id>`, and the write guard keys by target, operation and
+  key, not by recipe.
+  - An order closed and then deleted keeps its `closed` note.
+  - The sweep stays as the backstop. When it later finds a deleted order, its run finds the
+    write already made, and writes nothing.
+- **The saga's own undo** deletes its order and removes the link first, so that run ends without
+  writing (`ifUnknown: skip`).
+- **No access:** in an account whose role cannot read `DeletedRecord`, the poll fails with
+  NetSuite's message (`Record 'DeletedRecord' was not found`). Leave this recipe out there: the
+  sweep covers deletions alone.
+- **The fake:** `netsuitetest` lists the orders deleted, through the API or by `Remove`, in
+  `DeletedRecord`. `NoDeletedRecord` refuses the query, as such an account does.
+
+Measured against a Temporal dev server, Postgres, `fakeshop` and `fakenetsuite`, with the three
+recipes and `every: 1m`:
+- **Noted within a minute:** sales order 8413940 was deleted, and 65 seconds later its Shopify
+  order read `ERP order deleted in NetSuite on 2026-12-09`. The settle accounts for the minute.
+- **No second note:** the sweep found the order gone two rounds later and started its run,
+  which completed without writing a second note.
+
 #### Orders cancelled in SAP Business One: back to the Shopify order
 
 `business-one-cancelled-orders-to-shopify-note` notes on the Shopify order when a person cancels in

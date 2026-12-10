@@ -1002,13 +1002,13 @@ func TestHubSpotRejectionDeletesTheDynamicsOrder(t *testing.T) {
 // newNetSuiteFixture runs the shopify-store-orders-to-netsuite recipe
 // against the fake Shopify store and the fake NetSuite account.
 func newNetSuiteFixture(t *testing.T) (*fixture, *shoptest.Shop, *netsuitetest.Account, int64) {
-	f, shop, ns, id, _ := newNetSuiteFixtures(t)
+	f, shop, ns, id, _, _ := newNetSuiteFixtures(t)
 	return f, shop, ns, id
 }
 
-// newNetSuiteFixtures also returns a fixture for the recipe on closed
-// NetSuite orders, on the same database and systems.
-func newNetSuiteFixtures(t *testing.T) (*fixture, *shoptest.Shop, *netsuitetest.Account, int64, func() *fixture) {
+// newNetSuiteFixtures also returns fixtures for the recipes on closed and
+// on deleted NetSuite orders, on the same database and systems.
+func newNetSuiteFixtures(t *testing.T) (*fixture, *shoptest.Shop, *netsuitetest.Account, int64, func() *fixture, func() *fixture) {
 	t.Helper()
 	shop := shoptest.New("shpat_test")
 	t.Cleanup(shop.Close)
@@ -1032,7 +1032,8 @@ func newNetSuiteFixtures(t *testing.T) (*fixture, *shoptest.Shop, *netsuitetest.
 		"subtotal_price": "705.00", "currency": "eur", "line_items": []any{map[string]any{"sku": "M-2", "quantity": 3}},
 	})
 	closed := func() *fixture { return f.also("netsuite-erp-closed-orders-to-shopify-note", secrets, rewrite) }
-	return f, shop, ns, id, closed
+	deleted := func() *fixture { return f.also("netsuite-erp-deleted-orders-to-shopify-note", secrets, rewrite) }
+	return f, shop, ns, id, closed, deleted
 }
 
 func TestShopifyOrderBecomesNetSuiteOrder(t *testing.T) {
