@@ -3,8 +3,8 @@ package legacy
 import (
 	"fmt"
 	"regexp"
-	"strconv"
 	"sort"
+	"strconv"
 	"strings"
 
 	"sigs.k8s.io/yaml"
