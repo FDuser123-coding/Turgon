@@ -70,20 +70,17 @@ public final class DataQueueProvider implements TransportProvider {
                 Reflect.call(req, "write", (Object) JmsMqProvider.concat(JmsMqProvider.concat(JmsMqProvider.concat(key, name), deadline), record));
                 Object entry = Reflect.call(rep, "read", key, (int) timeout.toSeconds(), "EQ");
                 if (entry == null) {
-                    // A reply arriving now would stay under its key: clear it.
-                    try {
-                        Reflect.call(rep, "clear", (Object) key);
-                    } catch (Exception ignored) {
-                        // best effort: the timeout is what the caller needs to know
-                    }
-                    throw new java.io.IOException("no reply from " + program + " within " + timeout.toSeconds() + "s on " + q.get("replyQueue"));
+                    // The dispatcher drops the request once its deadline
+                    // passes, so a late reply is rare; one that comes stays
+                    // under its own random key, never read.
+                    throw new Transport.NoReply("no reply from " + program + " within " + timeout.toSeconds() + "s on " + q.get("replyQueue"));
                 }
                 byte[] data = (byte[]) Reflect.call(entry, "getData");
                 byte[] err = ERROR.getBytes(cs);
                 if (data.length >= err.length && Arrays.equals(Arrays.copyOf(data, err.length), err)) {
                     // The program did not run to its end: retried, and its
                     // key field lets it find what it did before.
-                    throw new java.io.IOException(program + " failed on " + q.get("system") + ": " + new String(data, err.length, data.length - err.length, cs).strip());
+                    throw new Transport.ProgramFailed(program + " failed on " + q.get("system") + ": " + new String(data, err.length, data.length - err.length, cs).strip());
                 }
                 return data;
             }

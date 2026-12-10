@@ -269,7 +269,7 @@ function Download({ name, text }: { name: string; text: string }) {
   );
 }
 
-function MappingReview({ mapping, user }: { mapping: { name: string; yaml: string; fields: LegacyMappingField[] }; user: User }) {
+function MappingReview({ mapping, user }: { mapping: { name: string; yaml: string; fields: LegacyMappingField[]; signature?: string }; user: User }) {
   const [dec, setDec] = useState<Record<string, "approved" | "rejected">>({});
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
@@ -283,7 +283,7 @@ function MappingReview({ mapping, user }: { mapping: { name: string; yaml: strin
     setBusy(true);
     setError(null);
     try {
-      setDone(await api.legacyMapping({ yaml: mapping.yaml, decisions: dec, note: note.trim() || undefined }));
+      setDone(await api.legacyMapping({ yaml: mapping.yaml, signature: mapping.signature, decisions: dec, note: note.trim() || undefined }));
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }

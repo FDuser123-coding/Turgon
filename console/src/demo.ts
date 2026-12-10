@@ -377,7 +377,7 @@ export function createDemoApi() {
       audit(user.id, "legacy.translated", { program: r.program, sentToClaude: r.ai }, 0);
       return delay(demoLegacy.module as LegacyModule);
     },
-    legacyMapping: (r: { yaml: string; decisions: Record<string, "approved" | "rejected">; note?: string }) => {
+    legacyMapping: (r: { yaml: string; signature?: string; decisions: Record<string, "approved" | "rejected">; note?: string }) => {
       const m = demoLegacy.drafts.mappings.find((x) => x.yaml === r.yaml);
       if (!m) return Promise.reject(new Error("not a drafted mapping"));
       const rejected = m.fields.filter((f) => r.decisions[f.target] === "rejected").map((f) => f.target);

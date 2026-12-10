@@ -1,7 +1,10 @@
 package console
 
 import (
+	"crypto/hmac"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"os"
@@ -43,6 +46,9 @@ type LegacyDraftMapping struct {
 	Name   string                  `json:"name"`
 	YAML   string                  `json:"yaml"`
 	Fields []v1alpha1.FieldMapping `json:"fields"`
+	// Signature is the console's HMAC of YAML: the review accepts only a
+	// mapping this console drafted, unchanged.
+	Signature string `json:"signature"`
 }
 
 // LegacyDrafts is what the analysis drafted.
@@ -60,6 +66,7 @@ type LegacyDrafts struct {
 // LegacyMappingRequest is a steward's decisions on a drafted mapping.
 type LegacyMappingRequest struct {
 	YAML      string            `json:"yaml"`
+	Signature string            `json:"signature"`
 	Decisions map[string]string `json:"decisions"`
 	Note      string            `json:"note,omitempty"`
 }
@@ -73,6 +80,14 @@ var (
 	legacyExt  = map[string]bool{".cbl": true, ".cob": true, ".cobol": true, ".cpy": true, ".copy": true, ".cbx": true, ".sql": true, ".ddl": true, ".rpgle": true, ".sqlrpgle": true, ".rpg": true}
 	systemName = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 )
+
+// signDraft is the console's HMAC of a drafted mapping, under a key it
+// draws at start: a review accepts only drafts this process made.
+func (s *Server) signDraft(yaml []byte) string {
+	mac := hmac.New(sha256.New, s.draftKey)
+	mac.Write(yaml)
+	return hex.EncodeToString(mac.Sum(nil))
+}
 
 func (s *Server) legacyInfo(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"aiAvailable": s.cfg.LegacyAdvisor != nil})
@@ -111,6 +126,9 @@ func (s *Server) legacyAnalyze(w http.ResponseWriter, r *http.Request) {
 	case req.AI && s.cfg.LegacyAdvisor == nil:
 		writeError(w, http.StatusBadRequest, "Claude is not enabled on this console (start it with --legacy-ai)")
 		return
+	case req.Transport != "" && req.Transport != "mq" && req.Transport != "dtaq":
+		writeError(w, http.StatusBadRequest, "transport must be mq (z/OS CICS) or dtaq (IBM i)")
+		return
 	}
 	dir, names, ok := writeSources(w, req.Files)
 	if !ok {
@@ -124,6 +142,11 @@ func (s *Server) legacyAnalyze(w http.ResponseWriter, r *http.Request) {
 	}
 	var sg *legacy.Suggestions
 	if req.AI {
+		// Recorded before the sources leave, whatever happens after.
+		if _, err := s.record(user.ID, "legacy.sent-to-claude", map[string]any{"system": req.System, "files": names, "for": "suggest"}); err != nil {
+			writeError(w, http.StatusBadGateway, "audit log: "+err.Error())
+			return
+		}
 		if sg, err = s.cfg.LegacyAdvisor.Suggest(r.Context(), findings); err != nil {
 			writeError(w, http.StatusBadGateway, "Claude: "+err.Error())
 			return
@@ -147,16 +170,11 @@ func (s *Server) legacyAnalyze(w http.ResponseWriter, r *http.Request) {
 				writeError(w, http.StatusInternalServerError, err.Error())
 				return
 			}
-			out.Mappings = append(out.Mappings, LegacyDraftMapping{Name: n, YAML: string(d.Mappings[n]), Fields: m.Spec.Fields})
+			out.Mappings = append(out.Mappings, LegacyDraftMapping{Name: n, YAML: string(d.Mappings[n]), Fields: m.Spec.Fields, Signature: s.signDraft(d.Mappings[n])})
 		}
 	}
-	files := make([]string, 0, len(names))
-	for n := range names {
-		files = append(files, n)
-	}
-	sort.Strings(files)
 	if _, err := s.record(user.ID, "legacy.analyzed", map[string]any{
-		"system": req.System, "files": files, "programs": len(findings.Programs),
+		"system": req.System, "files": names, "programs": len(findings.Programs),
 		// With Claude, the programs' source left for the Claude API.
 		"sentToClaude": req.AI, "mappings": len(out.Mappings),
 	}); err != nil {
@@ -169,13 +187,14 @@ func (s *Server) legacyAnalyze(w http.ResponseWriter, r *http.Request) {
 // writeSources writes uploaded sources to a new temporary directory, by
 // base name, refusing other files and duplicates; it answers the request
 // itself when it fails.
-func writeSources(w http.ResponseWriter, files []LegacySource) (string, map[string]bool, bool) {
+func writeSources(w http.ResponseWriter, files []LegacySource) (string, []string, bool) {
 	dir, err := os.MkdirTemp("", "turgon-legacy-")
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return "", nil, false
 	}
-	names := map[string]bool{}
+	seen := map[string]bool{}
+	var names []string
 	for _, f := range files {
 		// The base name only: an upload names no directory.
 		name := filepath.Base(strings.ReplaceAll(f.Name, `\`, "/"))
@@ -183,11 +202,12 @@ func writeSources(w http.ResponseWriter, files []LegacySource) (string, map[stri
 		switch {
 		case !legacyExt[strings.ToLower(filepath.Ext(name))] || strings.HasPrefix(name, "."):
 			msg = name + ": not a COBOL, copybook, SQL or RPG source (.cbl, .cpy, .sql, .rpgle...)"
-		case names[strings.ToLower(name)]:
+		case seen[strings.ToLower(name)]:
 			msg = name + " is uploaded twice"
 		}
 		if msg == "" {
-			names[strings.ToLower(name)] = true
+			seen[strings.ToLower(name)] = true
+			names = append(names, name)
 			if err := os.WriteFile(filepath.Join(dir, name), []byte(f.Content), 0o600); err != nil {
 				msg = err.Error()
 			}
@@ -198,6 +218,7 @@ func writeSources(w http.ResponseWriter, files []LegacySource) (string, map[stri
 			return "", nil, false
 		}
 	}
+	sort.Strings(names)
 	return dir, names, true
 }
 
@@ -270,6 +291,10 @@ func (s *Server) legacyTranslate(w http.ResponseWriter, r *http.Request) {
 	}
 	var t *legacy.Translation
 	if req.AI {
+		if _, err := s.record(user.ID, "legacy.sent-to-claude", map[string]any{"program": p.Name, "files": names, "for": "translate"}); err != nil {
+			writeError(w, http.StatusBadGateway, "audit log: "+err.Error())
+			return
+		}
 		if t, err = s.cfg.LegacyAdvisor.Translate(r.Context(), *p); err != nil {
 			writeError(w, http.StatusBadGateway, "Claude: "+err.Error())
 			return
@@ -290,13 +315,8 @@ func (s *Server) legacyTranslate(w http.ResponseWriter, r *http.Request) {
 	for path, data := range m.Files {
 		out.Files[path] = string(data)
 	}
-	files := make([]string, 0, len(names))
-	for n := range names {
-		files = append(files, n)
-	}
-	sort.Strings(files)
 	if _, err := s.record(user.ID, "legacy.translated", map[string]any{
-		"program": p.Name, "module": m.Name, "files": files, "sentToClaude": req.AI, "translated": m.Translated,
+		"program": p.Name, "module": m.Name, "files": names, "sentToClaude": req.AI, "translated": m.Translated,
 	}); err != nil {
 		writeError(w, http.StatusBadGateway, "audit log: "+err.Error())
 		return
@@ -321,20 +341,33 @@ func (s *Server) legacyMapping(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid review: "+err.Error())
 		return
 	}
+	if !hmac.Equal([]byte(req.Signature), []byte(s.signDraft([]byte(req.YAML)))) {
+		writeError(w, http.StatusBadRequest, "this is not a mapping this console drafted, unchanged: analyze the sources again")
+		return
+	}
 	var m v1alpha1.Mapping
 	if err := yaml.UnmarshalStrict([]byte(req.YAML), &m); err != nil {
 		writeError(w, http.StatusBadRequest, "not a mapping: "+err.Error())
 		return
 	}
+	if len(m.Spec.Fields) == 0 {
+		writeError(w, http.StatusBadRequest, "the mapping has no fields to review")
+		return
+	}
 	req.Note = strings.TrimSpace(req.Note)
 	var kept []v1alpha1.FieldMapping
-	var approved, rejected []string
+	var rejected []string
+	approved := map[string]string{} // target: the expression approved
 	for _, f := range m.Spec.Fields {
+		if f.Origin != v1alpha1.OriginAI {
+			writeError(w, http.StatusBadRequest, f.Target+" was not proposed by the advisor (origin "+f.Origin+")")
+			return
+		}
 		switch req.Decisions[f.Target] {
 		case "approved":
 			f.Approved = true
 			kept = append(kept, f)
-			approved = append(approved, f.Target)
+			approved[f.Target] = f.Expression
 		case "rejected":
 			rejected = append(rejected, f.Target)
 		default:
@@ -360,12 +393,15 @@ func (s *Server) legacyMapping(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	head := "# Drafted by the advisor, reviewed by " + user.ID + " in the console: the approved\n# fields are marked; add it to the catalog through its usual review.\n"
+	final := head + string(body)
+	digest := sha256.Sum256([]byte(final))
 	if _, err := s.record(user.ID, "legacy.mapping.reviewed", map[string]any{
 		"mapping": m.Metadata.Name + "@" + m.Metadata.Version, "approved": approved, "rejected": rejected, "note": req.Note,
+		"yamlSha256": hex.EncodeToString(digest[:]),
 	}); err != nil {
 		writeError(w, http.StatusBadGateway, "audit log: "+err.Error())
 		return
 	}
-	head := "# Drafted by the advisor, reviewed by " + user.ID + " in the console: the approved\n# fields are marked; add it to the catalog through its usual review.\n"
-	writeJSON(w, http.StatusOK, map[string]string{"name": m.Metadata.Name, "yaml": head + string(body)})
+	writeJSON(w, http.StatusOK, map[string]string{"name": m.Metadata.Name, "yaml": final})
 }

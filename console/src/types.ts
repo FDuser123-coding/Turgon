@@ -405,7 +405,7 @@ export interface LegacyMappingField {
 export interface LegacyDrafts {
   findings: { programs: LegacyProgram[]; tables: LegacyTable[]; unsupported?: string[] };
   connection?: string;
-  mappings: { name: string; yaml: string; fields: LegacyMappingField[] }[];
+  mappings: { name: string; yaml: string; fields: LegacyMappingField[]; signature?: string }[];
   report: string;
   error?: string;
   ai: boolean;

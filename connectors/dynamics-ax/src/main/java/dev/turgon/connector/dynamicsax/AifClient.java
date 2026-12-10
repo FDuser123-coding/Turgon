@@ -12,6 +12,9 @@ import org.w3c.dom.Document;
 
 /** Posts SOAP envelopes to an AIF HTTP port and reads its replies and faults. */
 class AifClient {
+    /** Faults worth retrying: AX was busy or lost its database, not a refusal. */
+    static final java.util.regex.Pattern TRANSIENT = java.util.regex.Pattern.compile(
+            "(?i)deadlock|timeout|timed out|not available|unavailable|busy|connection (was )?(lost|closed|reset)|try again|update conflict");
     private final AxConfig cfg;
     private final String authorization;
     private final HttpClient http;
@@ -57,12 +60,13 @@ class AifClient {
                 }
                 log.append(Soap.textOf(info, "Message"));
             }
-            if (log.isEmpty()) {
-                // No validation messages: AOS busy, a deadlock, a timeout.
-                // Retried, not refused.
+            if (log.isEmpty() && TRANSIENT.matcher(msg).find()) {
+                // AOS busy, a deadlock, a lost connection: retried.
                 throw new IOException("AX: " + msg);
             }
-            throw new ConnectorException.Rejected("AX: " + msg + ": " + log);
+            // A refusal: with the infolog, or AX's default "Request Failed.
+            // See the Exception Log" when the port does not include it.
+            throw new ConnectorException.Rejected("AX: " + msg + (log.isEmpty() ? " (the port includes no infolog: see AX's AIF exception log)" : ": " + log));
         }
         if (res.statusCode() != 200) {
             throw new IOException("AX answered HTTP " + res.statusCode());

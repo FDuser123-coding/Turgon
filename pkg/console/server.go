@@ -6,6 +6,9 @@ package console
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
 	"embed"
 	"encoding/json"
 	"errors"
@@ -76,6 +79,8 @@ type Config struct {
 type Server struct {
 	cfg Config
 	mux *http.ServeMux
+	// draftKey signs the mappings the Legacy code page drafts.
+	draftKey []byte
 }
 
 // New returns a console server.
@@ -84,7 +89,15 @@ func New(cfg Config) *Server {
 		sub, _ := fs.Sub(dist, "dist")
 		cfg.Assets = sub
 	}
-	s := &Server{cfg: cfg, mux: http.NewServeMux()}
+	s := &Server{cfg: cfg, mux: http.NewServeMux(), draftKey: make([]byte, 32)}
+	if k := os.Getenv("TURGON_CONSOLE_SESSION_KEY"); len(k) >= 32 {
+		// Replicas share the session key: a draft one made, another reviews.
+		mac := hmac.New(sha256.New, []byte(k))
+		mac.Write([]byte("turgon legacy drafts"))
+		s.draftKey = mac.Sum(nil)
+	} else if _, err := rand.Read(s.draftKey); err != nil {
+		panic(err) // no randomness: nothing else here would be safe either
+	}
 	s.mux.HandleFunc("GET /api/me", s.me)
 	s.mux.HandleFunc("GET /api/runs", s.listRuns)
 	s.mux.HandleFunc("GET /api/runs/{id...}", s.getRun)

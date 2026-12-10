@@ -64,7 +64,7 @@ application {
     applicationName = "turgon-connector-%s"
 }
 `, p.File, m.Name))
-	put("src/main/resources/"+lower+".cpy", Fixed(p.Interface))
+	put("src/main/resources/"+lower+".cpy", Copybook(p.Interface))
 	put("src/main/resources/META-INF/services/dev.turgon.connector.sdk.Connector", pkg+"."+class+"Connector\n")
 
 	put(dir+class+"Connector.java", fmt.Sprintf(`package %[1]s;

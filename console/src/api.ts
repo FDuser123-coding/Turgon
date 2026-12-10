@@ -93,7 +93,7 @@ const liveApi = {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(r),
     }),
-  legacyMapping: (r: { yaml: string; decisions: Record<string, "approved" | "rejected">; note?: string }) =>
+  legacyMapping: (r: { yaml: string; signature?: string; decisions: Record<string, "approved" | "rejected">; note?: string }) =>
     request<{ name: string; yaml: string }>("/api/legacy/mapping", {
       method: "POST",
       headers: { "Content-Type": "application/json" },

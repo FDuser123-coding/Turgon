@@ -77,7 +77,7 @@ public final class JmsMqProvider implements TransportProvider {
                 try {
                     Object reply = Reflect.call(consumer, "receive", timeout.toMillis());
                     if (reply == null) {
-                        throw new java.io.IOException("no reply from " + program + " within " + timeout.toSeconds() + "s on " + mq.get("replyQueue"));
+                        throw new Transport.NoReply("no reply from " + program + " within " + timeout.toSeconds() + "s on " + mq.get("replyQueue"));
                     }
                     long len = (Long) Reflect.call(reply, "getBodyLength");
                     byte[] body = new byte[(int) len];

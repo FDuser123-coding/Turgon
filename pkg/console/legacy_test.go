@@ -3,8 +3,8 @@ package console
 import (
 	"archive/zip"
 	"bytes"
-	"encoding/base64"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -87,7 +87,7 @@ func TestLegacyPage(t *testing.T) {
 
 	m := d.Mappings[0]
 	review := func(dec map[string]string, note string, who map[string]string) (int, string) {
-		b, _ := json.Marshal(LegacyMappingRequest{YAML: m.YAML, Decisions: dec, Note: note})
+		b, _ := json.Marshal(LegacyMappingRequest{YAML: m.YAML, Signature: m.Signature, Decisions: dec, Note: note})
 		r := do(t, s, "POST", "/api/legacy/mapping", string(b), who)
 		return r.Code, r.Body.String()
 	}
@@ -107,6 +107,23 @@ func TestLegacyPage(t *testing.T) {
 	}
 	if !strings.Contains(log.String(), `"legacy.mapping.reviewed"`) || !strings.Contains(log.String(), "ORD-DATE is YYYYMMDD") {
 		t.Fatalf("audit: %s", log.String())
+	}
+	// Only a mapping this console drafted, unchanged, can be reviewed.
+	forged := strings.Replace(m.YAML, "$number(customerId)", "'0'", 1)
+	b, _ := json.Marshal(LegacyMappingRequest{YAML: forged, Signature: m.Signature, Decisions: map[string]string{"CUST-NO": "approved", "ORD-DATE": "approved"}})
+	if r := do(t, s, "POST", "/api/legacy/mapping", string(b), steward); r.Code != 400 || !strings.Contains(r.Body.String(), "not a mapping this console drafted") {
+		t.Fatalf("forged: %d %s", r.Code, r.Body)
+	}
+	if !strings.Contains(log.String(), `"yamlSha256"`) || !strings.Contains(log.String(), `"CUST-NO":"$number(customerId)"`) {
+		t.Fatalf("audit lacks what was approved: %s", log.String())
+	}
+	// The sources were recorded as sent to Claude before they were.
+	if !strings.Contains(log.String(), `"legacy.sent-to-claude"`) {
+		t.Fatalf("audit: %s", log.String())
+	}
+	bad, _ = json.Marshal(LegacyAnalyzeRequest{Transport: "ftp", Files: []LegacySource{{Name: "a.cbl", Content: "x"}}})
+	if r := do(t, s, "POST", "/api/legacy/analyze", string(bad), as("olga@example.com", "turgon-operators")); r.Code != 400 {
+		t.Fatalf("ftp: %d", r.Code)
 	}
 }
 
