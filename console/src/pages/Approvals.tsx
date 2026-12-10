@@ -1,13 +1,17 @@
 import { useState } from "react";
 import { api } from "../api";
 import { Empty, ErrorBanner, Json, Link, PreviewTable, Risk } from "../components";
-import { ago } from "../format";
-import { refreshAll, usePoll } from "../hooks";
+import { ago, humanize } from "../format";
+import { refreshAll, usePoll, useSearch } from "../hooks";
 import type { HeldRequest, RunSummary, User } from "../types";
 
 export function Approvals({ user }: { user: User }) {
   const { data, error, refresh } = usePoll(api.runs);
-  const waiting = (data ?? []).filter((r): r is RunSummary & { pending: NonNullable<RunSummary["pending"]> } => !!r.pending);
+  const waiting = (data ?? [])
+    .filter((r): r is RunSummary & { pending: NonNullable<RunSummary["pending"]> } => !!r.pending)
+    .sort((a, b) => a.pending.since.localeCompare(b.pending.since));
+  const asked = useSearch("run");
+  const chosen = waiting.find((r) => r.id === asked) ?? waiting[0];
   return (
     <section>
       <header className="page-head">
@@ -19,9 +23,31 @@ export function Approvals({ user }: { user: User }) {
       </header>
       <ErrorBanner error={error} />
       {data && waiting.length === 0 && <Empty>Nothing is waiting for approval.</Empty>}
-      {waiting.map((r) => (
-        <ApprovalCard key={r.id + r.pending.digest} run={r} user={user} onDone={refresh} />
-      ))}
+      {chosen && (
+        <div className="split">
+          <nav className="queue card" aria-label="Waiting for approval">
+            <div className="queue-head muted small">
+              {waiting.length} waiting, oldest first
+            </div>
+            <ul>
+              {waiting.map((r) => (
+                <li key={r.id + r.pending.digest}>
+                  <Link to={`/approvals?run=${encodeURIComponent(r.id)}`} className={r === chosen ? "queue-item on" : "queue-item"}>
+                    <span className="queue-title">
+                      <span className="mono">{r.pending.request.operation}</span> on <span className="mono">{r.pending.request.target}</span>
+                    </span>
+                    <span className="muted small">
+                      {humanize(r.workflow)} · {ago(r.pending.since)}
+                    </span>
+                    {r.pending.request.risk === "high" && <span className="queue-risk" title="high risk" />}
+                  </Link>
+                </li>
+              ))}
+            </ul>
+          </nav>
+          <ApprovalCard key={chosen.id + chosen.pending.digest} run={chosen} user={user} onDone={refresh} />
+        </div>
+      )}
       <Orphaned user={user} />
     </section>
   );
@@ -145,10 +171,10 @@ function ApprovalCard({
   }
 
   return (
-    <article className="card">
+    <article className="card approval">
       <div className="card-head">
         <div>
-          <div className="title">
+          <div className="title big">
             <span className="mono">{req.operation}</span> on <span className="mono">{req.target}</span>
           </div>
           <div className="muted small">
@@ -158,9 +184,15 @@ function ApprovalCard({
         <Risk risk={req.risk} />
       </div>
 
+      <div className="callout callout-info">
+        <strong>Why it waits for you</strong>
+        <ul className="reasons">
+          {(p.reasons ?? ["required by the recipe"]).map((r) => (
+            <li key={r}>{r}</li>
+          ))}
+        </ul>
+      </div>
       <dl className="facts">
-        <dt>Why approval</dt>
-        <dd>{(p.reasons ?? []).join("; ") || "required by the recipe"}</dd>
         <dt>Requested by</dt>
         <dd className="mono">
           {req.subject.id}
@@ -224,7 +256,7 @@ function ApprovalCard({
             Reject
           </button>
           <button className="btn btn-ok" disabled={busy} onClick={() => void decide("approve")}>
-            Approve
+            Approve and write
           </button>
         </div>
       ) : (

@@ -49,6 +49,40 @@
       ]
     },
     {
+      "name": "commerce-cloud-store",
+      "description": "The Salesforce Commerce Cloud (B2C) storefront RefArch, through the OCAPI Data API.",
+      "connector": "rest",
+      "product": "HTTP JSON APIs",
+      "role": "both",
+      "events": [
+        {
+          "name": "Order.Created",
+          "entity": "Order",
+          "delivery": "polling"
+        }
+      ],
+      "operations": [
+        "add-order-note"
+      ],
+      "flows": [
+        "commerce-cloud-orders-to-netsuite"
+      ]
+    },
+    {
+      "name": "dynamics-ax-prod",
+      "description": "Dynamics AX 2012 R3, sales orders through AIF's SalesOrderService.",
+      "connector": "dynamics-ax",
+      "product": "Microsoft Dynamics AX 2012 R2/R3",
+      "role": "target",
+      "events": [],
+      "operations": [
+        "create-sales-order"
+      ],
+      "flows": [
+        "shopify-store-orders-to-dynamics-ax"
+      ]
+    },
+    {
       "name": "dynamics-crm",
       "description": "Dynamics 365 Sales, through the Dataverse Web API.",
       "connector": "rest",
@@ -61,6 +95,20 @@
       "flows": [
         "hubspot-won-deals-to-dynamics",
         "s4-sales-orders-to-dynamics"
+      ]
+    },
+    {
+      "name": "dynamics-nav",
+      "description": "Dynamics NAV 2018 on-premises, through OData V4 web services.",
+      "connector": "rest",
+      "product": "HTTP JSON APIs",
+      "role": "target",
+      "events": [],
+      "operations": [
+        "create-sales-order"
+      ],
+      "flows": [
+        "shopify-store-orders-to-dynamics-nav"
       ]
     },
     {
@@ -158,6 +206,20 @@
       ]
     },
     {
+      "name": "ibmi-erp",
+      "description": "IBM i (AS/400) order programs, through data queues.",
+      "connector": "mainframe",
+      "product": "IBM z/OS (CICS TS 5.x, IMS 15) and IBM i 7.3+",
+      "role": "target",
+      "events": [],
+      "operations": [
+        "create-order"
+      ],
+      "flows": [
+        "magento-store-orders-to-ibmi"
+      ]
+    },
+    {
       "name": "legacy-erp",
       "description": "The legacy order system on SQL Server, its order table captured by Debezium.",
       "connector": "debezium",
@@ -173,6 +235,27 @@
       "operations": [],
       "flows": [
         "legacy-orders-to-erp"
+      ]
+    },
+    {
+      "name": "magento-store",
+      "description": "The Magento 2 / Adobe Commerce store, through the REST API.",
+      "connector": "rest",
+      "product": "HTTP JSON APIs",
+      "role": "both",
+      "events": [
+        {
+          "name": "Order.Created",
+          "entity": "Order",
+          "delivery": "polling"
+        }
+      ],
+      "operations": [
+        "add-order-comment"
+      ],
+      "flows": [
+        "magento-store-orders-to-ibmi",
+        "magento-store-orders-to-netsuite"
       ]
     },
     {
@@ -202,6 +285,8 @@
         "create-sales-order"
       ],
       "flows": [
+        "commerce-cloud-orders-to-netsuite",
+        "magento-store-orders-to-netsuite",
         "netsuite-erp-closed-orders-to-shopify-note",
         "netsuite-erp-deleted-orders-to-shopify-note",
         "netsuite-erp-overdue-orders-to-shopify-note",
@@ -440,6 +525,8 @@
         "s4-prod-rejected-orders-to-shopify-note",
         "shopify-store-orders-to-business-central",
         "shopify-store-orders-to-business-one",
+        "shopify-store-orders-to-dynamics-ax",
+        "shopify-store-orders-to-dynamics-nav",
         "shopify-store-orders-to-ecc",
         "shopify-store-orders-to-erp",
         "shopify-store-orders-to-exact-online",
@@ -448,6 +535,7 @@
         "shopify-store-orders-to-quickbooks",
         "shopify-store-orders-to-s4",
         "shopify-store-orders-to-xero",
+        "shopify-store-orders-to-zos-cics",
         "xero-voided-invoices-to-shopify-note"
       ]
     },
@@ -509,6 +597,20 @@
       "flows": [
         "shopify-store-orders-to-xero",
         "xero-voided-invoices-to-shopify-note"
+      ]
+    },
+    {
+      "name": "zos-cics",
+      "description": "z/OS CICS order programs (ORDCRT, ORDCAN, CUSTINQ), through the IBM MQ DPL bridge.",
+      "connector": "mainframe",
+      "product": "IBM z/OS (CICS TS 5.x, IMS 15) and IBM i 7.3+",
+      "role": "target",
+      "events": [],
+      "operations": [
+        "create-order"
+      ],
+      "flows": [
+        "shopify-store-orders-to-zos-cics"
       ]
     }
   ],
@@ -651,6 +753,71 @@
       ],
       "targets": [
         "shopify-store"
+      ],
+      "slo": "p95 10s"
+    },
+    {
+      "name": "commerce-cloud-orders-to-netsuite",
+      "version": "1.0.0",
+      "description": "A Commerce Cloud order becomes a NetSuite sales order; the NetSuite number is added to the order as a note.",
+      "level": "L1",
+      "deployable": true,
+      "trigger": {
+        "system": "commerce-cloud-store",
+        "event": "Order.Created",
+        "delivery": "polling"
+      },
+      "steps": [
+        {
+          "kind": "map",
+          "mapping": "commerce-cloud-order-to-order@1.0.0",
+          "from": "commerce-cloud-store.Order",
+          "to": "model.SalesOrder",
+          "fields": 8
+        },
+        {
+          "kind": "resolve",
+          "entity": "model.Customer",
+          "strategy": "probabilistic"
+        },
+        {
+          "kind": "map",
+          "mapping": "shop-order-to-netsuite-order@1.0.0",
+          "from": "model.SalesOrder",
+          "to": "model.SalesOrder",
+          "fields": 5
+        },
+        {
+          "kind": "write",
+          "entity": "SalesOrder",
+          "system": "netsuite-erp",
+          "operation": "create-sales-order",
+          "risk": "high",
+          "approval": "policy",
+          "simulation": "preview",
+          "compensation": "delete-sales-order"
+        },
+        {
+          "kind": "map",
+          "mapping": "sales-order-to-shop-comment@1.0.0",
+          "from": "model.SalesOrder",
+          "to": "model.Order",
+          "fields": 2
+        },
+        {
+          "kind": "write",
+          "entity": "Order",
+          "system": "commerce-cloud-store",
+          "operation": "add-order-note",
+          "risk": "low",
+          "approval": "policy",
+          "simulation": "preview",
+          "compensation": "delete-order-note"
+        }
+      ],
+      "targets": [
+        "netsuite-erp",
+        "commerce-cloud-store"
       ],
       "slo": "p95 10s"
     },
@@ -950,6 +1117,136 @@
         "erp-db"
       ],
       "slo": "p95 2s"
+    },
+    {
+      "name": "magento-store-orders-to-ibmi",
+      "version": "1.0.0",
+      "description": "A Magento order becomes an IBM i order through ORDCRT; its number is added to the Magento order as a comment.",
+      "level": "L1",
+      "deployable": true,
+      "trigger": {
+        "system": "magento-store",
+        "event": "Order.Created",
+        "delivery": "polling"
+      },
+      "steps": [
+        {
+          "kind": "map",
+          "mapping": "magento-order-to-order@1.0.0",
+          "from": "magento-store.Order",
+          "to": "model.SalesOrder",
+          "fields": 8
+        },
+        {
+          "kind": "resolve",
+          "entity": "model.Customer",
+          "strategy": "probabilistic"
+        },
+        {
+          "kind": "map",
+          "mapping": "sales-order-to-ordcrt@1.0.0",
+          "from": "model.SalesOrder",
+          "to": "model.SalesOrder",
+          "fields": 6
+        },
+        {
+          "kind": "write",
+          "entity": "SalesOrder",
+          "system": "ibmi-erp",
+          "operation": "create-order",
+          "risk": "high",
+          "approval": "policy",
+          "simulation": "preview",
+          "compensation": "cancel-order"
+        },
+        {
+          "kind": "map",
+          "mapping": "sales-order-to-shop-comment@1.0.0",
+          "from": "model.SalesOrder",
+          "to": "model.Order",
+          "fields": 2
+        },
+        {
+          "kind": "write",
+          "entity": "Order",
+          "system": "magento-store",
+          "operation": "add-order-comment",
+          "risk": "low",
+          "approval": "policy",
+          "simulation": "preview",
+          "compensation": "withdraw-order-comment"
+        }
+      ],
+      "targets": [
+        "ibmi-erp",
+        "magento-store"
+      ],
+      "slo": "p95 10s"
+    },
+    {
+      "name": "magento-store-orders-to-netsuite",
+      "version": "1.0.0",
+      "description": "A Magento order becomes a NetSuite sales order; the NetSuite number is added to the Magento order as a comment.",
+      "level": "L1",
+      "deployable": true,
+      "trigger": {
+        "system": "magento-store",
+        "event": "Order.Created",
+        "delivery": "polling"
+      },
+      "steps": [
+        {
+          "kind": "map",
+          "mapping": "magento-order-to-order@1.0.0",
+          "from": "magento-store.Order",
+          "to": "model.SalesOrder",
+          "fields": 8
+        },
+        {
+          "kind": "resolve",
+          "entity": "model.Customer",
+          "strategy": "probabilistic"
+        },
+        {
+          "kind": "map",
+          "mapping": "shop-order-to-netsuite-order@1.0.0",
+          "from": "model.SalesOrder",
+          "to": "model.SalesOrder",
+          "fields": 5
+        },
+        {
+          "kind": "write",
+          "entity": "SalesOrder",
+          "system": "netsuite-erp",
+          "operation": "create-sales-order",
+          "risk": "high",
+          "approval": "policy",
+          "simulation": "preview",
+          "compensation": "delete-sales-order"
+        },
+        {
+          "kind": "map",
+          "mapping": "sales-order-to-shop-comment@1.0.0",
+          "from": "model.SalesOrder",
+          "to": "model.Order",
+          "fields": 2
+        },
+        {
+          "kind": "write",
+          "entity": "Order",
+          "system": "magento-store",
+          "operation": "add-order-comment",
+          "risk": "low",
+          "approval": "policy",
+          "simulation": "preview",
+          "compensation": "withdraw-order-comment"
+        }
+      ],
+      "targets": [
+        "netsuite-erp",
+        "magento-store"
+      ],
+      "slo": "p95 10s"
     },
     {
       "name": "netsuite-erp-closed-orders-to-shopify-note",
@@ -1835,7 +2132,7 @@
         },
         {
           "kind": "map",
-          "mapping": "sales-order-to-shopify-note@1.5.0",
+          "mapping": "sales-order-to-shopify-note@1.6.0",
           "from": "model.SalesOrder",
           "to": "model.Order",
           "fields": 2
@@ -1933,7 +2230,7 @@
         },
         {
           "kind": "map",
-          "mapping": "sales-order-to-shopify-note@1.5.0",
+          "mapping": "sales-order-to-shopify-note@1.6.0",
           "from": "model.SalesOrder",
           "to": "model.Order",
           "fields": 2
@@ -1998,7 +2295,7 @@
         },
         {
           "kind": "map",
-          "mapping": "sales-order-to-shopify-note@1.5.0",
+          "mapping": "sales-order-to-shopify-note@1.6.0",
           "from": "model.SalesOrder",
           "to": "model.Order",
           "fields": 2
@@ -2016,6 +2313,136 @@
       ],
       "targets": [
         "business-one",
+        "shopify-store"
+      ],
+      "slo": "p95 10s"
+    },
+    {
+      "name": "shopify-store-orders-to-dynamics-ax",
+      "version": "1.0.0",
+      "description": "A Shopify order becomes a Dynamics AX 2012 sales order; the SalesId is added to the Shopify order as a note.",
+      "level": "L1",
+      "deployable": true,
+      "trigger": {
+        "system": "shopify-store",
+        "event": "Order.Created",
+        "delivery": "webhook"
+      },
+      "steps": [
+        {
+          "kind": "map",
+          "mapping": "shopify-rest-order-to-order@1.1.0",
+          "from": "shopify-store.Order",
+          "to": "model.SalesOrder",
+          "fields": 7
+        },
+        {
+          "kind": "resolve",
+          "entity": "model.Customer",
+          "strategy": "probabilistic"
+        },
+        {
+          "kind": "map",
+          "mapping": "sales-order-to-ax-order@1.0.0",
+          "from": "model.SalesOrder",
+          "to": "model.SalesOrder",
+          "fields": 4
+        },
+        {
+          "kind": "write",
+          "entity": "SalesOrder",
+          "system": "dynamics-ax-prod",
+          "operation": "create-sales-order",
+          "risk": "high",
+          "approval": "policy",
+          "simulation": "preview",
+          "compensation": "delete-sales-order"
+        },
+        {
+          "kind": "map",
+          "mapping": "sales-order-to-shopify-note@1.6.0",
+          "from": "model.SalesOrder",
+          "to": "model.Order",
+          "fields": 2
+        },
+        {
+          "kind": "write",
+          "entity": "Order",
+          "system": "shopify-store",
+          "operation": "update-order",
+          "risk": "low",
+          "approval": "policy",
+          "simulation": "preview",
+          "compensation": "restore-order"
+        }
+      ],
+      "targets": [
+        "dynamics-ax-prod",
+        "shopify-store"
+      ],
+      "slo": "p95 10s"
+    },
+    {
+      "name": "shopify-store-orders-to-dynamics-nav",
+      "version": "1.0.0",
+      "description": "A Shopify order becomes a Dynamics NAV sales order; the NAV number is added to the Shopify order as a note.",
+      "level": "L1",
+      "deployable": true,
+      "trigger": {
+        "system": "shopify-store",
+        "event": "Order.Created",
+        "delivery": "webhook"
+      },
+      "steps": [
+        {
+          "kind": "map",
+          "mapping": "shopify-rest-order-to-order@1.1.0",
+          "from": "shopify-store.Order",
+          "to": "model.SalesOrder",
+          "fields": 7
+        },
+        {
+          "kind": "resolve",
+          "entity": "model.Customer",
+          "strategy": "probabilistic"
+        },
+        {
+          "kind": "map",
+          "mapping": "sales-order-to-nav-order@1.0.0",
+          "from": "model.SalesOrder",
+          "to": "model.SalesOrder",
+          "fields": 4
+        },
+        {
+          "kind": "write",
+          "entity": "SalesOrder",
+          "system": "dynamics-nav",
+          "operation": "create-sales-order",
+          "risk": "high",
+          "approval": "policy",
+          "simulation": "preview",
+          "compensation": "delete-sales-order"
+        },
+        {
+          "kind": "map",
+          "mapping": "sales-order-to-shopify-note@1.6.0",
+          "from": "model.SalesOrder",
+          "to": "model.Order",
+          "fields": 2
+        },
+        {
+          "kind": "write",
+          "entity": "Order",
+          "system": "shopify-store",
+          "operation": "update-order",
+          "risk": "low",
+          "approval": "policy",
+          "simulation": "preview",
+          "compensation": "restore-order"
+        }
+      ],
+      "targets": [
+        "dynamics-nav",
         "shopify-store"
       ],
       "slo": "p95 10s"
@@ -2056,7 +2483,7 @@
         },
         {
           "kind": "map",
-          "mapping": "sales-order-to-shopify-note@1.5.0",
+          "mapping": "sales-order-to-shopify-note@1.6.0",
           "from": "model.SalesOrder",
           "to": "model.Order",
           "fields": 2
@@ -2114,7 +2541,7 @@
         },
         {
           "kind": "map",
-          "mapping": "sales-order-to-shopify-note@1.5.0",
+          "mapping": "sales-order-to-shopify-note@1.6.0",
           "from": "model.SalesOrder",
           "to": "model.Order",
           "fields": 2
@@ -2179,7 +2606,7 @@
         },
         {
           "kind": "map",
-          "mapping": "sales-order-to-shopify-note@1.5.0",
+          "mapping": "sales-order-to-shopify-note@1.6.0",
           "from": "model.SalesOrder",
           "to": "model.Order",
           "fields": 2
@@ -2244,7 +2671,7 @@
         },
         {
           "kind": "map",
-          "mapping": "sales-order-to-shopify-note@1.5.0",
+          "mapping": "sales-order-to-shopify-note@1.6.0",
           "from": "model.SalesOrder",
           "to": "model.Order",
           "fields": 2
@@ -2309,7 +2736,7 @@
         },
         {
           "kind": "map",
-          "mapping": "sales-order-to-shopify-note@1.5.0",
+          "mapping": "sales-order-to-shopify-note@1.6.0",
           "from": "model.SalesOrder",
           "to": "model.Order",
           "fields": 2
@@ -2374,7 +2801,7 @@
         },
         {
           "kind": "map",
-          "mapping": "sales-order-to-shopify-note@1.5.0",
+          "mapping": "sales-order-to-shopify-note@1.6.0",
           "from": "model.SalesOrder",
           "to": "model.Order",
           "fields": 2
@@ -2432,7 +2859,7 @@
         },
         {
           "kind": "map",
-          "mapping": "sales-order-to-shopify-note@1.5.0",
+          "mapping": "sales-order-to-shopify-note@1.6.0",
           "from": "model.SalesOrder",
           "to": "model.Order",
           "fields": 2
@@ -2497,7 +2924,7 @@
         },
         {
           "kind": "map",
-          "mapping": "sales-order-to-shopify-note@1.5.0",
+          "mapping": "sales-order-to-shopify-note@1.6.0",
           "from": "model.SalesOrder",
           "to": "model.Order",
           "fields": 2
@@ -2515,6 +2942,71 @@
       ],
       "targets": [
         "xero",
+        "shopify-store"
+      ],
+      "slo": "p95 10s"
+    },
+    {
+      "name": "shopify-store-orders-to-zos-cics",
+      "version": "1.0.0",
+      "description": "A Shopify order becomes a z/OS CICS order through ORDCRT; its number is added to the Shopify order as a note.",
+      "level": "L1",
+      "deployable": true,
+      "trigger": {
+        "system": "shopify-store",
+        "event": "Order.Created",
+        "delivery": "webhook"
+      },
+      "steps": [
+        {
+          "kind": "map",
+          "mapping": "shopify-rest-order-to-order@1.1.0",
+          "from": "shopify-store.Order",
+          "to": "model.SalesOrder",
+          "fields": 7
+        },
+        {
+          "kind": "resolve",
+          "entity": "model.Customer",
+          "strategy": "probabilistic"
+        },
+        {
+          "kind": "map",
+          "mapping": "sales-order-to-ordcrt@1.0.0",
+          "from": "model.SalesOrder",
+          "to": "model.SalesOrder",
+          "fields": 6
+        },
+        {
+          "kind": "write",
+          "entity": "SalesOrder",
+          "system": "zos-cics",
+          "operation": "create-order",
+          "risk": "high",
+          "approval": "policy",
+          "simulation": "preview",
+          "compensation": "cancel-order"
+        },
+        {
+          "kind": "map",
+          "mapping": "sales-order-to-shopify-note@1.6.0",
+          "from": "model.SalesOrder",
+          "to": "model.Order",
+          "fields": 2
+        },
+        {
+          "kind": "write",
+          "entity": "Order",
+          "system": "shopify-store",
+          "operation": "update-order",
+          "risk": "low",
+          "approval": "policy",
+          "simulation": "preview",
+          "compensation": "restore-order"
+        }
+      ],
+      "targets": [
+        "zos-cics",
         "shopify-store"
       ],
       "slo": "p95 10s"
