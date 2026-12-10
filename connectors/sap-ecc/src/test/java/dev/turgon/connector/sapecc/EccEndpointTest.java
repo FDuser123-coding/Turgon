@@ -354,9 +354,18 @@ class EccEndpointTest {
             }
             assertTrue(fills && reads, cat.path("uses").toString());
         }
-        // SAP's simulation takes no manual conditions, so it cannot price an order that keeps the source's prices.
-        var both = assertThrows(ConnectorException.Invalid.class, () -> new SapEccConnector().bind(config(
-                "{\"rfc\":{\"provider\":\"fake\"},\"simulatePricing\":true,\"priceCondition\":\"PR00\"}", "u:p")));
-        assertTrue(both.getMessage().contains("priceCondition"), both.getMessage());
+        // With the source's prices as manual conditions too, the simulation (which takes none)
+        // shows SAP's own price as netValue, and manualValue what the order will be worth.
+        try (Endpoint both = new SapEccConnector().bind(config(
+                "{\"rfc\":{\"provider\":\"fake\",\"destination\":{\"ashost\":\"ecc1\",\"client\":\"100\"}},\"simulatePricing\":true,\"priceCondition\":\"PR00\"}", "TURGON:pw"))) {
+            String priced = ORDER.replace("{\"material\":\"m-7\",\"quantity\":2}", "{\"material\":\"m-7\",\"quantity\":2,\"price\":\"44.00\"}");
+            var preview = both.simulate("create-sales-order", json(priced));
+            assertEquals("118.55", preview.path("netValue").asText(), preview.toString());
+            // 2 x 44.00 as the shop sold them, 1.5 x 12.50 as SAP prices the line without a price.
+            assertEquals("106.75", preview.path("manualValue").asText(), preview.toString());
+            assertTrue(both.simulate("create-sales-order", json(ORDER)).path("manualValue").isMissingNode(), "no prices, no manual value");
+            String number = both.commit("create-sales-order", "PB", json(priced)).path("salesOrder").asText();
+            assertEquals("44.00", sap.orders().get(number).items().getFirst().get("COND_VALUE"));
+        }
     }
 }

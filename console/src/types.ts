@@ -200,6 +200,26 @@ export interface LinkResult {
   failed?: Record<string, string>;
 }
 
+// Turgon's alerts pending or firing in Prometheus (/api/alerts).
+export interface Alerts {
+  configured: boolean;
+  error?: string;
+  alerts: Alert[];
+}
+
+export interface Alert {
+  name: string;
+  state: "pending" | "firing";
+  severity?: string;
+  workflow?: string;
+  target?: string;
+  endpoint?: string;
+  summary?: string;
+  description?: string;
+  runbookUrl?: string;
+  activeAt: string;
+}
+
 // The map of connected systems and the flows between them (/api/integrations).
 export interface Integrations {
   error?: string;

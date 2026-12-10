@@ -11,10 +11,15 @@ import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.Supplier;
 
 /**
@@ -80,6 +85,18 @@ final class ChangePointers {
         List<Pointer> ps = complete(ev.messageType(), after);
         Instant settled = clock.get().minusSeconds(cfg.settleSeconds());
         List<Event> out = new ArrayList<>();
+        // How the orders changed stand, read once for the poll.
+        Map<String, String> states = Map.of();
+        if (ev.ended()) {
+            Set<String> orders = new LinkedHashSet<>();
+            for (Pointer p : ps) {
+                if (p.created().isAfter(settled)) {
+                    break;
+                }
+                orders.add(p.objectId());
+            }
+            states = ended(orders);
+        }
         int i = 0;
         Long skipped = null; // the last group read past since the last event
         while (i < ps.size() && out.size() < limit) {
@@ -94,7 +111,7 @@ final class ChangePointers {
             List<Pointer> group = ps.subList(i, j);
             i = j;
             if (ev.ended()) {
-                String state = ended(first.objectId());
+                String state = states.getOrDefault(first.objectId(), "");
                 if (state.isEmpty()) {
                     skipped = group.getLast().number();
                     continue;
@@ -115,35 +132,59 @@ final class ChangePointers {
         return out;
     }
 
+    /** Orders read from VBUK per call: one OPTIONS line each. */
+    static final int VBUK_CHUNK = 100;
+
     /**
-     * How a sales order stands: "deleted" if VBUK has no row for it, "rejected" if its overall
-     * rejection status (ABSTK) is C, "" otherwise.
+     * How sales orders stand, by order: "deleted" if VBUK has no row for it, "rejected" if its
+     * overall rejection status (ABSTK) is C. Orders that stand otherwise, or whose number is not
+     * one, are left out. One RFC per {@link #VBUK_CHUNK} orders.
      */
-    String ended(String order) throws Exception {
-        if (!order.matches("[0-9A-Z]{1,10}")) {
-            return "";
-        }
-        Map<String, Object> params = new LinkedHashMap<>();
-        params.put("QUERY_TABLE", "VBUK");
-        params.put("DELIMITER", "");
-        params.put("ROWCOUNT", "1");
-        params.put("OPTIONS", List.of(Map.of("TEXT", "VBELN = '" + order + "'")));
-        params.put("FIELDS", List.of(Map.of("FIELDNAME", "VBELN"), Map.of("FIELDNAME", "ABSTK")));
-        Map<String, Object> r = rfc.call("RFC_READ_TABLE", params);
-        List<Map<String, String>> rows = Rfc.table(r, "DATA");
-        if (rows.isEmpty()) {
-            return "deleted";
-        }
-        int at = 0, len = 1;
-        for (Map<String, String> f : Rfc.table(r, "FIELDS")) {
-            if ("ABSTK".equals(f.get("FIELDNAME").trim())) {
-                at = Integer.parseInt(f.get("OFFSET").trim());
-                len = Integer.parseInt(f.get("LENGTH").trim());
+    Map<String, String> ended(Collection<String> orders) throws Exception {
+        List<String> valid = orders.stream().filter(o -> o.matches("[0-9A-Z]{1,10}")).distinct().toList();
+        Map<String, String> out = new HashMap<>();
+        for (int from = 0; from < valid.size(); from += VBUK_CHUNK) {
+            List<String> chunk = valid.subList(from, Math.min(valid.size(), from + VBUK_CHUNK));
+            List<Map<String, String>> options = new ArrayList<>();
+            for (String o : chunk) {
+                // Each line at most 72 characters: "OR VBELN = '0000012345'" is 23.
+                options.add(Map.of("TEXT", (options.isEmpty() ? "" : "OR ") + "VBELN = '" + o + "'"));
+            }
+            Map<String, Object> params = new LinkedHashMap<>();
+            params.put("QUERY_TABLE", "VBUK");
+            params.put("DELIMITER", "");
+            params.put("OPTIONS", options);
+            params.put("FIELDS", List.of(Map.of("FIELDNAME", "VBELN"), Map.of("FIELDNAME", "ABSTK")));
+            Map<String, Object> r = rfc.call("RFC_READ_TABLE", params);
+            int[] vbeln = {0, 10}, abstk = {10, 1};
+            for (Map<String, String> f : Rfc.table(r, "FIELDS")) {
+                int[] at = {Integer.parseInt(f.get("OFFSET").trim()), Integer.parseInt(f.get("LENGTH").trim())};
+                switch (f.get("FIELDNAME").trim()) {
+                    case "VBELN" -> vbeln = at;
+                    case "ABSTK" -> abstk = at;
+                    default -> {}
+                }
+            }
+            Set<String> found = new HashSet<>();
+            for (Map<String, String> row : Rfc.table(r, "DATA")) {
+                String wa = row.getOrDefault("WA", "");
+                String number = cut(wa, vbeln), status = cut(wa, abstk);
+                found.add(number);
+                if ("C".equals(status)) {
+                    out.put(number, "rejected");
+                }
+            }
+            for (String o : chunk) {
+                if (!found.contains(o)) {
+                    out.put(o, "deleted");
+                }
             }
         }
-        String wa = rows.getFirst().getOrDefault("WA", "");
-        String abstk = at < wa.length() ? wa.substring(at, Math.min(wa.length(), at + len)).trim() : "";
-        return "C".equals(abstk) ? "rejected" : "";
+        return out;
+    }
+
+    private static String cut(String wa, int[] at) {
+        return at[0] < wa.length() ? wa.substring(at[0], Math.min(wa.length(), at[0] + at[1])).trim() : "";
     }
 
     private Event endedEvent(String name, EccConfig.ChangePointerEvent ev, List<Pointer> group, String state) {

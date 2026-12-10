@@ -198,6 +198,11 @@ console:
     viewerGroup: ""
   # Optional ConfigMap holding catalog specs to show verifier reports for.
   catalogConfigMap: ""
+  # Prometheus to read Turgon's alerts from: the Integrations page shows
+  # each recipe's alerts pending or firing, with their runbooks. E.g.
+  # http://prometheus-operated.monitoring:9090. With allowAllEgress false,
+  # add it to networkPolicy.egressRules.
+  prometheusURL: ""
   service:
     type: ClusterIP
     port: 8080
@@ -352,8 +357,8 @@ networkPolicy:
   # list Temporal, the state database, every connected system and the secret
   # manager (OpenBao, the cloud's endpoint; on GKE also the metadata server,
   # 169.254.169.254:80, which Workload Identity tokens come from), and, for
-  # A2A push notifications, the agents' receivers (443), and the hosts logic
-  # plugins are granted.
+  # A2A push notifications, the agents' receivers (443), the hosts logic
+  # plugins are granted, and Prometheus if console.prometheusURL is set.
   allowAllEgress: true
   egressRules: []
 

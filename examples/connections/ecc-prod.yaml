@@ -30,10 +30,14 @@ spec:
     orderType: TA
     # The dry run also prices the order with SAP's own conditions
     # (BAPI_SALESORDER_SIMULATE), so a recipe's checkAmount can compare
-    # the deal's amount with SAP's net value. A source that sends its own
-    # prices would set priceCondition: PR00 instead (SAP then keeps them,
-    # and the simulation, which takes no manual conditions, cannot be used).
+    # the source's amount with SAP's net value.
     simulatePricing: true
+    # A line that carries a price (Shopify's) goes in with it as this manual
+    # condition, and SAP keeps it. The simulation takes no manual
+    # conditions: it still shows SAP's own price as netValue, and the
+    # order's value with the source's prices as manualValue. Salesforce's
+    # deal lines carry none, so SAP prices them.
+    priceCondition: PR00
     idoc:
       server: { gwhost: ecc.acme.internal, gwserv: sapgw00, progid: TURGON_IDOC, connectionCount: 2 }
       events:

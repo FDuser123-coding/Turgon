@@ -66,7 +66,8 @@ type Event struct {
 	Path   string `json:"path"`
 	// Params are query parameters. Values may use {{position}}, the last
 	// position read (formatted as PositionFormat), {{positionMillis}}, a
-	// time position as Unix milliseconds, and {{limit}}. The API must
+	// time position as Unix milliseconds, {{limit}}, and with Age
+	// {{cutoffDate}} and {{cutoffTime}}. The API must
 	// return items after the position, oldest first.
 	Params map[string]string `json:"params,omitempty"`
 	// Body is a POST request's JSON body. Its strings may use the same
@@ -149,6 +150,12 @@ type Event struct {
 	// closed", whose history would start a run per order ever closed. Only
 	// with a time position.
 	Start string `json:"start,omitempty"`
+	// Age lists only records older than this (a Go duration, 240h): the
+	// params and body may use {{cutoffDate}} (2026-12-01) and
+	// {{cutoffTime}} (RFC 3339), the time of the poll less Age, in UTC.
+	// For an event such as "orders still open after ten days", read in
+	// the order they were made, each once it is that old.
+	Age string `json:"age,omitempty"`
 }
 
 // versioned reports whether the event's IDs name the item's version.
@@ -300,6 +307,11 @@ func (c Config) validate() error {
 		}
 		if e.Unordered && (e.MaxItems <= 0 || (e.PositionFormat == "" || e.PositionFormat == "number") || e.Order == "desc") {
 			return fmt.Errorf("event %s: unordered needs maxItems and a time positionFormat (rfc3339, unix or msjson), and an ascending list", name)
+		}
+		if e.Age != "" {
+			if d, err := time.ParseDuration(e.Age); err != nil || d <= 0 {
+				return fmt.Errorf("event %s: age must be a positive duration, such as 240h", name)
+			}
 		}
 		switch e.Start {
 		case "":
@@ -677,7 +689,7 @@ func (c *Conn) Poll(ctx context.Context, event string, after int64, limit int) (
 			after = floor
 		}
 	}
-	method, q, body := e.listRequest(after, limit)
+	method, q, body := e.listRequest(after, limit, c.now())
 	desc := e.Order == "desc"
 	maxPages := 1
 	if e.Pagination != nil && desc {
@@ -723,7 +735,7 @@ func (c *Conn) Poll(ctx context.Context, event string, after int64, limit int) (
 	}
 	for page := 1; ; page++ {
 		var resp any
-		if err := c.do(ctx, method, e.Path, q, e.headers(after, limit), body, &resp); err != nil {
+		if err := c.do(ctx, method, e.Path, q, e.headers(after, limit, c.now()), body, &resp); err != nil {
 			return nil, err
 		}
 		list, ok := lookup(resp, e.Items).([]any)
@@ -823,9 +835,9 @@ const narrowingSteps = 24
 // worker's log says which.
 func (c *Conn) narrow(ctx context.Context, e Event, event string, after int64, limit int) (int64, []any, error) {
 	fetch := func(from int64) ([]any, error) {
-		method, q, body := e.listRequest(from, limit)
+		method, q, body := e.listRequest(from, limit, c.now())
 		var resp any
-		if err := c.do(ctx, method, e.Path, q, e.headers(from, limit), body, &resp); err != nil {
+		if err := c.do(ctx, method, e.Path, q, e.headers(from, limit, c.now()), body, &resp); err != nil {
 			return nil, err
 		}
 		list, ok := lookup(resp, e.Items).([]any)
@@ -901,13 +913,13 @@ func matchFilter(item map[string]any, filter map[string]string) bool {
 // listRequest is the first list request for items after a position.
 // headers returns the event's request headers, with {{position}},
 // {{positionTime}} and {{limit}} filled in (Xero's If-Modified-Since).
-func (e Event) headers(after int64, limit int) http.Header {
+func (e Event) headers(after int64, limit int, now time.Time) http.Header {
 	if len(e.Headers) == 0 {
 		return nil
 	}
 	tmp := e
 	tmp.Params = e.Headers
-	_, q, _ := tmp.listRequest(after, limit)
+	_, q, _ := tmp.listRequest(after, limit, now)
 	h := http.Header{}
 	for k := range e.Headers {
 		h.Set(k, q.Get(k))
@@ -915,10 +927,22 @@ func (e Event) headers(after int64, limit int) http.Header {
 	return h
 }
 
-func (e Event) listRequest(after int64, limit int) (string, url.Values, any) {
+func (e Event) listRequest(after int64, limit int, now time.Time) (string, url.Values, any) {
+	var cutoff time.Time
+	if d, err := time.ParseDuration(e.Age); err == nil {
+		cutoff = now.Add(-d).UTC()
+	}
 	fill := func(v string) string {
 		return varRE.ReplaceAllStringFunc(v, func(m string) string {
 			switch varRE.FindStringSubmatch(m)[1] {
+			case "cutoffDate":
+				if !cutoff.IsZero() {
+					return cutoff.Format("2006-01-02")
+				}
+			case "cutoffTime":
+				if !cutoff.IsZero() {
+					return cutoff.Format(time.RFC3339)
+				}
 			case "position":
 				return formatPosition(after, e.PositionFormat)
 			case "positionMillis":

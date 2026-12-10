@@ -209,7 +209,7 @@ func (r *Reconciler) reconcileSLORule(ctx context.Context, in *turgonv1.Integrat
 	u.SetGroupVersionKind(PrometheusRuleGVK)
 	u.SetNamespace(in.Namespace)
 	u.SetName(SLORuleName(in))
-	rules := SLORules(v.Spec)
+	rules := SLORules(v.Spec, r.Config.RunbookBaseURL)
 	if len(rules) == 0 {
 		if err := r.Delete(ctx, u); err != nil && !apierrors.IsNotFound(err) && !meta.IsNoMatchError(err) {
 			return err

@@ -194,6 +194,17 @@ a.tile:hover { text-decoration: none; border-color: var(--accent); }
 
 .flow { margin-bottom: 12px; }
 .flow-desc { margin: 4px 0 0; max-width: 760px; }
+ul.alerts { list-style: none; padding: 0; margin: 12px 0 0; display: flex; flex-direction: column; gap: 6px; }
+li.alert {
+  display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: baseline;
+  padding: 6px 10px; border-radius: 6px; border: 1px solid var(--border); border-left-width: 3px; background: var(--bg);
+}
+li.alert-critical { border-left-color: var(--bad); }
+li.alert-warning { border-left-color: var(--warn); }
+li.alert-pending { border-left-color: var(--muted); }
+li.alert .alert-head { display: inline-flex; flex-wrap: wrap; gap: 4px 6px; align-items: baseline; min-width: 0; }
+li.alert .mono { overflow-wrap: anywhere; }
+li.alert .small { overflow-wrap: anywhere; }
 .flow-stats { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; justify-content: flex-end; }
 ol.pipeline { list-style: none; display: flex; flex-wrap: wrap; align-items: stretch; gap: 8px 22px; padding: 0; margin: 12px 0 0; }
 .node {

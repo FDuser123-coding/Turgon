@@ -6,8 +6,10 @@
 // without use, creates an order with its DocumentLines in one POST (201 and
 // the order), prices a line without a UnitPrice from the item's price list,
 // cancels an order with POST /Orders(<DocEntry>)/Cancel, filters orders by
-// NumAtCard, DocEntry, or "(DocEntry eq <n> or ...) and Cancelled eq 'tNO'"
-// (a sweep), answers at most PageSize orders a page with an
+// NumAtCard, DocEntry, "(DocEntry eq <n> or ...) and Cancelled eq 'tNO'"
+// (a sweep), or "DocEntry gt <n> and DocumentStatus eq 'bost_Open' and
+// Cancelled eq 'tNO' and CreationDate le '<date>'" (orders still open),
+// answers at most PageSize orders a page with an
 // "@odata.nextLink" for the rest, and reports errors as
 // {"error": {"code", "message"}}.
 //
@@ -359,6 +361,7 @@ func (b *B1) create(w http.ResponseWriter, r *http.Request) {
 		"DocEntry": entry, "DocNum": entry, "CardCode": code, "CardName": p["CardName"], "DocDate": date, "DocDueDate": due,
 		"NumAtCard": ref, "Comments": in["Comments"], "DocTotal": math.Round(total*100) / 100, "DocCurrency": p["Currency"],
 		"DocumentStatus": "bost_Open", "Cancelled": "tNO", "UpdateDate": b.now().UTC().Format("2006-01-02"), "DocumentLines": lines,
+		"CreationDate": b.now().UTC().Format("2006-01-02"),
 	}
 	b.orders[entry] = o
 	w.Header().Set("Location", fmt.Sprintf("http://%s%s/Orders(%d)", r.Host, Base, entry))
@@ -374,7 +377,34 @@ var (
 	entryRE  = regexp.MustCompile(`^DocEntry gt (\d+)$`)
 	openInRE = regexp.MustCompile(`^\(((?:DocEntry eq \d+)(?: or DocEntry eq \d+)*)\) and Cancelled eq 'tNO'$`)
 	entryEq  = regexp.MustCompile(`DocEntry eq (\d+)`)
+	openOld  = regexp.MustCompile(`^DocEntry gt (\d+) and DocumentStatus eq 'bost_Open' and Cancelled eq 'tNO' and CreationDate le '(\d{4}-\d{2}-\d{2})'$`)
 )
+
+// Backdate sets the day an order was made (CreationDate, 2026-12-01), for
+// demos of orders left open. It reports whether the order exists.
+func (b *B1) Backdate(entry int, day string) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	o := b.orders[entry]
+	if o == nil {
+		return false
+	}
+	o["CreationDate"] = day
+	return true
+}
+
+// CloseOrder closes an order, as delivering it in full (or closing it by
+// hand) does. It reports whether the order was open.
+func (b *B1) CloseOrder(entry int) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	o := b.orders[entry]
+	if o == nil || o["DocumentStatus"] != "bost_Open" {
+		return false
+	}
+	o["DocumentStatus"], o["UpdateDate"] = "bost_Close", b.now().UTC().Format("2006-01-02")
+	return true
+}
 
 // Cancel cancels an order, as a person would in Business One. It reports
 // whether the order was open.
@@ -403,6 +433,13 @@ func (b *B1) list(w http.ResponseWriter, r *http.Request) {
 		case entryRE.MatchString(f):
 			after, _ := strconv.Atoi(entryRE.FindStringSubmatch(f)[1])
 			keep = func(o map[string]any) bool { return o["DocEntry"].(int) > after }
+		case openOld.MatchString(f):
+			m := openOld.FindStringSubmatch(f)
+			after, _ := strconv.Atoi(m[1])
+			keep = func(o map[string]any) bool {
+				return o["DocEntry"].(int) > after && o["DocumentStatus"] == "bost_Open" && o["Cancelled"] == "tNO" &&
+					o["CreationDate"].(string) <= m[2]
+			}
 		case openInRE.MatchString(f):
 			want := map[int]bool{}
 			for _, m := range entryEq.FindAllStringSubmatch(openInRE.FindStringSubmatch(f)[1], -1) {

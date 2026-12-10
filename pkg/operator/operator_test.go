@@ -134,11 +134,14 @@ func TestDerivedFromTheSpec(t *testing.T) {
 	if got := WebhookPaths(shop.Spec); len(got) != 0 {
 		t.Fatalf("an outbox event has webhook paths: %v", got)
 	}
-	rules := SLORules(shop.Spec)
+	rules := SLORules(shop.Spec, "")
 	if len(rules) != 1 || !strings.Contains(rules[0].(map[string]any)["expr"].(string), `workflow="shop-orders-to-erp"`) ||
 		!strings.Contains(rules[0].(map[string]any)["expr"].(string), "> 2\n") ||
 		rules[0].(map[string]any)["annotations"].(map[string]any)["runbook_url"] != RunbookBaseURL+"/TurgonRecipeLatencySLO.md" {
 		t.Fatalf("rules: %v", rules)
+	}
+	if got := SLORules(shop.Spec, "https://wiki.example.com/runbooks/")[0].(map[string]any)["annotations"].(map[string]any)["runbook_url"]; got != "https://wiki.example.com/runbooks/TurgonRecipeLatencySLO.md" {
+		t.Fatalf("custom runbook url: %v", got)
 	}
 
 	in := &turgonv1.Integration{ObjectMeta: metav1.ObjectMeta{Name: "shop", Namespace: "turgon"},

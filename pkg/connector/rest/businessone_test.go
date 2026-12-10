@@ -182,3 +182,55 @@ func TestBusinessOneCancelledOrdersAreSwept(t *testing.T) {
 		t.Fatalf("a paged answer: %v", err)
 	}
 }
+
+// Orders still open ten days after they were made come once each, when
+// they are that old, in the order they were made; orders closed or
+// cancelled before then never come.
+func TestBusinessOneOverdueOrders(t *testing.T) {
+	b1, c := newBusinessOne(t, b1Login)
+	ctx := context.Background()
+	day := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+	clock := day
+	b1.StartAt(1, func() time.Time { return clock })
+	c.SetClock(func() time.Time { return clock })
+	var entries []int
+	for i, ref := range []string{"SHOPIFY-1", "SHOPIFY-2", "SHOPIFY-3", "SHOPIFY-4"} {
+		clock = day.Add(time.Duration(i/2) * 48 * time.Hour) // two on Dec 1, two on Dec 3
+		res, err := c.Commit(ctx, "create-sales-order", ref, json.RawMessage(strings.ReplaceAll(b1Order, "SHOPIFY-1", ref)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var o struct{ DocEntry int }
+		_ = json.Unmarshal(res, &o)
+		entries = append(entries, o.DocEntry)
+	}
+	b1.CloseOrder(entries[1]) // delivered
+	b1.Cancel(entries[3])
+
+	poll := func(at time.Time, after int64) []string {
+		t.Helper()
+		clock = at
+		evs, err := c.Poll(ctx, "SalesOrder.Overdue", after, 10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var ids []string
+		for _, ev := range evs {
+			ids = append(ids, ev.ID)
+		}
+		return ids
+	}
+	if got := poll(day.Add(9*24*time.Hour), 0); len(got) != 0 {
+		t.Fatalf("nine days on, nothing is overdue: %v", got)
+	}
+	got := poll(day.Add(10*24*time.Hour), 0)
+	if strings.Join(got, ",") != strconv.Itoa(entries[0]) {
+		t.Fatalf("ten days on, the open order of Dec 1: %v", got)
+	}
+	if got := poll(day.Add(12*24*time.Hour), int64(entries[0])); strings.Join(got, ",") != strconv.Itoa(entries[2]) {
+		t.Fatalf("the open order of Dec 3, once ten days old: %v", got)
+	}
+	if got := poll(day.Add(30*24*time.Hour), int64(entries[2])); len(got) != 0 {
+		t.Fatalf("each once; closed and cancelled orders never: %v", got)
+	}
+}

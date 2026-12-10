@@ -127,3 +127,28 @@ func TestStartNow(t *testing.T) {
 		t.Fatal("a subscription has a start position")
 	}
 }
+
+// An event with versioned: false names its events by the entity's key, so
+// later changes to the same entity start no second run.
+func TestUnversionedEvent(t *testing.T) {
+	s4 := saptest.New("TURGON_COMM", "s3cret", "100")
+	at := time.Date(2026, 9, 24, 8, 0, 0, 0, time.UTC)
+	s4.StartAt(1000, func() time.Time { return at })
+	srv := httptest.NewServer(s4)
+	t.Cleanup(srv.Close)
+	cfg := config(srv.URL)
+	no := false
+	e := cfg.Events["SalesOrder.Changed"]
+	e.Versioned = &no
+	cfg.Events["SalesOrder.Changed"] = e
+	conn, err := sap.New(cfg, "TURGON_COMM:s3cret", srv.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, _ := s4.CreateOrder("C-100", "M-2", "1")
+	s4.Change(id, "PurchaseOrderByCustomer", "PO-1")
+	evs, err := conn.Poll(context.Background(), "SalesOrder.Changed", 0, 10)
+	if err != nil || len(evs) != 1 || evs[0].ID != id {
+		t.Fatalf("unversioned: %+v %v", evs, err)
+	}
+}

@@ -132,7 +132,9 @@ class ChangePointersTest {
 
             assertTrue(sap.rejectOrder(rejected, "JDOE"));
             assertTrue(sap.deleteOrder(deleted, "JDOE"));
+            int reads = sap.vbukReads.get();
             evs = e.poll("SalesOrder.Ended", past, 10);
+            assertEquals(reads + 1, sap.vbukReads.get(), "the orders' states are read in one call");
             assertEquals(List.of("VERKBELEG:" + rejected + ":rejected", "VERKBELEG:" + deleted + ":deleted"), evs.stream().map(Event::id).toList());
             assertEquals("rejected", evs.getFirst().payload().path("ended").asText());
             assertEquals(deleted, evs.get(1).payload().path("objectId").asText());

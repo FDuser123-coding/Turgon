@@ -4,12 +4,17 @@
 # create finds its order), and the SAP order number is noted on the Shopify
 # order. If the note cannot be written, the ECC order is deleted. ECC runs
 # on the Camel/Java connector in a sidecar.
+#
+# The shop's prices go in as manual conditions (ecc-prod's priceCondition),
+# so SAP keeps them. The dry run still prices the order with SAP's own
+# conditions: an order whose subtotal differs from that by more than 1%
+# (a discount, a price list out of date) waits for a person.
 apiVersion: turgon.dev/v1alpha1
 kind: Recipe
 metadata:
   name: shopify-store-orders-to-ecc
-  version: 1.0.0
-  description: "A Shopify order becomes an SAP ECC sales order through BAPIs; its number is added to the Shopify order as a note."
+  version: 1.1.0
+  description: "A Shopify order becomes an SAP ECC sales order at the shop's prices, checked against SAP's own pricing; its number is added to the Shopify order as a note."
 spec:
   trigger:
     source: shopify-store
@@ -33,6 +38,8 @@ spec:
         # At most 35 characters: it is the purchase order number.
         idempotencyKey: "SHOPIFY-{{ source.id }}"
         simulate: true
+        # The Shopify subtotal against SAP's own price for the order.
+        checkAmount: { preview: netValue, tolerance: 0.01 }
         output: erpOrder
         # The ERP's order, linked to its Shopify order.
         link: { entity: model.SalesOrder, id: salesOrder, master: shopifyId }

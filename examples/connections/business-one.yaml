@@ -7,7 +7,9 @@
 # POST; the Service Layer has no upsert by an external key, so the
 # idempotency key goes into NumAtCard (the customer's reference) and a
 # retried create finds the order by it. A saga's undo cancels the order.
-# New orders are polled on DocEntry; cancelled ones are found by a sweep.
+# New orders are polled on DocEntry; cancelled ones are found by a sweep;
+# orders still open ten days after they were made are polled on DocEntry
+# too, each once it is that old.
 apiVersion: turgon.dev/v1alpha1
 kind: Connection
 metadata:
@@ -23,6 +25,7 @@ spec:
   events:
     - { name: SalesOrder.Created, entity: SalesOrder, interface: polling }
     - { name: SalesOrder.Cancelled, entity: SalesOrder, interface: polling }
+    - { name: SalesOrder.Overdue, entity: SalesOrder, interface: polling }
   operations:
     - { name: create-sales-order, entity: SalesOrder, direction: write, interface: rest-api, risk: high, compensation: cancel-sales-order }
     - { name: cancel-sales-order, entity: SalesOrder, direction: write, interface: rest-api, risk: high }
@@ -52,6 +55,23 @@ spec:
       # rounds running starts the event, dated when it was found cancelled.
       # An order closed (delivered, or closed by hand) is not cancelled, and
       # starts nothing.
+      # Orders still open (not delivered, closed or cancelled) ten days after
+      # they were made, read in the order they were made: each one once,
+      # when it is that old, at the poll after. CreationDate is the day the
+      # order was added (DocDate can be backdated), in the company's time
+      # zone; the cutoff is UTC, so an order may come up to a day early or
+      # late. An order closed before then never comes.
+      SalesOrder.Overdue:
+        path: /Orders
+        age: 240h
+        params:
+          $filter: "DocEntry gt {{position}} and DocumentStatus eq 'bost_Open' and Cancelled eq 'tNO' and CreationDate le '{{cutoffDate}}'"
+          $orderby: DocEntry asc
+          $select: DocEntry,DocNum,CreationDate,NumAtCard
+          $top: "{{limit}}"
+        items: value
+        id: DocEntry
+        position: DocEntry
       SalesOrder.Cancelled:
         id: DocEntry
         versioned: false

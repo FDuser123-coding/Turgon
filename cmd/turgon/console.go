@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"net/url"
 	"os"
 	"time"
 
@@ -17,7 +18,7 @@ import (
 func consoleCmd() *cobra.Command {
 	var tf temporalFlags
 	var listen, metricsAddr, authMode, devUser, approverGroup, stewardGroup, operatorGroup, viewerGroup, dbURL string
-	var oidcIssuer, oidcClientID, oidcGroupsClaim, publicURL string
+	var oidcIssuer, oidcClientID, oidcGroupsClaim, publicURL, prometheusURL string
 	var oidcScopes []string
 	var sessionTTL time.Duration
 	var catalogs, auditLogs, trusted []string
@@ -109,6 +110,12 @@ func consoleCmd() *cobra.Command {
 				}
 				cfg.Audit = append(cfg.Audit, console.AuditTable{Name: "Postgres audit log", Log: pgstore.NewAuditLog(pool)})
 			}
+			if prometheusURL != "" {
+				if u, err := url.Parse(prometheusURL); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+					return fmt.Errorf("--prometheus-url %q: want an http(s) URL", prometheusURL)
+				}
+				cfg.Alerts = console.PrometheusAlerts{URL: prometheusURL}
+			}
 			s := console.New(cfg)
 			fmt.Fprintf(cmd.ErrOrStderr(), "turgon console on http://%s (auth: %s)\n", listen, authMode)
 			if metricsAddr != "" {
@@ -120,6 +127,7 @@ func consoleCmd() *cobra.Command {
 	tf.register(cmd)
 	cmd.Flags().StringVar(&metricsAddr, "metrics-listen", "", "serve Prometheus /metrics on this address, e.g. :9090")
 	cmd.Flags().StringVar(&listen, "listen", "127.0.0.1:8080", "address to listen on")
+	cmd.Flags().StringVar(&prometheusURL, "prometheus-url", os.Getenv("TURGON_PROMETHEUS_URL"), "Prometheus to read Turgon's alerts from, shown with the recipes they concern, e.g. http://prometheus-operated.monitoring:9090")
 	cmd.Flags().StringSliceVarP(&catalogs, "catalog", "c", nil, "catalog directories to show verifier reports for")
 	cmd.Flags().StringSliceVar(&auditLogs, "audit-log", nil, `audit logs to show and verify: "postgres" or file paths`)
 	cmd.Flags().StringVar(&dbURL, "database-url", os.Getenv("TURGON_DATABASE_URL"), "Postgres URL for Turgon's state (audit log and the data-steward queue)")

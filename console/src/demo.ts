@@ -3,7 +3,7 @@ import demoMeta from "./demo-meta.json";
 
 // Sample data for the demo build (Vercel). It mirrors what the real API
 // returns for the example recipes, and keeps decisions in memory only.
-import type { Integrations, MetaDetail, MetaOverview, AuditEntry, AuditLog, CatalogReport, HeldRequest, Link, LinkResult, PendingApproval, RunDetail, RunSummary, StewardItem, Sweep, SweepDay, User } from "./types";
+import type { Alerts, Integrations, MetaDetail, MetaOverview, AuditEntry, AuditLog, CatalogReport, HeldRequest, Link, LinkResult, PendingApproval, RunDetail, RunSummary, StewardItem, Sweep, SweepDay, User } from "./types";
 
 // createDemoApi builds the sample state. Only the demo build calls it, so
 // production bundles drop it entirely.
@@ -330,8 +330,35 @@ export function createDemoApi() {
     },
   ];
 
+  // Prometheus's alerts: Exact Online's sweep keeps failing, and the
+  // breaker on SAP ECC opened after repeated write failures.
+  const alerts: Alerts = {
+    configured: true,
+    alerts: [
+      {
+        name: "TurgonCircuitOpen",
+        state: "firing",
+        severity: "critical",
+        target: "ecc-prod",
+        summary: "ecc-prod: writes are refused after repeated failures",
+        runbookUrl: "https://github.com/FDuser123-coding/Turgon/blob/main/docs/runbooks/TurgonCircuitOpen.md",
+        activeAt: at(12),
+      },
+      {
+        name: "TurgonSweepFailing",
+        state: "pending",
+        severity: "warning",
+        workflow: "exact-online-deleted-orders-to-shopify-note",
+        summary: "exact-online-deleted-orders-to-shopify-note: its sweep has failed every pass for over 60 minutes",
+        runbookUrl: "https://github.com/FDuser123-coding/Turgon/blob/main/docs/runbooks/TurgonSweepFailing.md",
+        activeAt: at(4),
+      },
+    ],
+  };
+
   return {
     me: () => delay(user),
+    alerts: () => delay(alerts),
     ledger: () => delay(ledger.slice()),
     sweeps: () => delay(sweeps.slice()),
     release: (q: { key: string; holder: string; note: string }) => {

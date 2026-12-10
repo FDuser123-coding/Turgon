@@ -245,6 +245,8 @@ public final class FakeEcc {
                 "WAERQ", "EUR")));
         send(List.of(control), data);
     }
+    /** RFC_READ_TABLE calls on VBUK, for tests. */
+    public final AtomicInteger vbukReads = new AtomicInteger();
     /** Calls made, by function, for tests. */
     public final List<String> calls = java.util.Collections.synchronizedList(new ArrayList<>());
 
@@ -374,22 +376,31 @@ public final class FakeEcc {
         return true;
     }
 
-    /** RFC_READ_TABLE on VBUK (the orders' status): VBELN and ABSTK, by VBELN = '...'. */
+    /** RFC_READ_TABLE on VBUK (the orders' status): VBELN and ABSTK, by VBELN = '...' joined by OR. */
     private void readVbuk(Map<String, Object> p, Map<String, Object> out) {
-        String where = "";
+        vbukReads.incrementAndGet();
+        StringBuilder where = new StringBuilder();
         for (Map<String, String> o : FakeEcc.<List<Map<String, String>>>get(p, "OPTIONS", List.of())) {
-            where += o.get("TEXT");
+            String line = o.get("TEXT");
+            if (line.length() > 72) {
+                throw new IllegalStateException("ABAP exception OPTION_NOT_VALID");
+            }
+            where.append(line).append(' ');
         }
-        var m = java.util.regex.Pattern.compile("\\s*VBELN\\s*=\\s*'([^']*)'\\s*").matcher(where);
-        if (!m.matches()) {
-            throw new IllegalStateException("ABAP exception OPTION_NOT_VALID");
+        List<Map<String, String>> data = new ArrayList<>();
+        for (String c : where.toString().trim().split("(?i)\\s+OR\\s+")) {
+            var m = java.util.regex.Pattern.compile("\\s*VBELN\\s*=\\s*'([^']*)'\\s*").matcher(c);
+            if (!m.matches()) {
+                throw new IllegalStateException("ABAP exception OPTION_NOT_VALID");
+            }
+            String number = m.group(1);
+            if (orders.containsKey(number)) {
+                data.add(Map.of("WA", String.format("%-10s%s", number, rejected.contains(number) ? "C" : "A")));
+            }
         }
-        String number = m.group(1);
         out.put("FIELDS", List.of(Map.of("FIELDNAME", "VBELN", "OFFSET", "000000", "LENGTH", "000010", "TYPE", "C"),
                 Map.of("FIELDNAME", "ABSTK", "OFFSET", "000010", "LENGTH", "000001", "TYPE", "C")));
-        out.put("DATA", orders.containsKey(number)
-                ? List.of(Map.of("WA", String.format("%-10s%s", number, rejected.contains(number) ? "C" : "A")))
-                : List.of());
+        out.put("DATA", data);
     }
 
     /** RFC_READ_TABLE on BDCP2: conditions joined by AND, in no particular order (newest first), cut at ROWCOUNT. */

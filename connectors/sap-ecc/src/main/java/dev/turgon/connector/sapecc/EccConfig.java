@@ -24,7 +24,8 @@ import java.util.TreeMap;
  * orderType: TA                  # TA is the standard order (OR with English keys)
  * creditBlock: "01"              # the delivery block update-sales-order sets on an order to review
  * priceCondition: PR00           # sends each line's price as this manual condition (none: SAP prices)
- * simulatePricing: true          # the dry run also prices the order (BAPI_SALESORDER_SIMULATE)
+ * simulatePricing: true          # the dry run also prices the order (BAPI_SALESORDER_SIMULATE); with
+ *                                # priceCondition, netValue is SAP's own price, manualValue the order's
  * partnerRole: AG                # the sold-to party (SP with English keys)
  * lookupByPurchaseOrder: true    # find a retried create by its purchase order number
  * idoc:                          # events: IDocs SAP sends to a registered server program
@@ -161,13 +162,9 @@ public record EccConfig(String provider, Map<String, String> destination, String
         if (!priceCondition.isEmpty() && !priceCondition.matches("[A-Z0-9]{1,4}")) {
             throw new ConnectorException.Invalid("priceCondition must be a condition type (up to four characters, such as PR00; V/06 lists them)");
         }
+        // With priceCondition too, the simulation (which takes no manual
+        // conditions) shows SAP's own price next to the source's.
         boolean simulatePricing = c.path("simulatePricing").asBoolean(false);
-        if (simulatePricing && !priceCondition.isEmpty()) {
-            // BAPI_SALESORDER_SIMULATE takes no manual conditions: it would
-            // show SAP's own prices for an order that keeps the source's.
-            throw new ConnectorException.Invalid("simulatePricing prices the order with SAP's conditions, "
-                    + "so it cannot be combined with priceCondition, which keeps the source's prices");
-        }
         return new EccConfig(c.path("rfc").path("provider").asText(""), new LinkedHashMap<>(dest),
                 area.path("salesOrg").asText("1000"), area.path("distributionChannel").asText("10"),
                 area.path("division").asText("00"), c.path("orderType").asText("TA"), c.path("partnerRole").asText("AG"),
