@@ -66,7 +66,7 @@ type OnboardingDraft struct {
 	// Mappings are copies of the mappings that read from the template's
 	// connection, reading from the new one: a mapping names its source.
 	Mappings map[string]string `json:"mappings"`
-	Report *verifier.Report `json:"report"`
+	Report   *verifier.Report  `json:"report"`
 }
 
 func (s *Server) onboardingTemplates(w http.ResponseWriter, r *http.Request) {
