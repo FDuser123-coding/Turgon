@@ -1,7 +1,7 @@
 # A Camel/Java connector sidecar. Build from the repository's root (the
 # protocol lives in proto/):
 #   docker build -f connectors/Dockerfile --build-arg CONNECTOR=sap-ecc -t turgon-connector-sap-ecc .
-FROM gradle:8.14.3-jdk21 AS build
+FROM gradle:9.9.3-jdk21 AS build
 ARG CONNECTOR=sap-ecc
 WORKDIR /src
 COPY proto/ proto/
