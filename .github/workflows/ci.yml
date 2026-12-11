@@ -169,8 +169,10 @@ jobs:
           grep -A1 'secretRef:' /tmp/rendered-agents.yaml | grep -q 'name: turgon-legacy-agents'
           python3 -c 'import sys,yaml; [open("/tmp/agents.yaml","w").write(d["data"]["agents.yaml"]) for d in yaml.safe_load_all(open(sys.argv[1])) if d and d.get("kind")=="ConfigMap" and d["metadata"]["name"]=="turgon-legacy-agents"]' /tmp/rendered-agents.yaml
           go run ./cmd/turgon legacy check-agents --agents /tmp/agents.yaml --agent none-such 2>&1 | grep -q 'no agent none-such to check'
-          ! helm template turgon deploy/helm/turgon "${args[@]}" --set 'console.legacyAgents.agents[0].name=x' --set 'console.legacyAgents.agents[0].provider=gemini' \
-            --set 'console.legacyAgents.agents[0].model=m' --set 'console.legacyAgents.agents[0].apiKey=sk-123' > /dev/null 2>&1
+          if helm template turgon deploy/helm/turgon "${args[@]}" --set 'console.legacyAgents.agents[0].name=x' --set 'console.legacyAgents.agents[0].provider=gemini' \
+            --set 'console.legacyAgents.agents[0].model=m' --set 'console.legacyAgents.agents[0].apiKey=sk-123' > /dev/null 2>&1; then
+            echo "an API key in the chart's values was accepted"; exit 1
+          fi
           # A Camel/Java connector in a sidecar, reached over a Unix socket; with the operator too.
           sidecar=(--set 'connectors.sidecars[0].name=sap-ecc' --set 'connectors.sidecars[0].image.repository=ghcr.io/x/turgon-connector-sap-ecc'
                    --set 'connectors.sidecars[0].volumes[0].name=sapjco' --set 'connectors.sidecars[0].volumes[0].persistentVolumeClaim.claimName=sapjco'
