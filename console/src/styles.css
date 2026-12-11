@@ -590,7 +590,8 @@ details.file summary { display: flex; justify-content: space-between; align-item
   font-weight: 700; font-size: 13px; background: var(--info-bg); color: var(--info);
 }
 .cx-mono.g-store { background: var(--ok-bg); color: var(--ok); }
-.cx-mono.g-crm { background: var(--warn-bg); color: var(--warn); }
+.cx-mono.g-crm, .cx-mono.g-hr { background: var(--warn-bg); color: var(--warn); }
+.cx-mono.g-data { background: var(--sunken); color: var(--info); }
 .cx-mono.g-legacy, .cx-mono.g-other { background: var(--sunken); color: var(--text); }
 .cx-other { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; margin-top: 18px; }
 .cx-other .cx-flow-text { flex: 1 1 300px; }

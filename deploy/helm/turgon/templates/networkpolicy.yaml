@@ -53,6 +53,11 @@ spec:
       from:
         {{- if .Values.networkPolicy.consoleFrom }}
         {{- toYaml .Values.networkPolicy.consoleFrom | nindent 8 }}
+        {{- else if eq .Values.console.auth.mode "proxy" }}
+        # Proxy mode trusts identity headers: only the authenticating
+        # proxy's pods, labelled so, may connect.
+        - podSelector:
+            matchLabels: { turgon.dev/console-proxy: "true" }
         {{- else }}
         - podSelector: {}
         {{- end }}

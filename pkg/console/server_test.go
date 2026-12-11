@@ -124,6 +124,7 @@ func TestDecisions(t *testing.T) {
 		{"stale digest conflicts", strings.Replace(approve, "abc123", "old", 1), as("bob@example.com", "turgon-approvers"), http.StatusConflict},
 		{"unknown fields rejected", strings.Replace(approve, `"note"`, `"by":"ceo","note"`, 1), as("bob@example.com", "turgon-approvers"), http.StatusBadRequest},
 		{"no self-approval", `{"runId":"agent-orders/1","step":"01-write","digest":"def456","decision":"approve"}`, as("alice@example.com", "turgon-approvers"), http.StatusForbidden},
+		{"no self-approval in other case", `{"runId":"agent-orders/1","step":"01-write","digest":"def456","decision":"approve"}`, as("Alice@Example.com", "turgon-approvers"), http.StatusForbidden},
 	}
 	for _, c := range cases {
 		if rec := do(t, s, "POST", "/api/decisions", c.body, c.hdr); rec.Code != c.code {

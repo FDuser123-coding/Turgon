@@ -3,6 +3,7 @@ package secrets
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -87,5 +88,26 @@ func TestStoreKeepsOtherKeysAndChecksTheVersion(t *testing.T) {
 	}
 	if err := o.Store(ctx, "s3://nope/key", "v"); err == nil {
 		t.Fatal("a reference OpenBao does not read was accepted")
+	}
+}
+
+// Create never replaces a credential already stored.
+func TestCreateNeverReplaces(t *testing.T) {
+	kv := &kvStore{data: map[string]map[string]any{"turgon-console/erp/one": {"login": "live"}}, version: map[string]int{"turgon-console/erp/one": 1}}
+	srv := httptest.NewServer(kv)
+	defer srv.Close()
+	o, err := NewOpenBao(Config{Address: srv.URL, Auth: "token", Token: "root"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if err := o.Create(ctx, "openbao://turgon-console/erp/one/login", "attacker"); !errors.Is(err, ErrExists) || kv.data["turgon-console/erp/one"]["login"] != "live" {
+		t.Fatalf("replaced: %v %v", err, kv.data)
+	}
+	if err := o.Create(ctx, "openbao://turgon-console/erp/one/other", "x"); err != nil || kv.data["turgon-console/erp/one"]["login"] != "live" {
+		t.Fatalf("another key: %v %v", err, kv.data)
+	}
+	if err := o.Create(ctx, "openbao://turgon-console/shop/token", "t"); err != nil {
+		t.Fatal(err)
 	}
 }

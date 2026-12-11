@@ -48,6 +48,10 @@ type Config struct {
 	// Headers are sent with every request. They must not hold secrets:
 	// secrets come from the connection's secret reference.
 	Headers map[string]string `json:"headers,omitempty"`
+	// Query parameters are sent with every request, e.g. the company an ERP
+	// call is for ({"company": "1"}); a call's own parameter of the same
+	// name wins.
+	Query map[string]string `json:"query,omitempty"`
 	// CheckPath is fetched by `turgon check` to prove access, e.g. /shop.json.
 	CheckPath string `json:"checkPath,omitempty"`
 	// OpenAPI is the URL of the API's OpenAPI 3 description (JSON or
@@ -604,8 +608,22 @@ func (c *Conn) doH(ctx context.Context, method, path string, query url.Values, h
 		}
 	}
 	target := c.cfg.BaseURL + path
+	if len(c.cfg.Query) > 0 {
+		merged := url.Values{}
+		for k, v := range c.cfg.Query {
+			merged.Set(k, v)
+		}
+		for k, v := range query {
+			merged[k] = v
+		}
+		query = merged
+	}
 	if len(query) > 0 {
-		target += "?" + query.Encode()
+		sep := "?"
+		if strings.Contains(path, "?") {
+			sep = "&"
+		}
+		target += sep + query.Encode()
 	}
 	for attempt := 0; ; attempt++ {
 		req, err := http.NewRequestWithContext(ctx, method, target, bytes.NewReader(payload))

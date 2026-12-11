@@ -1958,6 +1958,61 @@ JTOpen (jt400) are IBM's to license and are mounted into the sidecar. For tests 
 (`connectors/mainframe-fake`). Recipes: `shopify-store-orders-to-zos-cics` and
 `magento-store-orders-to-ibmi`. Changes to Db2 tables are read by change capture (Debezium).
 
+### Company systems: databases, file exchanges, TeamSystem and Zucchetti
+
+Large companies' own systems are usually reached through their database or through files they
+exchange, rather than a public API. Two generic connectors cover both, and the console's
+Connect a system offers them in its *Databases and files* and *HR and payroll* groups.
+
+**The `sql` connector** (`pkg/connector/sqldb`) reads and writes SQL Server, Oracle,
+MySQL/MariaDB and PostgreSQL databases; the secret is the driver's connection string.
+- **Writes**: insert, update or a stored procedure call on configured tables. An insert is
+  idempotent by its key column: a retried insert returns the row its first try wrote. A dry run
+  writes in a transaction and rolls it back, so the database's own constraints and triggers
+  judge every write. Data and constraint errors (by SQLSTATE or the vendor's error number) are
+  invalid writes, not retried.
+- **Events**: new rows of a table or view, read past an increasing integer column (an identity,
+  a sequence, SQL Server's `rowversion` cast to `bigint`, or a view exposing one).
+- **Safety**: table, view, procedure and column names must be plain identifiers, checked when
+  the connector starts; every value is a bound parameter; amounts travel as exact decimal text.
+- **Tested** against PostgreSQL and MariaDB (CI runs both); SQL Server and Oracle are covered by
+  the SQL each is sent, not yet by a run against the databases themselves.
+
+**The `files` connector** (`pkg/connector/files`) exchanges CSV files through a folder, local
+or over SFTP.
+- **Reading**: each new file is one event with all its rows, read once it has stopped changing
+  (`settle`, default 10 s) and never moved or deleted. Delimiter, header and UTF-8 or
+  Windows-1252 encoding are set per event. A file over 1 MiB as an event (`maxEventBytes`, at
+  most 4 MiB) is refused by name with what to do, since a run's input travels through
+  Temporal: without this a 2 MB export was retried every second and blocked the files after it.
+- **Writing**: one file per record, named after its key, written under a temporary name and
+  then put in place, so a receiving system never reads half a file; a retry that finds the same
+  file returns it, and other content under that name is refused.
+- **SFTP**: the server's host key is required and checked on every connection; the secret is
+  the user's password or private key.
+
+**TeamSystem Enterprise** (`examples/connections/teamsystem-enterprise.yaml`) goes through its
+Web API with the REST connector: the environment in the mandatory `Authorization-Scope` header
+and the company as a query parameter on every call (the connection's new `query` setting). The
+API needs licence module 4520, enabled by a certified TeamSystem partner. TeamSystem's API
+reference is not public: the journal entry paths and fields are written to its conventions and
+must be checked against your installation (the fake, `rest/tsetest`, implements them as
+written). A posted entry is reversed, never deleted, as a saga's undo.
+
+**Zucchetti** publishes no public REST API for HR or payroll, so Turgon reads what HR Infinity
+installations allow: a read-only view over its database for hires (`zucchetti-hr`, through
+`sql`), and the accounting export each payroll run writes to an SFTP folder
+(`zucchetti-payroll`, through `files`). Two recipes use them:
+- `zucchetti-payroll-to-teamsystem-journal`: each payroll run's export becomes one journal
+  entry in TeamSystem Enterprise, amounts converted from the Italian format (`1.125.000,50`) to
+  exact decimals, posted once by the export's name, each posting approved by a person.
+- `zucchetti-hires-to-company-db`: each hire is added to the employee register in the company's
+  own database.
+
+Both were run end to end with the worker, Temporal and Postgres: the payroll export (Windows-1252,
+three accounts) was posted as a balanced entry after approval, and the hires view on MariaDB
+filled the register on Postgres, a later hire alone on the next poll.
+
 ### C++ connectors: the protocol's server in `connectors-cpp`
 
 Teams whose integration code is C or C++ (a vendor's C API, a mainframe gateway, the SAP NetWeaver
@@ -2375,6 +2430,12 @@ this: each payment makes several Stripe requests (the preview, the update and it
 so the example connection's 20 requests a second, not Turgon, sets the pace against real
 Stripe; the load test lifts that limit to measure Turgon. The dev server's on-disk SQLite, by contrast, allows only a few
 runs a second, so load tests run it in memory.
+
+`scripts/loadtest-enterprise.sh [hires]` measures an enterprise flow on the SQL connector:
+hires appear at once in a Zucchetti HR view (MariaDB standing in for its database) and each is
+written to the company's employee register (Postgres) with a dry run and a read-back. On the
+same 4-core machine, 2,000 hires arriving at once were written in 39 s: 51 hires/s (about
+180,000 an hour), run latency p50 0.49 s, p95 0.67 s, p99 0.94 s, every run completed.
 
 ### Notifications
 
@@ -3346,8 +3407,10 @@ Postgres, envtest and the race detector, `govulncheck`, and a restore drill.
 | `pkg/appliance`, `deploy/appliance` | §11 | The single-host appliance: `turgon appliance`, systemd units, the offline bundle's installer |
 | `pkg/connector` | §7.1 | Runtime connector interfaces, registry, secret resolution; `postgres/` is the native Postgres connector (outbox and change capture events, rollback dry-runs, idempotent writes); `salesforce/` reads by SOQL and the Bulk API 2.0, and subscribes over the Pub/Sub API (`pubsub/`: the gRPC wire protocol); `debezium/` consumes Debezium change events from Kafka |
 | `pkg/secrets` | §9 | Secret references resolved from OpenBao or HashiCorp Vault (KV v2), signing in with Kubernetes service accounts, AppRoles or tokens; or from AWS Secrets Manager, Azure Key Vault and Google Secret Manager with the platform's workload identity |
+| `pkg/connector/sqldb` | §7.1 | The generic SQL connector (`sql`): SQL Server, Oracle, MySQL/MariaDB and PostgreSQL through `database/sql`; idempotent inserts by key, updates, stored procedure calls, rollback dry runs, events past an integer position column; names checked as plain identifiers, values bound |
+| `pkg/connector/files` | §7.1 | File exchange (`files`): CSV files in a local folder or over SFTP (host key pinned), one event per settled file, one file per written record (temporary name, then in place) |
 | `pkg/connector/odoo` | §7.1 | Odoo 19+ through the JSON-2 API: creates with one2many lines, found again by a reference field on retry, dry-run with `onchange`, cancelled or unlinked as a saga's undo; `search_read` polling on `write_date`; values converted by `fields_get` types; check and discovery from `fields_get`; `odootest/` fakes the API |
-| `pkg/connector/rest` | §7.1 | Generic HTTP JSON API connector configured per connection: cursor-polled list or search events (ascending, or newest-first paged back to the cursor), also received as signed webhooks (Stripe, Shopify, generic HMAC), reads, templated JSON or form-encoded writes, captured updates with preview, confirmation and restore; bearer, API-key header, basic and OAuth 2.0 client-credentials auth; `shoptest/`, `stripetest/`, `hubspottest/`, `magentotest/`, `sfcctest/` and `navtest/` fake the Shopify Admin, Stripe, HubSpot CRM, Magento, Commerce Cloud and Dynamics NAV APIs |
+| `pkg/connector/rest` | §7.1 | Generic HTTP JSON API connector configured per connection: cursor-polled list or search events (ascending, or newest-first paged back to the cursor), also received as signed webhooks (Stripe, Shopify, generic HMAC), reads, templated JSON or form-encoded writes, captured updates with preview, confirmation and restore; bearer, API-key header, basic and OAuth 2.0 client-credentials auth; `shoptest/`, `stripetest/`, `hubspottest/`, `magentotest/`, `sfcctest/`, `navtest/` and `tsetest/` fake the Shopify Admin, Stripe, HubSpot CRM, Magento, Commerce Cloud, Dynamics NAV and TeamSystem Enterprise APIs |
 | `pkg/connector/remote`, `proto/` | §7.1 | The connector protocol (gRPC) and its Go client: connectors running in a sidecar, configured per endpoint with resolved secrets, reconfigured after a sidecar restart |
 | `connectors/` | §7.1 | Camel/Java connectors: `sdk` (the protocol's server, Camel routes per operation), `sap-ecc` (BAPIs over RFC through SAP JCo), `sap-ecc-fake` (an in-memory ECC), `powerbi-export` (Power BI push datasets as an Entra service principal), `powerbi-fake` (a fake Entra and Power BI), `shopify` (the GraphQL Admin API), `shopify-fake` (a fake store), `stripe` (invoices and paid-invoice events), `stripe-fake` (a fake account), `dynamics-ax` (AX 2012 through AIF SOAP), `dynamics-ax-fake`, `mainframe` (CICS, IMS and IBM i programs with copybook records, over MQ or data queues), `mainframe-fake`, `legacy-pricecalc` (a module `turgon legacy translate` writes) |
 | `connectors-cpp/` | §7.1 | C++ connectors: `sdk` (the protocol's server for C++), `file-ledger` (the reference connector) |
@@ -3475,6 +3538,12 @@ Postgres, envtest and the race detector, `govulncheck`, and a restore drill.
 - **Deterministic output.** The compiler sorts everything and hashes canonical JSON, so runtime
   specs can live in Git and be diffed, signed and rolled back.
 
+## Security
+
+`docs/security/threat-model.md` describes what Turgon protects, its trust boundaries, what
+defends each one in the code, what is still open, and the scope for an external penetration
+test.
+
 ## Not built yet
 
 In rough roadmap order (§16, §19): a REST API without an OpenAPI description has its records
@@ -3494,4 +3563,9 @@ dataset API, not yet against a real tenant; it creates push datasets and missing
 `updateTables` sets an existing table's columns, without knowing what Power BI does to the rows already there. Shopify is tested against a fake GraphQL Admin API, not yet against a real store, and its
 webhooks only with deliveries signed in the tests. The `stripe` connector is tested against a
 fake Stripe, not yet against a real account; its webhooks likewise. The `odoo` connector is tested
-against a fake JSON-2 API, not yet against a real Odoo database.
+against a fake JSON-2 API, not yet against a real Odoo database. TeamSystem Enterprise is tested against a fake
+written to its Web API's conventions, whose journal entry paths are to be checked against a real
+installation; Zucchetti is reached through a view and an export file whose names and columns
+each installation sets. The `sql` connector has not run against SQL Server or Oracle, only
+MariaDB and PostgreSQL. A file larger than an event may carry is refused, not yet split into
+several runs; large payloads (files, webhooks) are not yet kept outside Temporal.

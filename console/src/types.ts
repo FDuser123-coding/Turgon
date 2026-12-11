@@ -534,7 +534,7 @@ export interface ConnectRecipe {
 export interface ConnectSystem {
   template: string;
   title: string;
-  group: "erp" | "store" | "crm" | "legacy" | "other";
+  group: "erp" | "crm" | "hr" | "data" | "legacy" | "store" | "other";
   description?: string;
   help?: string;
   grants?: string[];

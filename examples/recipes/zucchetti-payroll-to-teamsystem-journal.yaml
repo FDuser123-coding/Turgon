@@ -1,0 +1,30 @@
+# Payroll to accounting: each payroll run's accounting export from
+# Zucchetti is posted as one journal entry in TeamSystem Enterprise. The
+# entry's external reference is the export's name, so a file is posted once
+# however often it is read; an unbalanced export is refused by the ERP.
+apiVersion: turgon.dev/v1alpha1
+kind: Recipe
+metadata:
+  name: zucchetti-payroll-to-teamsystem-journal
+  version: 1.0.0
+  description: "Each payroll run's accounting export from Zucchetti is posted as a journal entry in TeamSystem Enterprise."
+spec:
+  trigger:
+    source: zucchetti-payroll
+    event: Payroll.Exported
+  steps:
+    - map:
+        from: zucchetti-payroll.PayrollExport
+        to: model.JournalEntry
+        mapping: zucchetti-payroll-to-journal-entry@1
+    - write:
+        target: teamsystem-enterprise
+        operation: create-journal-entry
+        idempotencyKey: "{{ source.file }}"
+        simulate: true
+        approval: required
+  policies: [writeback-default]
+  capacity:
+    peakPerSecond: 1
+  slo:
+    p95Latency: 30s

@@ -16,8 +16,12 @@ import (
 
 // auditSchema stores each entry's canonical JSON line, so hashes verify
 // byte for byte after the round trip, plus columns for querying. Triggers
-// make the table append-only; the hash chain still detects tampering by
-// anyone able to disable them.
+// make the table append-only for any role that does not own it. The hash
+// chain detects an edited, removed or reordered entry, but not a rewrite of
+// the whole chain by whoever can drop the triggers (the table's owner) and
+// recompute every hash: against that, give the table another owner than
+// the role Turgon connects as (INSERT and SELECT only), and keep the latest
+// hash outside the database (docs/security/threat-model.md).
 const auditSchema = `
 CREATE TABLE IF NOT EXISTS turgon_audit (
 	seq    bigint PRIMARY KEY,

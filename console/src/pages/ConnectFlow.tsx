@@ -7,18 +7,21 @@ import type { CheckResult, ConnectPlan, ConnectRequest, ConnectSystem, ConnectSy
 
 const stepNames = ["Choose", "Sign in", "Check", "What to sync", "Fields", "Turn on"] as const;
 
+// Ordered for a company: its core systems first, stores last.
 const groups: { id: ConnectSystem["group"]; name: string }[] = [
   { id: "erp", name: "ERP and accounting" },
-  { id: "store", name: "Stores" },
   { id: "crm", name: "CRM" },
+  { id: "hr", name: "HR and payroll" },
+  { id: "data", name: "Databases and files" },
   { id: "legacy", name: "Legacy" },
+  { id: "store", name: "Stores" },
   { id: "other", name: "Other" },
 ];
 
 // Systems customers ask for that the catalog does not have yet.
-const comingSoon = [
-  { title: "TeamSystem", group: "erp" as const },
-  { title: "Zucchetti", group: "erp" as const },
+const comingSoon: { title: string; group: ConnectSystem["group"] }[] = [
+  { title: "Sage X3", group: "erp" },
+  { title: "Infor M3", group: "erp" },
 ];
 
 function monogram(title: string): string {
@@ -91,7 +94,8 @@ export function ConnectFlow({ user }: { user: User }) {
   const checksPassed = !!results && results.length > 0 && results.every((r) => r.ok);
 
   function toFlows() {
-    if (info?.storeSecrets) {
+    // Stored once: the vault never replaces a secret the console made.
+    if (info?.storeSecrets && !stored) {
       void run(() => api.connectSecret(req()), (r) => {
         setStored(r.ref);
         setStep(3);
@@ -192,7 +196,7 @@ export function ConnectFlow({ user }: { user: User }) {
                     autoComplete="off"
                     spellCheck={false}
                     aria-describedby={f.hint ? `cx-sh-${f.key}` : undefined}
-                    onChange={(e) => setSecret({ ...secret, [f.key]: e.target.value })}
+                    onChange={(e) => (setSecret({ ...secret, [f.key]: e.target.value }), setStored(null))}
                     required
                   />
                   {f.hint && (
@@ -415,6 +419,8 @@ function Gallery({
     [info, q],
   );
   if (!info) return <div className="empty">Loading systems…</div>;
+  // An in-house system with a database is connected like the generic one.
+  const db = info.systems.find((s) => s.template === "company-db");
   return (
     <section aria-labelledby="cx-pick">
       <div className="cx-pick-head">
@@ -469,9 +475,11 @@ function Gallery({
           <Link to="/connect/yaml" className="btn btn-soft">
             It has an API
           </Link>
-          <Link to="/connect/yaml" className="btn btn-soft">
-            A database
-          </Link>
+          {db && (
+            <button type="button" className="btn btn-soft" onClick={() => choose(db)}>
+              A database
+            </button>
+          )}
           <Link to="/legacy" className="btn btn-soft">
             Only its code
           </Link>

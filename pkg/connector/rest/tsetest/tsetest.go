@@ -1,0 +1,173 @@
+// Package tsetest is a fake TeamSystem Enterprise Web API for tests: journal
+// entries, as examples/connections/teamsystem-enterprise.yaml expects them.
+// Every call needs the token, the Authorization-Scope header and the
+// company parameter; an entry whose debits and credits differ is refused.
+package tsetest
+
+import (
+	"encoding/json"
+	"fmt"
+	"math/big"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+)
+
+// Entry is a posted journal entry.
+type Entry struct {
+	ID                string           `json:"id"`
+	Number            string           `json:"number"`
+	ExternalReference string           `json:"externalReference"`
+	PostingDate       string           `json:"postingDate"`
+	Description       string           `json:"description"`
+	Lines             []map[string]any `json:"lines"`
+	Status            string           `json:"status"`
+	ReversedBy        string           `json:"reversedBy,omitempty"`
+}
+
+// Server is the fake.
+type Server struct {
+	srv              *httptest.Server
+	token, scope, co string
+
+	mu      sync.Mutex
+	entries []*Entry
+	posts   int
+}
+
+// New starts a fake that accepts one token, scope and company.
+func New(token, scope, company string) *Server {
+	s := &Server{token: token, scope: scope, co: company}
+	s.srv = httptest.NewServer(s)
+	return s
+}
+
+// URL is the Web API's base, as baseURL.
+func (s *Server) URL() string { return s.srv.URL + "/api/v1" }
+
+func (s *Server) Close() { s.srv.Close() }
+
+// Entries are the posted entries.
+func (s *Server) Entries() []Entry {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]Entry, len(s.entries))
+	for i, e := range s.entries {
+		out[i] = *e
+	}
+	return out
+}
+
+// Posts counts create requests, refused ones too.
+func (s *Server) Posts() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.posts
+}
+
+func fail(w http.ResponseWriter, status int, msg string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]string{"message": msg}})
+}
+
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.Header.Get("Authorization") != "Bearer "+s.token {
+		fail(w, http.StatusUnauthorized, "invalid or expired token")
+		return
+	}
+	if r.Header.Get("Authorization-Scope") != s.scope {
+		fail(w, http.StatusBadRequest, "header Authorization-Scope is mandatory and must name an environment")
+		return
+	}
+	if r.URL.Query().Get("company") != s.co {
+		fail(w, http.StatusBadRequest, "unknown company "+r.URL.Query().Get("company"))
+		return
+	}
+	path := strings.TrimPrefix(r.URL.Path, "/api/v1")
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	w.Header().Set("Content-Type", "application/json")
+	switch {
+	case path == "/accounting/journal-entries" && r.Method == http.MethodGet:
+		list := []*Entry{}
+		if f := r.URL.Query().Get("$filter"); f != "" {
+			ref := strings.TrimSuffix(strings.TrimPrefix(f, "externalReference eq '"), "'")
+			for _, e := range s.entries {
+				if e.ExternalReference == ref {
+					list = append(list, e)
+				}
+			}
+		} else if len(s.entries) > 0 {
+			list = s.entries[:1]
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"value": list})
+	case path == "/accounting/journal-entries" && r.Method == http.MethodPost:
+		s.posts++
+		var e Entry
+		if err := json.NewDecoder(r.Body).Decode(&e); err != nil {
+			fail(w, http.StatusBadRequest, "body: "+err.Error())
+			return
+		}
+		if e.ExternalReference == "" || e.PostingDate == "" || len(e.Lines) == 0 {
+			fail(w, http.StatusUnprocessableEntity, "externalReference, postingDate and lines are required")
+			return
+		}
+		for _, old := range s.entries {
+			if old.ExternalReference == e.ExternalReference && old.Status == "posted" {
+				fail(w, http.StatusConflict, "an entry with externalReference "+e.ExternalReference+" is already posted")
+				return
+			}
+		}
+		debit, credit := new(big.Rat), new(big.Rat)
+		for i, l := range e.Lines {
+			for _, side := range []struct {
+				name string
+				sum  *big.Rat
+			}{{"debit", debit}, {"credit", credit}} {
+				v, ok := new(big.Rat).SetString(fmt.Sprint(l[side.name]))
+				if !ok {
+					fail(w, http.StatusUnprocessableEntity, fmt.Sprintf("line %d: %s %v is not an amount", i+1, side.name, l[side.name]))
+					return
+				}
+				side.sum.Add(side.sum, v)
+			}
+			if acc, _ := l["account"].(string); acc == "" {
+				fail(w, http.StatusUnprocessableEntity, fmt.Sprintf("line %d: account is required", i+1))
+				return
+			}
+		}
+		if debit.Cmp(credit) != 0 {
+			fail(w, http.StatusUnprocessableEntity, fmt.Sprintf("the entry is not balanced: debits %s, credits %s", debit.FloatString(2), credit.FloatString(2)))
+			return
+		}
+		e.ID = fmt.Sprintf("JE-%d", len(s.entries)+1)
+		e.Number = fmt.Sprintf("2026/%06d", len(s.entries)+1)
+		e.Status = "posted"
+		s.entries = append(s.entries, &e)
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(e)
+	case strings.HasPrefix(path, "/accounting/journal-entries/"):
+		id, action, _ := strings.Cut(strings.TrimPrefix(path, "/accounting/journal-entries/"), "/")
+		var e *Entry
+		for _, x := range s.entries {
+			if x.ID == id {
+				e = x
+			}
+		}
+		if e == nil {
+			fail(w, http.StatusNotFound, "no journal entry "+id)
+			return
+		}
+		if action == "reverse" && r.Method == http.MethodPost {
+			if e.Status != "reversed" {
+				e.Status = "reversed"
+				e.ReversedBy = fmt.Sprintf("JE-R-%s", e.ID)
+			}
+		}
+		_ = json.NewEncoder(w).Encode(e)
+	default:
+		fail(w, http.StatusNotFound, "no such resource")
+	}
+}

@@ -236,6 +236,10 @@ console:
     host: ""
     annotations: {}
     tls: []
+    # With auth.mode proxy, set true only when the ingress itself
+    # authenticates people (e.g. oauth2-proxy's auth annotations): the
+    # console trusts the identity headers that reach it.
+    authenticated: false
   resources:
     requests: { cpu: 50m, memory: 64Mi }
     limits: { memory: 256Mi }
@@ -369,8 +373,10 @@ monitoring:
 
 networkPolicy:
   enabled: true
-  # Who may reach the console (NetworkPolicy "from" entries). Empty allows
-  # any pod in the namespace, e.g. the authenticating proxy.
+  # Who may reach the console (NetworkPolicy "from" entries). Empty allows,
+  # with console.auth.mode proxy, only pods labelled
+  # turgon.dev/console-proxy: "true" (label your authenticating proxy so);
+  # with oidc, any pod in the namespace.
   consoleFrom: []
   # Who may reach the agent gateway. Empty allows any pod in the namespace.
   agentsFrom: []

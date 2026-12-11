@@ -1,0 +1,28 @@
+# A hire recorded in Zucchetti HR is added to the company's employee
+# register in its own database, so cost allocation and in-house systems
+# know the employee from day one.
+apiVersion: turgon.dev/v1alpha1
+kind: Recipe
+metadata:
+  name: zucchetti-hires-to-company-db
+  version: 1.0.0
+  description: "A hire recorded in Zucchetti HR is added to the employee register in the company's database."
+spec:
+  trigger:
+    source: zucchetti-hr
+    event: Employee.Hired
+  steps:
+    - map:
+        from: zucchetti-hr.Employee
+        to: model.Employee
+        mapping: zucchetti-hire-to-employee@1
+    - write:
+        target: company-db
+        operation: create-employee
+        idempotencyKey: "HIRE-{{ source.employee_id }}"
+        simulate: true
+  policies: [writeback-default]
+  capacity:
+    peakPerSecond: 2
+  slo:
+    p95Latency: 10s

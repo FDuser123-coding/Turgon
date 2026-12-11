@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net/http/httptest"
 	"os"
 	"strings"
@@ -15,6 +16,7 @@ import (
 	"github.com/fduser123-coding/turgon/pkg/connector"
 	"github.com/fduser123-coding/turgon/pkg/connector/rest"
 	"github.com/fduser123-coding/turgon/pkg/connector/rest/magentotest"
+	"github.com/fduser123-coding/turgon/pkg/secrets"
 )
 
 type memSecrets struct {
@@ -23,7 +25,10 @@ type memSecrets struct {
 	order  []string // what the audit log held when each secret was stored
 }
 
-func (m *memSecrets) Store(_ context.Context, ref, value string) error {
+func (m *memSecrets) Create(_ context.Context, ref, value string) error {
+	if _, ok := m.stored[ref]; ok {
+		return fmt.Errorf("secret %s: %w", ref, secrets.ErrExists)
+	}
 	m.stored[ref] = value
 	m.order = append(m.order, m.log.String())
 	return nil
@@ -91,11 +96,15 @@ func TestConnectASystemWithoutYAML(t *testing.T) {
 	}
 
 	rec = do(t, s, "POST", "/api/connect/secret", connectBody(t, req), op)
-	if rec.Code != 200 || vault.stored["openbao://magento-milano/integration-token"] != "magento-milano-token" {
+	if rec.Code != 200 || vault.stored["openbao://turgon-console/magento-milano/integration-token"] != "magento-milano-token" {
 		t.Fatalf("secret: %d %s %v", rec.Code, rec.Body, vault.stored)
 	}
 	if !strings.Contains(vault.order[0], `"connect.secret.stored"`) || strings.Contains(log.String(), "magento-milano-token") {
 		t.Fatalf("the secret was stored before its audit entry, or logged:\n%s", log.String())
+	}
+	// A secret already there is never replaced.
+	if rec = do(t, s, "POST", "/api/connect/secret", connectBody(t, req), op); rec.Code != 409 {
+		t.Fatalf("stored twice: %d %s", rec.Code, rec.Body)
 	}
 
 	req.Recipes = []string{"magento-store-orders-to-netsuite"}
@@ -122,7 +131,7 @@ func TestConnectASystemWithoutYAML(t *testing.T) {
 		t.Fatalf("turn on: %d %s", rec.Code, rec.Body)
 	}
 	conn := gh.added["examples/connections/magento-milano.yaml"]
-	if !strings.Contains(conn, "baseURL: "+shop.URL()+"\n") || !strings.Contains(conn, "secretRef: openbao://magento-milano/integration-token") ||
+	if !strings.Contains(conn, "baseURL: "+shop.URL()+"\n") || !strings.Contains(conn, "secretRef: openbao://turgon-console/magento-milano/integration-token") ||
 		strings.Contains(conn, "form:") || strings.Contains(conn, "magento-milano-token") || !strings.Contains(conn, "Magento – Milano") {
 		t.Fatalf("connection file:\n%s", conn)
 	}

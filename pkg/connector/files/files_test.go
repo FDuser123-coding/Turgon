@@ -1,0 +1,273 @@
+package files
+
+import (
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/pkg/sftp"
+	"golang.org/x/crypto/ssh"
+
+	"github.com/fduser123-coding/turgon/pkg/compiler"
+	"github.com/fduser123-coding/turgon/pkg/connector"
+	"github.com/fduser123-coding/turgon/pkg/writeguard"
+)
+
+var payroll = Format{Delimiter: ";", Encoding: "windows-1252", Header: true, Columns: []string{"conto", "descrizione", "dare", "avere", "centro"}}
+
+func config(location string) Config {
+	return Config{Location: location, Settle: "2s",
+		Events: map[string]Event{"Payroll.Exported": {Dir: "in", Pattern: "PAGHE_*.csv", Format: payroll}},
+		Operations: map[string]Operation{"write-journal": {Dir: "out", Key: "batch", Rows: "lines",
+			Format: Format{Delimiter: ";", Header: true, Columns: []string{"account", "debit", "credit"}}}}}
+}
+
+// put writes a file with a modification time some seconds ago.
+func put(t *testing.T, dir, name string, data []byte, ago time.Duration) {
+	t.Helper()
+	p := filepath.Join(dir, name)
+	if err := os.WriteFile(p, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	at := time.Now().Add(-ago)
+	if err := os.Chtimes(p, at, at); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// cp1252 is what Italian payroll exports are written in: "è" is one byte.
+const export = "conto;descrizione;dare;avere;centro\r\n6410;Retribuzioni lorde di Gennaio \xe8;125000,50;;CDC01\r\n2310;Debiti v/dipendenti;;98000,00;\r\n"
+
+func TestLocalFolder(t *testing.T) {
+	root := t.TempDir()
+	for _, d := range []string{"in", "out"} {
+		_ = os.Mkdir(filepath.Join(root, d), 0o755)
+	}
+	c := New(localStore{root: root}, config(root))
+	ctx := context.Background()
+
+	put(t, filepath.Join(root, "in"), "PAGHE_2026_01.csv", []byte(export), time.Minute)
+	put(t, filepath.Join(root, "in"), "PAGHE_2026_02.csv", []byte(export), 30*time.Second)
+	put(t, filepath.Join(root, "in"), "PAGHE_2026_03.csv", []byte("conto;des"), 0) // still uploading
+	put(t, filepath.Join(root, "in"), "notes.txt", []byte("x"), time.Minute)
+
+	evs, err := c.Poll(ctx, "Payroll.Exported", 0, 10)
+	if err != nil || len(evs) != 2 {
+		t.Fatalf("poll: %v %+v", err, evs)
+	}
+	var p struct {
+		File  string              `json:"file"`
+		Count int                 `json:"count"`
+		Rows  []map[string]string `json:"rows"`
+	}
+	_ = json.Unmarshal(evs[0].Payload, &p)
+	if p.File != "PAGHE_2026_01.csv" || p.Count != 2 || p.Rows[0]["descrizione"] != "Retribuzioni lorde di Gennaio è" || p.Rows[0]["dare"] != "125000,50" {
+		t.Fatalf("payload %+v", p)
+	}
+	// Read once: past the second file's position nothing is new yet.
+	if more, _ := c.Poll(ctx, "Payroll.Exported", evs[1].Position, 10); len(more) != 0 {
+		t.Fatalf("read twice: %+v", more)
+	}
+	if one, _ := c.Poll(ctx, "Payroll.Exported", 0, 1); len(one) != 1 || one[0].ID != evs[0].ID {
+		t.Fatalf("limit: %+v", one)
+	}
+
+	// A file whose header lacks a column is refused, not half-read.
+	put(t, filepath.Join(root, "in"), "PAGHE_2026_04.csv", []byte("conto;dare\r\n1;2\r\n"), 10*time.Second)
+	if _, err := c.Poll(ctx, "Payroll.Exported", evs[1].Position, 10); !errors.Is(err, ErrBadFile) {
+		t.Fatalf("bad header: %v", err)
+	}
+
+	journal := json.RawMessage(`{"batch":"PAGHE_2026_01","lines":[{"account":"6410","debit":125000.50},{"account":"2310","credit":"98000.00"}]}`)
+	sim, err := c.Simulate(ctx, "write-journal", journal)
+	if err != nil || !strings.Contains(string(sim), "account;debit;credit") {
+		t.Fatalf("simulate: %s %v", sim, err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "out", "PAGHE_2026_01.csv")); !os.IsNotExist(err) {
+		t.Fatal("the dry run wrote the file")
+	}
+	res, err := c.Commit(ctx, "write-journal", "k", journal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, _ := os.ReadFile(filepath.Join(root, "out", "PAGHE_2026_01.csv"))
+	if string(data) != "account;debit;credit\r\n6410;125000.50;\r\n2310;;98000.00\r\n" {
+		t.Fatalf("file %q", data)
+	}
+	if err := c.Confirm(ctx, "write-journal", res); err != nil {
+		t.Fatal(err)
+	}
+	// A retry finds its own file; other content under the name is refused.
+	if again, err := c.Commit(ctx, "write-journal", "k", journal); err != nil || string(again) != string(res) {
+		t.Fatalf("retry: %s %v", again, err)
+	}
+	other := json.RawMessage(`{"batch":"PAGHE_2026_01","lines":[{"account":"9999","debit":1}]}`)
+	if _, err := c.Commit(ctx, "write-journal", "k", other); !errors.Is(err, writeguard.ErrInvalid) {
+		t.Fatalf("overwrite: %v", err)
+	}
+	for _, bad := range []string{`{"batch":"../../etc/passwd","lines":[]}`, `{"batch":".hidden","lines":[]}`, `{"batch":"a/b","lines":[]}`} {
+		if _, err := c.Commit(ctx, "write-journal", "k", json.RawMessage(bad)); !errors.Is(err, writeguard.ErrInvalid) {
+			t.Errorf("%s: %v", bad, err)
+		}
+	}
+	entries, _ := os.ReadDir(filepath.Join(root, "out"))
+	if len(entries) != 1 {
+		t.Fatalf("left behind: %v", entries)
+	}
+}
+
+func TestConfigIsChecked(t *testing.T) {
+	for name, c := range map[string]Config{
+		"relative local": {Location: "data"},
+		"escaping dir":   {Location: "/srv", Events: map[string]Event{"E": {Dir: "../etc", Format: payroll}}},
+		"absolute dir":   {Location: "/srv", Events: map[string]Event{"E": {Dir: "/etc", Format: payroll}}},
+		"sftp no key":    {Location: "sftp://files.acme.it", User: "turgon"},
+		"bad column":     {Location: "/srv", Events: map[string]Event{"E": {Dir: "in", Format: Format{Columns: []string{"a b"}}}}},
+		"bad encoding":   {Location: "/srv", Events: map[string]Event{"E": {Dir: "in", Format: Format{Encoding: "ebcdic", Columns: []string{"a"}}}}},
+	} {
+		if err := c.validate(); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
+// sftpServer serves root over SFTP for one user and password.
+func sftpServer(t *testing.T, root string) (addr, hostKey string) {
+	t.Helper()
+	_, priv, _ := ed25519.GenerateKey(rand.Reader)
+	signer, err := ssh.NewSignerFromKey(priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := &ssh.ServerConfig{PasswordCallback: func(m ssh.ConnMetadata, pw []byte) (*ssh.Permissions, error) {
+		if m.User() == "turgon" && string(pw) == "s3cret" {
+			return nil, nil
+		}
+		return nil, errors.New("denied")
+	}}
+	cfg.AddHostKey(signer)
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { l.Close() })
+	go func() {
+		for {
+			nc, err := l.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				_, chans, reqs, err := ssh.NewServerConn(nc, cfg)
+				if err != nil {
+					return
+				}
+				go ssh.DiscardRequests(reqs)
+				for ch := range chans {
+					c, in, err := ch.Accept()
+					if err != nil {
+						continue
+					}
+					go func() {
+						for r := range in {
+							_ = r.Reply(r.Type == "subsystem" && string(r.Payload[4:]) == "sftp", nil)
+						}
+					}()
+					srv, _ := sftp.NewServer(c, sftp.WithServerWorkingDirectory(root))
+					go func() { _ = srv.Serve(); c.Close() }()
+				}
+			}()
+		}
+	}()
+	return l.Addr().String(), strings.TrimSpace(string(ssh.MarshalAuthorizedKey(signer.PublicKey())))
+}
+
+func TestSFTP(t *testing.T) {
+	root := t.TempDir()
+	for _, d := range []string{"in", "out"} {
+		_ = os.Mkdir(filepath.Join(root, d), 0o755)
+	}
+	put(t, filepath.Join(root, "in"), "PAGHE_2026_01.csv", []byte(export), time.Minute)
+	addr, key := sftpServer(t, root)
+	cfg := config("sftp://" + addr)
+	cfg.User, cfg.HostKey = "turgon", key
+	raw, _ := json.Marshal(cfg)
+	ctx := context.Background()
+	open := func(secret, hostKey string) connector.Instance {
+		c := cfg
+		c.HostKey = hostKey
+		raw, _ = json.Marshal(c)
+		inst, err := Factory(ctx, compiler.ConnectorConfig{Endpoint: "payroll-sftp", SecretRef: "openbao://payroll/sftp", Config: raw},
+			connector.StaticSecrets{"openbao://payroll/sftp": secret})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return inst
+	}
+
+	c := open("s3cret", key).(*Conn)
+	defer c.Close()
+	for _, r := range c.Check(ctx) {
+		if !r.OK {
+			t.Fatalf("check %s: %s", r.Name, r.Detail)
+		}
+	}
+	evs, err := c.Poll(ctx, "Payroll.Exported", 0, 10)
+	if err != nil || len(evs) != 1 || !strings.Contains(string(evs[0].Payload), `"count":2`) {
+		t.Fatalf("poll: %v %+v", err, evs)
+	}
+	journal := json.RawMessage(`{"batch":"B1","lines":[{"account":"6410","debit":1}]}`)
+	res, err := c.Commit(ctx, "write-journal", "k", journal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again, err := c.Commit(ctx, "write-journal", "k", journal); err != nil || string(again) != string(res) {
+		t.Fatalf("retry over sftp: %s %v", again, err)
+	}
+	if data, _ := os.ReadFile(filepath.Join(root, "out", "B1.csv")); !strings.Contains(string(data), "6410;1;") {
+		t.Fatalf("written: %q", data)
+	}
+
+	// Another server's key, or a wrong password, never gets in.
+	_, other, _ := ed25519.GenerateKey(rand.Reader)
+	os2, _ := ssh.NewSignerFromKey(other)
+	wrongKey := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(os2.PublicKey())))
+	for name, inst := range map[string]connector.Instance{"host key": open("s3cret", wrongKey), "password": open("nope", key)} {
+		rs := inst.(connector.Checker).Check(ctx)
+		if len(rs) != 1 || rs[0].OK {
+			t.Errorf("%s: %+v", name, rs)
+		}
+		inst.Close()
+	}
+}
+
+// A file too large to travel as one run's input is refused by name, with
+// what to do, rather than started and refused by Temporal on every poll.
+func TestLargeFileIsRefusedWithTheReason(t *testing.T) {
+	root := t.TempDir()
+	_ = os.Mkdir(filepath.Join(root, "in"), 0o755)
+	cfg := config(root)
+	cfg.MaxEventBytes = 4096
+	c := New(localStore{root: root}, cfg)
+	var b strings.Builder
+	b.WriteString("conto;descrizione;dare;avere;centro\r\n")
+	for i := 0; i < 200; i++ {
+		b.WriteString("6410;Retribuzione;1,00;;CDC01\r\n")
+	}
+	put(t, filepath.Join(root, "in"), "PAGHE_BIG.csv", []byte(b.String()), time.Minute)
+	_, err := c.Poll(context.Background(), "Payroll.Exported", 0, 10)
+	if !errors.Is(err, ErrBadFile) || !strings.Contains(err.Error(), "PAGHE_BIG.csv holds 200 rows") || !strings.Contains(err.Error(), "split the export") {
+		t.Fatalf("%v", err)
+	}
+	if err := (Config{Location: "/srv", MaxEventBytes: 8 << 20}).validate(); err == nil {
+		t.Fatal("a cap over 4 MiB was accepted")
+	}
+}

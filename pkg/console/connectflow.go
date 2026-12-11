@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -19,6 +20,7 @@ import (
 	"github.com/fduser123-coding/turgon/apis/v1alpha1"
 	"github.com/fduser123-coding/turgon/pkg/catalog"
 	"github.com/fduser123-coding/turgon/pkg/connector"
+	"github.com/fduser123-coding/turgon/pkg/secrets"
 	"github.com/fduser123-coding/turgon/pkg/verifier"
 )
 
@@ -30,10 +32,17 @@ import (
 // they are reviewed, compiled, signed and deployed as any other change;
 // the secret goes to the vault, never into a file.
 
-// SecretStore writes a secret where the worker reads it from.
+// SecretStore creates a secret where the worker reads it from. Create must
+// refuse a reference that already holds a value: the console adds
+// credentials, it never replaces one.
 type SecretStore interface {
-	Store(ctx context.Context, ref, value string) error
+	Create(ctx context.Context, ref, value string) error
 }
+
+// SecretPrefix is the vault path under which the console creates secrets.
+// Give the console's vault role create on <mount>/data/turgon-console/*
+// only.
+const SecretPrefix = "turgon-console/"
 
 // ConnectSystem is a system the console can connect without YAML.
 type ConnectSystem struct {
@@ -307,9 +316,11 @@ func (s *Server) buildConnection(req ConnectRequest, by string) (*built, *apiErr
 		}
 	}
 	if ref != "" {
+		// Secrets the console creates live apart from those a team manages
+		// (SecretPrefix), where the console's vault role may only add.
 		scheme, rest, _ := strings.Cut(ref, "://")
 		key := rest[strings.LastIndexByte(rest, '/')+1:]
-		ref = scheme + "://" + name + "/" + key
+		ref = scheme + "://" + SecretPrefix + name + "/" + key
 	}
 	raw, _ := json.Marshal(tmpl)
 	var c v1alpha1.Connection
@@ -500,7 +511,11 @@ func (s *Server) connectSecret(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 	defer cancel()
-	if err := s.cfg.SecretStore.Store(ctx, b.ref, b.secret); err != nil {
+	if err := s.cfg.SecretStore.Create(ctx, b.ref, b.secret); err != nil {
+		if errors.Is(err, secrets.ErrExists) {
+			writeError(w, http.StatusConflict, "a secret is already stored for "+b.conn.Metadata.Name+": choose another name, or ask an administrator to remove the old one")
+			return
+		}
 		writeError(w, http.StatusBadGateway, "vault: "+err.Error())
 		return
 	}

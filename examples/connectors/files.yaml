@@ -1,0 +1,24 @@
+# File exchange: CSV files in a folder, local or over SFTP. Its entities,
+# events and operations come from each Connection.
+apiVersion: turgon.dev/v1alpha1
+kind: ConnectorManifest
+metadata:
+  name: files
+  version: 1.0.0
+spec:
+  system: "CSV files in a local folder or over SFTP"
+  runtime: native
+  auth:
+    methods: [password, ssh-key]
+    secretRef: openbao://files/default
+  interfaces:
+    read:
+      - kind: file
+    write:
+      - kind: file
+        simulation: render
+    events:
+      - kind: file-poll
+  limits:
+    maxConcurrentCalls: 2
+    requestsPerSecond: 20

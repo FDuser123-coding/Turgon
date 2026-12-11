@@ -1,0 +1,26 @@
+# A payroll run's accounting export (one row per account, amounts in the
+# Italian format 125.000,50) becomes one journal entry. Amounts stay
+# decimal strings ("125000.50"), never floats, so no cent is rounded.
+apiVersion: turgon.dev/v1alpha1
+kind: Mapping
+metadata:
+  name: zucchetti-payroll-to-journal-entry
+  version: 1.0.0
+spec:
+  from: zucchetti-payroll.PayrollExport
+  to: model.JournalEntry
+  fields:
+    - { target: externalReference, expression: "$substringBefore(file, '.')", origin: human, confidence: 1.0 }
+    - { target: postingDate,       expression: "$substring(modified, 0, 10)",  origin: human, confidence: 1.0 }
+    - { target: description,       expression: "'Payroll ' & $substringBefore(file, '.')", origin: human, confidence: 1.0 }
+    - target: lines
+      expression: >-
+        [rows.{
+          "account": $trim(conto),
+          "description": descrizione,
+          "debit": $trim(dare) = '' ? '0' : $replace($replace($trim(dare), '.', ''), ',', '.'),
+          "credit": $trim(avere) = '' ? '0' : $replace($replace($trim(avere), '.', ''), ',', '.'),
+          "costCenter": $trim(centro) = '' ? null : $trim(centro)
+        }]
+      origin: human
+      confidence: 1.0
