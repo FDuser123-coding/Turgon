@@ -19,7 +19,7 @@ dependencies {
     api("org.apache.camel:camel-direct:$camelVersion")
     api("org.apache.camel:camel-core-languages:$camelVersion")
     implementation("io.grpc:grpc-netty-shaded:$grpcVersion")
-    runtimeOnly("org.slf4j:slf4j-simple:2.0.17")
+    runtimeOnly("org.slf4j:slf4j-simple:2.0.20")
     compileOnly("javax.annotation:javax.annotation-api:1.3.2")
     testImplementation("io.grpc:grpc-inprocess:$grpcVersion")
 }
