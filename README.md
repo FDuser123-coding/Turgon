@@ -3246,8 +3246,9 @@ Postgres, envtest and the race detector, `govulncheck`, and a restore drill.
   failing pull request that had not caused it.
 - **Dependabot** (`.github/dependabot.yml`) keeps Go modules, the console's npm packages, the
   connectors' Gradle dependencies, the Splink image's Python packages, the example plugin's
-  crates, the Dockerfiles' base images and the workflows' actions current: once a week, minor and
-  patch updates of an ecosystem in one PR, majors one by one. Turn on *Dependabot security
+  crates, the Dockerfiles' base images and the workflows' actions current: once a month, every
+  update of an ecosystem (majors included) in one PR, so at most seven a month; a red group gets
+  its fixes before it merges (the plugin's always needs `scripts/build-plugins.sh`). Turn on *Dependabot security
   updates* (Settings → Code security) and an advisory in any of them becomes a PR that fixes it
   as soon as it is published, instead of a red check on an unrelated change. The Go toolchain
   itself (the `go` line of `go.mod`) is the nightly `vulncheck`'s.
