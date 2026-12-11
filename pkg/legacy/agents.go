@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"strings"
 
 	"github.com/anthropics/anthropic-sdk-go/v2/option"
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
@@ -36,6 +37,11 @@ type AgentConfig struct {
 	Project  string `json:"project,omitempty"`
 	Location string `json:"location,omitempty"`
 	Region   string `json:"region,omitempty"`
+	// MaxTokens caps each answer's output tokens. Unset: 16000 for Claude
+	// (on the Claude API or Bedrock), the provider's own default for the
+	// others, whose models' caps differ (some Bedrock models refuse more
+	// than they allow).
+	MaxTokens int `json:"maxTokens,omitempty"`
 	// Private says the model runs inside your network (a vLLM or Ollama
 	// server of yours): the console tells operators the sources stay there.
 	// Turgon takes your word for it.
@@ -50,6 +56,12 @@ type AgentInfo struct {
 	// Host is where the sources are sent.
 	Host    string `json:"host"`
 	Private bool   `json:"private"`
+	// Credentials says where the agent's credentials come from (the name
+	// of a variable, never its value).
+	Credentials string `json:"credentials"`
+	// Unavailable says why the agent could not be opened (a key not set,
+	// no cloud credentials): it is listed, but cannot be asked.
+	Unavailable string `json:"unavailable,omitempty"`
 }
 
 // Agent is a configured advisor and what it is.
@@ -125,7 +137,23 @@ func (a AgentConfig) info() (AgentInfo, error) {
 	if u.Scheme == "http" && !a.Private {
 		return AgentInfo{}, errors.New("baseURL is plain http: only a private server may use it (private: true)")
 	}
-	return AgentInfo{Name: a.Name, Provider: a.Provider, Model: a.Model, Host: u.Host, Private: a.Private}, nil
+	return AgentInfo{Name: a.Name, Provider: a.Provider, Model: a.Model, Host: u.Host, Private: a.Private, Credentials: a.credentials()}, nil
+}
+
+// credentials names where the agent's credentials come from.
+func (a AgentConfig) credentials() string {
+	switch {
+	case a.APIKeyEnv != "":
+		return "$" + a.APIKeyEnv
+	case a.Provider == "anthropic":
+		return "$ANTHROPIC_API_KEY or ant auth login"
+	case a.Provider == "vertex":
+		return "Google Cloud application default credentials"
+	case a.Provider == "bedrock":
+		return "the environment's AWS credentials"
+	default:
+		return "none"
+	}
 }
 
 // endpoint is the provider's API address: BaseURL, or its default.
@@ -206,14 +234,17 @@ func (a AgentConfig) Open(ctx context.Context) (Agent, error) {
 		}
 		c := NewClaude(opts...)
 		c.Model = a.Model
+		if a.MaxTokens > 0 {
+			c.MaxTokens = int64(a.MaxTokens)
+		}
 		m = c
 	case "openai":
-		m = &OpenAI{BaseURL: base, Model: a.Model, APIKey: key}
+		m = &OpenAI{BaseURL: base, Model: a.Model, APIKey: key, MaxTokens: a.MaxTokens}
 	case "azure-openai":
 		if key == "" {
 			return Agent{}, fmt.Errorf("agent %s: azure-openai needs apiKeyEnv", a.Name)
 		}
-		o := &OpenAI{BaseURL: a.BaseURL, Model: a.Model, APIKey: key, KeyHeader: "api-key"}
+		o := &OpenAI{BaseURL: a.BaseURL, Model: a.Model, APIKey: key, KeyHeader: "api-key", MaxTokens: a.MaxTokens}
 		if a.APIVersion != "" {
 			o.Query = url.Values{"api-version": {a.APIVersion}}
 		}
@@ -222,13 +253,13 @@ func (a AgentConfig) Open(ctx context.Context) (Agent, error) {
 		if key == "" {
 			return Agent{}, fmt.Errorf("agent %s: gemini needs apiKeyEnv (an AI Studio key)", a.Name)
 		}
-		m = &Gemini{BaseURL: base, Model: a.Model, APIKey: key}
+		m = &Gemini{BaseURL: base, Model: a.Model, APIKey: key, MaxTokens: a.MaxTokens}
 	case "vertex":
 		creds, err := google.FindDefaultCredentials(ctx, "https://www.googleapis.com/auth/cloud-platform")
 		if err != nil {
 			return Agent{}, fmt.Errorf("agent %s: Google Cloud credentials: %w", a.Name, err)
 		}
-		m = &Gemini{BaseURL: base, Model: a.Model, Token: func(context.Context) (string, error) {
+		m = &Gemini{BaseURL: base, Model: a.Model, MaxTokens: a.MaxTokens, Token: func(context.Context) (string, error) {
 			t, err := creds.TokenSource.Token()
 			if err != nil {
 				return "", err
@@ -246,9 +277,33 @@ func (a AgentConfig) Open(ctx context.Context) (Agent, error) {
 				o.BaseEndpoint = &a.BaseURL
 			}
 		})
-		m = &Bedrock{Client: client, Model: a.Model}
+		b := &Bedrock{Client: client, Model: a.Model, MaxTokens: a.MaxTokens}
+		if b.MaxTokens == 0 && strings.Contains(a.Model, "anthropic.") {
+			b.MaxTokens = 16000
+		}
+		m = b
 	}
 	return Agent{AgentInfo: info, Advisor: Advise(m)}, nil
+}
+
+// OpenAgentsListed opens each configured agent; one that cannot be opened
+// (its key is not set, there are no cloud credentials) is listed with why,
+// and no advisor. A configuration error is still an error.
+func OpenAgentsListed(ctx context.Context, cfgs []AgentConfig) ([]Agent, error) {
+	var out []Agent
+	for _, c := range cfgs {
+		info, err := c.info()
+		if err != nil {
+			return nil, fmt.Errorf("agent %s: %w", c.Name, err)
+		}
+		a, err := c.Open(ctx)
+		if err != nil {
+			info.Unavailable = err.Error()
+			a = Agent{AgentInfo: info}
+		}
+		out = append(out, a)
+	}
+	return out, nil
 }
 
 // OpenAgents connects each configured agent.

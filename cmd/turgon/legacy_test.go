@@ -114,3 +114,37 @@ func TestLegacyAgentsFile(t *testing.T) {
 		t.Fatalf("no file: %v", err)
 	}
 }
+
+// check-agents asks each agent about the sample programs and fails if one
+// answers unusably or cannot be opened.
+func TestLegacyCheckAgents(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ResponseFormat struct {
+				JSONSchema struct {
+					Name string `json:"name"`
+				} `json:"json_schema"`
+			} `json:"response_format"`
+		}
+		json.NewDecoder(r.Body).Decode(&req)
+		answer := `{"body": "rec.put(\"RC\", \"00\");", "imports": [], "cases": [], "unclear": []}`
+		if req.ResponseFormat.JSONSchema.Name == "propose_operations" {
+			answer = `{"operations": [{"program": "ORDCRT", "operation": "create-order", "entity": "SalesOrder", "risk": "high", "undo": "", "summary": "",
+				"fields": [{"target": "CUST-NO", "expression": "$number(customerId)", "confidence": 0.9, "rationale": ""}]}]}`
+		}
+		json.NewEncoder(w).Encode(map[string]any{"choices": []any{map[string]any{"finish_reason": "stop", "message": map[string]any{"content": answer}}}})
+	}))
+	defer srv.Close()
+	dir := t.TempDir()
+	agents := filepath.Join(dir, "agents.yaml")
+	os.WriteFile(agents, []byte("agents:\n  - {name: local, provider: openai, model: qwen, private: true, baseURL: '"+srv.URL+"/v1'}\n"+
+		"  - {name: gemini, provider: gemini, model: m, apiKeyEnv: TURGON_TEST_UNSET_KEY}\n"), 0o600)
+	out, err := run(t, "legacy", "check-agents", "--agents", agents, "--agent", "local")
+	if err != nil || !strings.Contains(out, "ok   mappings") || !strings.Contains(out, "ORDCRT: create-order, 1 fields mapped") || !strings.Contains(out, "all 1 agents answered usably") {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	out, err = run(t, "legacy", "check-agents", "--agents", agents)
+	if err == nil || !strings.Contains(err.Error(), "1 of 2 agents failed") || !strings.Contains(out, "FAIL cannot open: agent gemini: TURGON_TEST_UNSET_KEY is not set") {
+		t.Fatalf("%v\n%s", err, out)
+	}
+}

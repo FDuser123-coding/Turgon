@@ -20,6 +20,9 @@ type Bedrock struct {
 	// Model is a model ID or an inference profile, such as
 	// meta.llama3-3-70b-instruct-v1:0.
 	Model string
+	// MaxTokens caps the answer; 0 leaves the model's default (models'
+	// caps differ, and Bedrock refuses a request asking for more).
+	MaxTokens int
 }
 
 func (b *Bedrock) Answer(ctx context.Context, req Request, out any) error {
@@ -34,7 +37,7 @@ func (b *Bedrock) Answer(ctx context.Context, req Request, out any) error {
 			Description: aws.String(req.Description),
 			InputSchema: &types.ToolInputSchemaMemberJson{Value: document.NewLazyDocument(req.Schema)},
 		}}}},
-		InferenceConfig: &types.InferenceConfiguration{MaxTokens: aws.Int32(16000)},
+		InferenceConfig: b.inference(),
 	})
 	if err != nil {
 		return fmt.Errorf("%s: %w", b.Model, err)
@@ -66,4 +69,11 @@ func (b *Bedrock) Answer(ctx context.Context, req Request, out any) error {
 		return nil
 	}
 	return fmt.Errorf("%s answered without calling %s (stop reason %s)", b.Model, req.Name, resp.StopReason)
+}
+
+func (b *Bedrock) inference() *types.InferenceConfiguration {
+	if b.MaxTokens <= 0 {
+		return nil
+	}
+	return &types.InferenceConfiguration{MaxTokens: aws.Int32(int32(b.MaxTokens))}
 }

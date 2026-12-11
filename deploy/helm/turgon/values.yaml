@@ -208,6 +208,25 @@ console:
   # log keeps). Needs prometheusURL. E.g.
   # http://alertmanager-operated.monitoring:9093.
   alertmanagerURL: ""
+  # AI agents the Legacy code page may send uploaded sources to (operators
+  # pick one per analysis; the audit log records where sources went), and
+  # the AI agents page tests and turns them on and off. See
+  # deploy/legacy/agents.yaml for each provider's fields.
+  legacyAgents:
+    # Claude on the Claude API, with ANTHROPIC_API_KEY from existingSecret.
+    claude: false
+    # Agents as in an agents file: name, provider, model, and baseURL,
+    # apiKeyEnv, apiVersion, project, location, region, maxTokens, private.
+    # Never keys: apiKeyEnv names a variable of existingSecret. E.g.
+    #   - { name: local-qwen, provider: openai, model: "qwen2.5-coder:32b",
+    #       baseURL: "http://ollama.ai.svc:11434/v1", private: true }
+    #   - { name: gemini, provider: gemini, model: gemini-2.5-pro, apiKeyEnv: GEMINI_API_KEY }
+    agents: []
+    # Secret whose keys become the console's environment: the agents' API
+    # keys (ANTHROPIC_API_KEY, GEMINI_API_KEY...). Vertex AI and Bedrock use
+    # the pod's cloud identity (Workload Identity, IRSA) instead.
+    existingSecret: ""
+    # With allowAllEgress false, add each agent's host to egressRules.
   service:
     type: ClusterIP
     port: 8080
@@ -363,7 +382,8 @@ networkPolicy:
   # manager (OpenBao, the cloud's endpoint; on GKE also the metadata server,
   # 169.254.169.254:80, which Workload Identity tokens come from), and, for
   # A2A push notifications, the agents' receivers (443), the hosts logic
-  # plugins are granted, and Prometheus if console.prometheusURL is set.
+  # plugins are granted, Prometheus if console.prometheusURL is set, and the
+  # hosts of console.legacyAgents (443, or a private server's port).
   allowAllEgress: true
   egressRules: []
 

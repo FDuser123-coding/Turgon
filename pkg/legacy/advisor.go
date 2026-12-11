@@ -97,14 +97,15 @@ type advisor struct{ m Model }
 // Claude is a Model on the Claude API (ANTHROPIC_API_KEY, or a profile
 // from ant auth login).
 type Claude struct {
-	Client anthropic.Client
-	Model  string
+	Client    anthropic.Client
+	Model     string
+	MaxTokens int64
 }
 
 // NewClaude returns an advisor on Claude Opus 5.5 with the environment's
 // credentials (and options, such as a base URL).
 func NewClaude(opts ...option.RequestOption) *Claude {
-	return &Claude{Client: anthropic.NewClient(opts...), Model: "claude-opus-5-5"}
+	return &Claude{Client: anthropic.NewClient(opts...), Model: "claude-opus-5-5", MaxTokens: 16000}
 }
 
 const system = `You are reviewing legacy source code for an integration platform, Turgon, which calls mainframe and IBM i programs with the records their copybooks describe, and maps them to a canonical model. Your output is a draft a person reviews before anything runs: be precise, and say what you are unsure of rather than guessing.`
@@ -122,7 +123,7 @@ func (c *Claude) Answer(ctx context.Context, req Request, out any) error {
 	t.InputSchema.ExtraFields = map[string]any{"additionalProperties": false}
 	resp, err := c.Client.Messages.New(ctx, anthropic.MessageNewParams{
 		Model:     c.Model,
-		MaxTokens: 16000,
+		MaxTokens: c.MaxTokens,
 		Thinking:  anthropic.ThinkingConfigParamUnion{OfAdaptive: &anthropic.ThinkingConfigAdaptiveParam{}},
 		// Reading legacy logic faithfully is worth thinking about.
 		OutputConfig: anthropic.OutputConfigParam{Effort: anthropic.OutputConfigEffortHigh},

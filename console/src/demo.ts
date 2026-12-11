@@ -1,7 +1,7 @@
 import demoLegacy from "./demo-legacy.json";
 import demoOnboarding from "./demo-onboarding.json";
 import type { CheckResult, OnboardingDraft, OnboardingTemplate } from "./types";
-import type { LegacyAgent, LegacyAnalyzeRequest, LegacyDrafts, LegacyModule, LegacyTranslateRequest } from "./types";
+import type { AgentCheck, AgentList, AgentView, LegacyAgent, LegacyAnalyzeRequest, LegacyDrafts, LegacyModule, LegacyTranslateRequest } from "./types";
 
 // The agents the demo console offers: Claude, a model in the customer's
 // own network (Ollama), and Gemini.
@@ -11,12 +11,11 @@ const demoAgents: LegacyAgent[] = [
   { name: "gemini", provider: "gemini", model: "gemini-2.5-pro", host: "generativelanguage.googleapis.com", private: false },
 ];
 
-function demoAgent(ai: boolean, name?: string): LegacyAgent | null {
-  if (!ai && !name) return null;
-  const a = name ? demoAgents.find((x) => x.name === name) : demoAgents[0];
-  if (!a) throw new Error(`no AI agent ${name} on this console`);
-  return a;
-}
+const demoCredentials: Record<string, string> = {
+  claude: "$ANTHROPIC_API_KEY or ant auth login",
+  "local-qwen": "none",
+  gemini: "$GEMINI_API_KEY",
+};
 import demoIntegrations from "./demo-integrations.json";
 import demoMeta from "./demo-meta.json";
 
@@ -29,6 +28,25 @@ import type { Alerts, Integrations, MetaDetail, MetaOverview, AuditEntry, AuditL
 export function createDemoApi() {
   const now = Date.now();
   const at = (minutesAgo: number) => new Date(now - minutesAgo * 60_000).toISOString();
+
+  // The AI agents page: the three agents, plus one whose AWS credentials are
+  // missing; claude tested an hour ago.
+  const sec = 1_000_000_000;
+  const agents: AgentView[] = [
+    ...demoAgents.map((a) => ({ ...a, credentials: demoCredentials[a.name]!, enabled: true, usable: true })),
+    { name: "bedrock-llama", provider: "bedrock", model: "meta.llama3-3-70b-instruct-v1:0", host: "bedrock-runtime.eu-central-1.amazonaws.com", private: false,
+      credentials: "the environment's AWS credentials", unavailable: "agent bedrock-llama: AWS credentials: no EC2 IMDS role found", enabled: true, usable: false },
+  ];
+  agents[0]!.lastCheck = { agent: "claude", at: at(62), suggest: { ok: true, took: 8.4 * sec, detail: "ORDCRT: create-order, 4 fields mapped" },
+    translate: { ok: true, took: 21.7 * sec, detail: "legacy-pricecalc: 14 lines of Java, 3 test cases" } };
+  const agentList = (): AgentList => ({ agents: structuredClone(agents), canChange: true });
+  const demoAgent = (ai: boolean, name?: string): LegacyAgent | null => {
+    if (!ai && !name) return null;
+    const a = name ? agents.find((x) => x.name === name) : agents.find((x) => x.usable);
+    if (!a) throw new Error(name ? `no AI agent ${name} on this console` : "no AI agent is enabled on this console");
+    if (!a.usable) throw new Error(a.unavailable ? `AI agent ${a.name} cannot be used: ${a.unavailable}` : `AI agent ${a.name} is turned off: ${a.reason}`);
+    return a;
+  };
 
   const recipe = (name: string) => ({ id: `turgon/recipe/${name}`, roles: ["integration-operator"] });
 
@@ -406,7 +424,33 @@ export function createDemoApi() {
         return Promise.reject(new Error("the demo drafts recipes for a second Magento store only: choose Magento store"));
       return delay(drafts[r.recipe]!);
     },
-    legacyInfo: () => delay({ aiAvailable: true, agents: demoAgents }),
+    legacyInfo: () => {
+      const usable = agents.filter((a) => a.usable).map(({ name, provider, model, host, private: p }) => ({ name, provider, model, host, private: p }));
+      return delay({ aiAvailable: usable.length > 0, agents: usable });
+    },
+    agents: () => delay(agentList()),
+    checkAgent: (name: string): Promise<AgentCheck> => {
+      const a = agents.find((x) => x.name === name);
+      if (!a) return Promise.reject(new Error(`no AI agent ${name} on this console`));
+      if (a.unavailable) return Promise.reject(new Error(`${a.name} cannot be opened: ${a.unavailable}`));
+      audit(user.id, "legacy.sent-to-agent", { agent: a.name, provider: a.provider, model: a.model, host: a.host, private: a.private, files: ["ORDCOMM.cpy", "ORDCRT.cbl", "PRICECALC.cbl"], for: "check" }, 0);
+      const r: AgentCheck = a.name === "gemini"
+        ? { agent: a.name, at: new Date().toISOString(), suggest: { ok: true, took: 6.2 * sec, detail: "ORDCRT: create-order, 3 fields mapped" },
+            translate: { ok: false, took: 30 * sec, error: "gemini-2.5-pro ran out of output tokens before finishing translation" } }
+        : { agent: a.name, at: new Date().toISOString(), suggest: { ok: true, took: 5.1 * sec, detail: "ORDCRT: create-order, 4 fields mapped" },
+            translate: { ok: true, took: 17.9 * sec, detail: "legacy-pricecalc: 14 lines of Java, 3 test cases" } };
+      a.lastCheck = r;
+      audit(user.id, "legacy.agent-checked", { agent: a.name, ok: r.suggest.ok && r.translate.ok }, 0);
+      return delay(r);
+    },
+    setAgentState: (r: { agent: string; enabled: boolean; reason: string }): Promise<AgentList> => {
+      const a = agents.find((x) => x.name === r.agent);
+      if (!a) return Promise.reject(new Error(`no AI agent ${r.agent} on this console`));
+      if (!r.enabled && !r.reason.trim()) return Promise.reject(new Error("say why the agent is turned off: operators see it on the AI agents page"));
+      audit(user.id, "legacy.agent-state", { agent: a.name, enabled: r.enabled, reason: r.reason.trim() }, 0);
+      Object.assign(a, { enabled: r.enabled, reason: r.reason.trim(), changedBy: user.id, changedAt: new Date().toISOString(), usable: r.enabled && !a.unavailable });
+      return delay(agentList());
+    },
     // The demo analyzes only its sample sources (pkg/legacy/testdata), with
     // the answer the real console gave for them.
     legacyAnalyze: (r: LegacyAnalyzeRequest): Promise<LegacyDrafts> => {

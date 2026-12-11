@@ -2019,6 +2019,26 @@ turgon legacy serve
   strict JSON schema (a strict tool, `response_format` `json_schema`, Gemini's response schema,
   or a Bedrock tool); mappings it proposes carry origin `ai`, so the verifier queues them for
   review; translations list what they could not follow.
+- **Output tokens**: `maxTokens` caps an agent's answers. Unset, Claude (on the Claude API or
+  Bedrock) gets 16000 and the other providers their own default, since models' caps differ and
+  Bedrock refuses a request asking for more than a model allows; raise it if translations come
+  back cut short.
+- **Before go-live**, `turgon legacy check-agents --agents FILE` (and `--ai` for Claude) asks
+  each agent what Turgon would: to propose the sample program ORDCRT's mappings and to translate
+  the sample PRICECALC. Only Turgon's own samples are sent, with the agents' real credentials.
+  It checks the answers are usable (the program asked about, mappings that compile, a module that
+  can be written) and exits non-zero if an agent fails or cannot be opened.
+- **The AI agents page** in the console lists the agents it was started with: where each sends
+  sources, where its credentials come from, and its last test. An agent whose key is not set is
+  listed as unavailable instead of stopping the console. Operators test an agent (the same check)
+  and turn one off with a reason, kept in Postgres; an agent turned off is neither offered on the
+  Legacy code page nor accepted from the API. Tests and changes are audited
+  (`legacy.agent-checked`, `legacy.agent-state`).
+- **Deploying them**: the Helm chart takes `console.legacyAgents` (`claude`, `agents` as in an
+  agents file, and `existingSecret` with their keys; a key in values is refused), rendered to a
+  ConfigMap the console reads at start. On the appliance, copy
+  `/etc/turgon/legacy-agents.yaml.example`, set `TURGON_LEGACY_AGENTS` and the keys in
+  `turgon.env`.
 - **`turgon legacy serve`** offers `legacy_analyze` and `legacy_translate` to other AI agents,
   which are then the ones reading the programs. Without `--listen` it speaks MCP on stdin and
   stdout, for an agent that starts it as a local tool (calls are audited as the local user, to

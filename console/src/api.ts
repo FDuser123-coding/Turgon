@@ -1,5 +1,5 @@
 import { createDemoApi } from "./demo";
-import type { CheckResult, OnboardingDraft, OnboardingTemplate, LegacyAnalyzeRequest, LegacyDrafts, LegacyModule, Alerts, AuditLog, CatalogReport, HeldRequest, LinkResult, MetaDetail, MetaOverview, RunDetail, RunSummary, StewardItem, Sweep, User, Integrations, LegacyInfo, LegacyTranslateRequest } from "./types";
+import type { CheckResult, OnboardingDraft, OnboardingTemplate, LegacyAnalyzeRequest, LegacyDrafts, LegacyModule, Alerts, AuditLog, CatalogReport, HeldRequest, LinkResult, MetaDetail, MetaOverview, RunDetail, RunSummary, StewardItem, Sweep, User, Integrations, LegacyInfo, LegacyTranslateRequest, AgentList, AgentCheck } from "./types";
 
 export class ApiError extends Error {
   constructor(
@@ -108,6 +108,19 @@ const liveApi = {
     }),
   legacyTranslate: (r: LegacyTranslateRequest) =>
     request<LegacyModule>("/api/legacy/translate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(r),
+    }),
+  agents: () => request<AgentList>("/api/legacy/agents"),
+  checkAgent: (agent: string) =>
+    request<AgentCheck>("/api/legacy/agents/check", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ agent }),
+    }),
+  setAgentState: (r: { agent: string; enabled: boolean; reason: string }) =>
+    request<AgentList>("/api/legacy/agents/state", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(r),

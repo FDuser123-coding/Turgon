@@ -1,0 +1,9 @@
+# CI renders the chart with these: the console's AI agents for legacy code.
+console:
+  legacyAgents:
+    claude: true
+    existingSecret: turgon-legacy-agents
+    agents:
+      - { name: local-qwen, provider: openai, model: "qwen2.5-coder:32b", baseURL: "http://ollama.ai.svc:11434/v1", private: true }
+      - { name: gemini, provider: gemini, model: gemini-2.5-pro, apiKeyEnv: GEMINI_API_KEY, maxTokens: 32000 }
+      - { name: bedrock-llama, provider: bedrock, model: "meta.llama3-3-70b-instruct-v1:0", region: eu-central-1, maxTokens: 2048 }

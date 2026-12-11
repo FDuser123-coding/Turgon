@@ -103,6 +103,7 @@ func consoleCmd() *cobra.Command {
 				cfg.Retry = runs
 				cfg.Ledger, cfg.Waker = pgstore.New(pool), runs
 				cfg.Sweeps = pgstore.New(pool)
+				cfg.AgentStates = pgstore.New(pool).Agents()
 			}
 			for _, a := range auditLogs {
 				if a != "postgres" {
@@ -162,10 +163,16 @@ func consoleCmd() *cobra.Command {
 				}
 				agentCfgs = append(agentCfgs, more...)
 			}
-			if cfg.LegacyAgents, err = legacy.OpenAgents(cmd.Context(), agentCfgs); err != nil {
+			// An agent whose key is not set is listed as unavailable on the AI
+			// agents page rather than stopping the console.
+			if cfg.LegacyAgents, err = legacy.OpenAgentsListed(cmd.Context(), agentCfgs); err != nil {
 				return err
 			}
 			for _, a := range cfg.LegacyAgents {
+				if a.Unavailable != "" {
+					fmt.Fprintf(cmd.ErrOrStderr(), "legacy code agent %s: unavailable: %s\n", a.Name, a.Unavailable)
+					continue
+				}
 				fmt.Fprintf(cmd.ErrOrStderr(), "legacy code agent %s: %s %s at %s\n", a.Name, a.Provider, a.Model, a.Host)
 			}
 			s := console.New(cfg)

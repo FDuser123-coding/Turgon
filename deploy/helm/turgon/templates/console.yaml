@@ -9,6 +9,26 @@
 {{- if not (hasPrefix "https://" $auth.oidc.url) }}{{ fail "console.auth.oidc.url must be https" }}{{ end }}
 {{- end }}
 {{- if not $auth.approverGroup }}{{ fail "console.auth.approverGroup is required" }}{{ end }}
+{{- $la := .Values.console.legacyAgents }}
+{{- range $a := $la.agents }}
+{{- range $k := list "apiKey" "key" "token" "secret" "password" }}
+{{- if hasKey $a $k }}{{ fail (printf "console.legacyAgents.agents: %s has %s: keys go in existingSecret, named by apiKeyEnv" ($a.name | default "an agent") $k) }}{{ end }}
+{{- end }}
+{{- end }}
+{{- if $la.agents }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "turgon.fullname" . }}-legacy-agents
+  labels:
+    {{- include "turgon.labels" . | nindent 4 }}
+    app.kubernetes.io/component: console
+data:
+  agents.yaml: |
+    agents:
+      {{- toYaml $la.agents | nindent 6 }}
+---
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -28,6 +48,11 @@ spec:
         {{- include "turgon.selector" . | nindent 8 }}
         {{- include "turgon.identityLabels" . | nindent 8 }}
         app.kubernetes.io/component: console
+      {{- if $la.agents }}
+      annotations:
+        # A changed agents list restarts the console, which reads it at start.
+        checksum/legacy-agents: {{ toYaml $la.agents | sha256sum }}
+      {{- end }}
     spec:
       {{- include "turgon.podSettings" . | nindent 6 }}
       containers:
@@ -71,15 +96,27 @@ spec:
             {{- with .Values.console.alertmanagerURL }}
             - --alertmanager-url={{ . }}
             {{- end }}
+            {{- if $la.claude }}
+            - --legacy-ai
+            {{- end }}
+            {{- if $la.agents }}
+            - --legacy-agents=/etc/turgon/legacy-agents/agents.yaml
+            {{- end }}
           env:
             {{- include "turgon.commonEnv" . | nindent 12 }}
             # --alerts-namespace: the alerts of this installation only.
             - name: POD_NAMESPACE
               valueFrom: { fieldRef: { fieldPath: metadata.namespace } }
-          {{- if eq $auth.mode "oidc" }}
+          {{- if or (eq $auth.mode "oidc") $la.existingSecret }}
           envFrom:
+            {{- if eq $auth.mode "oidc" }}
             - secretRef:
                 name: {{ $auth.oidc.existingSecret }}
+            {{- end }}
+            {{- with $la.existingSecret }}
+            - secretRef:
+                name: {{ . }}
+            {{- end }}
           {{- end }}
           ports:
             - name: http
@@ -102,14 +139,23 @@ spec:
             {{- if .Values.console.catalogConfigMap }}
             - { name: catalog, mountPath: /catalog, readOnly: true }
             {{- end }}
+            {{- if $la.agents }}
+            - { name: legacy-agents, mountPath: /etc/turgon/legacy-agents, readOnly: true }
+            {{- end }}
       volumes:
         {{- include "turgon.sharedVolumes" . | nindent 8 }}
+        # Uploaded legacy sources are analyzed from here (up to 8 MB each).
         - name: tmp
-          emptyDir: { sizeLimit: 16Mi }
+          emptyDir: { sizeLimit: 64Mi }
         {{- if .Values.console.catalogConfigMap }}
         - name: catalog
           configMap:
             name: {{ .Values.console.catalogConfigMap }}
+        {{- end }}
+        {{- if $la.agents }}
+        - name: legacy-agents
+          configMap:
+            name: {{ include "turgon.fullname" . }}-legacy-agents
         {{- end }}
 ---
 apiVersion: v1

@@ -276,12 +276,18 @@ def match(model: EntityModel, attributes: dict, limit: int = 3) -> list[dict]:
         warnings.simplefilter("ignore")
         linker = model.linker
         new = linker.turgon_db.register(pd.DataFrame([row]))
+        scored = None
         try:
-            res = linker.inference.predict_between(
+            scored = linker.inference.predict_between(
                 new, linker.turgon_records, link_type="link_only",
                 blocking_rules_to_generate_predictions=_blocking(present), threshold_match_weight=-30,
-            ).as_pandas_dataframe()
+            )
+            res = scored.as_pandas_dataframe()
         finally:
+            # Both tables are this request's: kept, they would pile up in
+            # the model's in-memory database until it retrains.
+            if scored is not None:
+                scored.drop_table_from_database_and_remove_from_cache()
             new.drop_table_from_database_and_remove_from_cache(force_non_splink_table=True)
     best: dict[str, dict] = {}
     for _, r in res.iterrows():

@@ -27,12 +27,15 @@ type OpenAI struct {
 	KeyHeader string
 	// Query is added to every request's URL (api-version on Azure's older
 	// deployment URLs).
-	Query  url.Values
-	Client *http.Client
+	Query url.Values
+	// MaxTokens caps the answer (max_completion_tokens); 0 leaves the
+	// server's default.
+	MaxTokens int
+	Client    *http.Client
 }
 
 func (o *OpenAI) Answer(ctx context.Context, req Request, out any) error {
-	body, _ := json.Marshal(map[string]any{
+	payload := map[string]any{
 		"model": o.Model,
 		"messages": []map[string]string{
 			{"role": "system", "content": req.System},
@@ -41,7 +44,11 @@ func (o *OpenAI) Answer(ctx context.Context, req Request, out any) error {
 		"response_format": map[string]any{"type": "json_schema", "json_schema": map[string]any{
 			"name": req.Name, "description": req.Description, "strict": true, "schema": req.Schema,
 		}},
-	})
+	}
+	if o.MaxTokens > 0 {
+		payload["max_completion_tokens"] = o.MaxTokens
+	}
+	body, _ := json.Marshal(payload)
 	u := strings.TrimRight(o.BaseURL, "/") + "/chat/completions"
 	if len(o.Query) > 0 {
 		u += "?" + o.Query.Encode()

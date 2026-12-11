@@ -89,6 +89,21 @@ class MatchTest(unittest.TestCase):
         self.assertEqual(got[0]["master"], "M4")
         self.assertTrue(set(got[0]["reasons"]) & {"same name", "similar name"})
 
+    def test_matching_leaves_no_tables_behind(self):
+        # Each match registers the record and scores it: both tables go
+        # once it is answered, or they would pile up until the model retrains.
+        con = self.model.linker.turgon_db.duckdb_con
+        def tables():
+            cur = con.cursor()  # its own cursor: the model's connection keeps no open result
+            try:
+                return cur.execute("SELECT count(*) FROM duckdb_tables()").fetchall()[0][0]
+            finally:
+                cur.close()
+        before = tables()
+        for _ in range(5):
+            ts.match(self.model, {"name": "linus torvald"})
+        self.assertEqual(tables(), before)
+
     def test_nothing_in_common(self):
         self.assertEqual(ts.match(self.model, {"email": "nobody@nowhere.example"}), [])
         self.assertEqual(ts.match(self.model, {"phone": "123"}), [])

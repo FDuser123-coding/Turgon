@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/spf13/cobra"
@@ -87,7 +88,7 @@ func legacyCmd() *cobra.Command {
 			"and nothing is deployed. legacy serve offers the same tools to other AI agents\n" +
 			"over MCP and A2A.",
 	}
-	cmd.AddCommand(legacyAnalyzeCmd(), legacyTranslateCmd(), legacyServeCmd())
+	cmd.AddCommand(legacyAnalyzeCmd(), legacyTranslateCmd(), legacyServeCmd(), legacyCheckAgentsCmd())
 	return cmd
 }
 
@@ -296,5 +297,86 @@ func legacyServeCmd() *cobra.Command {
 	cmd.Flags().StringVar(&devUser, "dev-user", os.Getenv("USER"), "user the dev agent acts for")
 	cmd.Flags().StringVar(&a2aURL, "a2a-url", "", "public URL of the A2A endpoint, for the agent card (default: from the request)")
 	cmd.Flags().StringVar(&auditPath, "audit-log", "turgon-legacy-audit.jsonl", "file the calls are audited to (JSON lines)")
+	return cmd
+}
+
+func legacyCheckAgentsCmd() *cobra.Command {
+	var file, only string
+	var withClaude bool
+	cmd := &cobra.Command{
+		Use:   "check-agents",
+		Short: "Ask each configured AI agent about Turgon's sample programs, to check it works before go-live",
+		Long: "Ask each agent of --agents (and Claude with --ai) what turgon legacy would ask\n" +
+			"it: to propose the sample program ORDCRT's operation and mappings, and to\n" +
+			"translate the sample PRICECALC. The sources sent are Turgon's own samples,\n" +
+			"never yours; the calls use the agents' real credentials and cost a few cents\n" +
+			"each. It checks the answers are usable (the program asked about, mappings\n" +
+			"that compile, a module that can be written), not that they are right.\n" +
+			"Exits non-zero if an agent fails.",
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			var cfgs []legacy.AgentConfig
+			if withClaude {
+				cfgs = append(cfgs, legacy.ClaudeAgent())
+			}
+			if file != "" {
+				more, err := legacy.LoadAgents(file)
+				if err != nil {
+					return err
+				}
+				cfgs = append(cfgs, more...)
+			}
+			if only != "" {
+				var picked []legacy.AgentConfig
+				for _, c := range cfgs {
+					if c.Name == only {
+						picked = append(picked, c)
+					}
+				}
+				if len(picked) == 0 {
+					return fmt.Errorf("no agent %s to check", only)
+				}
+				cfgs = picked
+			}
+			if len(cfgs) == 0 {
+				return errors.New("nothing to check: give --agents FILE, or --ai for Claude")
+			}
+			agents, err := legacy.OpenAgentsListed(cmd.Context(), cfgs)
+			if err != nil {
+				return err
+			}
+			out := cmd.OutOrStdout()
+			failed := 0
+			for _, a := range agents {
+				fmt.Fprintf(out, "%s (%s %s at %s)\n", a.Name, a.Provider, a.Model, a.Host)
+				if a.Advisor == nil {
+					fmt.Fprintf(out, "  FAIL cannot open: %s\n", a.Unavailable)
+					failed++
+					continue
+				}
+				r := legacy.Check(cmd.Context(), a)
+				for _, s := range []struct {
+					name string
+					step legacy.Step
+				}{{"mappings ", r.Suggest}, {"translate", r.Translate}} {
+					if s.step.OK {
+						fmt.Fprintf(out, "  ok   %s %6s  %s\n", s.name, s.step.Took.Round(100*time.Millisecond), s.step.Detail)
+					} else {
+						fmt.Fprintf(out, "  FAIL %s %6s  %s\n", s.name, s.step.Took.Round(100*time.Millisecond), s.step.Error)
+					}
+				}
+				if !r.OK() {
+					failed++
+				}
+			}
+			if failed > 0 {
+				return fmt.Errorf("%d of %d agents failed", failed, len(agents))
+			}
+			fmt.Fprintf(out, "all %d agents answered usably\n", len(agents))
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&file, "agents", os.Getenv("TURGON_LEGACY_AGENTS"), "agents file to check")
+	cmd.Flags().StringVar(&only, "agent", "", "check only this agent")
+	cmd.Flags().BoolVar(&withClaude, "ai", false, "check Claude (ANTHROPIC_API_KEY or ant auth login) too")
 	return cmd
 }
