@@ -136,14 +136,33 @@ export function Connect({ user }: { user: User }) {
             </label>
             <label className="grow">
               <span className="muted small">Secret ({tpl.secretRef ?? "the connection's"}), used for the test only, never stored</span>
-              <input type="password" autoComplete="off" value={secret} onChange={(e) => setSecret(e.target.value)} placeholder="API token, or user:password" />
+              <input
+                type="password"
+                autoComplete="off"
+                value={secret}
+                onChange={(e) => {
+                  setSecret(e.target.value);
+                  setResults(null); // a test of other credentials says nothing of these
+                }}
+                placeholder="API token, or user:password"
+              />
             </label>
           </div>
           <label className="stack">
             <span className="muted small">
               Settings, from <span className="mono">{tpl.name}</span>: set the URL or host and anything specific to your system
             </span>
-            <textarea className="mono yaml-edit" rows={18} spellCheck={false} value={yaml} onChange={(e) => setYaml(e.target.value)} />
+            <textarea
+              className="mono yaml-edit"
+              rows={18}
+              spellCheck={false}
+              value={yaml}
+              onChange={(e) => {
+                setYaml(e.target.value);
+                setResults(null);
+                setDraft(null);
+              }}
+            />
           </label>
           <div className="actions">
             <button className="btn btn-ok" type="button" onClick={() => setStep(2)}>
