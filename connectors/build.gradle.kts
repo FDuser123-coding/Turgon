@@ -1,6 +1,6 @@
 plugins {
     java
-    id("com.google.protobuf") version "0.9.5" apply false
+    id("com.google.protobuf") version "0.10.1" apply false
 }
 
 allprojects {
