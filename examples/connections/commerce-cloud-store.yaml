@@ -20,6 +20,15 @@ spec:
   operations:
     - { name: add-order-note, entity: Order, direction: write, interface: rest-api, risk: low, compensation: delete-order-note }
     - { name: delete-order-note, entity: Order, direction: write, interface: rest-api, risk: low }
+  form:
+    title: Salesforce Commerce Cloud
+    group: store
+    fields:
+      - { path: baseURL, label: Data API address }
+    secret:
+      - { path: clientId, label: API client ID }
+      - { path: clientSecret, label: API client secret, hidden: true }
+    grants: ["Read orders", "Add notes to orders"]
   config:
     baseURL: https://acme.dx.commercecloud.salesforce.com/s/-/dw/data/v24_5/sites/RefArch
     auth:

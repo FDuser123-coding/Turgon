@@ -236,7 +236,7 @@ final class %[6]sProgram {
         // %s
         expect(%s, %s);
     }
-`, i+1, strings.ReplaceAll(c.Name, "\n", " "), javaString(string(in)), javaString(string(exp)))
+`, i+1, lineComment(c.Name), javaString(string(in)), javaString(string(exp)))
 	}
 	put(testDir+class+"ProgramTest.java", fmt.Sprintf(`package %[1]s;
 
@@ -364,6 +364,13 @@ func commentBlock(s string) string {
 		b.WriteString(" * " + line + "\n")
 	}
 	return b.String()
+}
+
+// lineComment makes s safe in a Java line comment: on one line (Java
+// also ends a line at \r) and without unicode escapes, which Java reads
+// before comments.
+func lineComment(s string) string {
+	return strings.NewReplacer("\r\n", " ", "\n", " ", "\r", " ", `\u`, `\ u`).Replace(s)
 }
 
 // javaString quotes s as a Java string literal.

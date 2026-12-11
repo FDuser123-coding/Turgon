@@ -1,6 +1,8 @@
 import demoLegacy from "./demo-legacy.json";
 import demoOnboarding from "./demo-onboarding.json";
-import type { CheckResult, OnboardingDraft, OnboardingTemplate } from "./types";
+import demoConnect from "./demo-connect.json";
+import { slugOf } from "./connect";
+import type { CheckResult, ConnectPlan, ConnectRequest, ConnectSystem, ConnectSystems, ConnectTurnedOn, OnboardingDraft, OnboardingTemplate } from "./types";
 import type { AgentCheck, AgentList, AgentView, LegacyAgent, LegacyAnalyzeRequest, LegacyDrafts, LegacyModule, LegacyTranslateRequest } from "./types";
 
 // The agents the demo console offers: Claude, a model in the customer's
@@ -396,7 +398,96 @@ export function createDemoApi() {
     ],
   };
 
+  // Connect a system: the systems and plans are what the real console
+  // answers for the example catalog (TestConnectDemoData), drafted for a
+  // system called "Zzdemo"; the name a person types takes its place.
+  const connect = demoConnect as unknown as { systems: ConnectSystem[]; plans: Record<string, Record<string, ConnectPlan>> };
+  const taken = new Set((demoOnboarding.templates as { name: string }[]).map((t) => t.name));
+  const connected = new Set<string>();
+  function demoBuild(r: ConnectRequest): { sys: ConnectSystem; name: string; ref: string } {
+    const sys = connect.systems.find((x) => x.template === r.template);
+    if (!sys) throw new Error(`"${r.template}" is not a system the console can connect`);
+    const title = (r.title ?? "").trim();
+    if (!title || title.length > 80) throw new Error("give the system a name of up to 80 characters");
+    const name = slugOf(title);
+    if (!name) throw new Error("give the system a name with letters or digits");
+    if (taken.has(name) || connected.has(name)) throw new Error(`a system called ${name} is already connected: choose another name`);
+    for (const f of sys.fields) {
+      const v = (r.values?.[f.key] ?? "").trim();
+      if (!v) throw new Error(`fill in ${f.label}`);
+      if (f.example?.startsWith("http") && !/^https?:\/\/[^/@\s]+/.test(v)) throw new Error(`${f.label} must be an address such as ${f.example}`);
+    }
+    for (const f of sys.secret) if (!r.secret?.[f.key]) throw new Error(`fill in ${f.label}`);
+    return { sys, name, ref: `openbao://${name}/secret` };
+  }
+  const fail = (e: unknown) => Promise.reject(e instanceof Error ? e : new Error(String(e)));
+
   return {
+    // The demo checks every system (it calls none).
+    connectSystems: (): Promise<ConnectSystems> =>
+      delay({ systems: connect.systems.map((x) => ({ ...x, checkable: true })), checks: true, storeSecrets: true, catalogRepo: true }),
+    // The demo calls no system: a filled-in form passes, except a password
+    // of "wrong", which shows what a failed sign-in looks like.
+    connectCheck: (r: ConnectRequest) => {
+      try {
+        const { sys, name } = demoBuild(r);
+        audit(user.id, "connect.checked", { connection: name, connector: sys.template }, 0);
+        const wrong = Object.values(r.secret ?? {}).includes("wrong");
+        const host = (() => {
+          try {
+            return new URL(Object.values(r.values ?? {})[0] ?? "").host;
+          } catch {
+            return sys.title;
+          }
+        })();
+        const results: CheckResult[] = [
+          { name: `reach ${host}`, ok: true, detail: "answered in 140 ms, with a valid certificate (demo: no system is called)" },
+          wrong
+            ? { name: "credentials", ok: false, detail: "the system refused the sign-in (401)", fix: "check the user and password; the user must be allowed to use the API" }
+            : { name: "credentials", ok: true, detail: "signed in" },
+        ];
+        return delay({ connection: name, ok: !wrong, results });
+      } catch (e) {
+        return fail(e);
+      }
+    },
+    connectSecret: (r: ConnectRequest) => {
+      try {
+        const { name, ref } = demoBuild(r);
+        audit(user.id, "connect.secret.stored", { connection: name, ref }, 0);
+        return delay({ connection: name, ref });
+      } catch (e) {
+        return fail(e);
+      }
+    },
+    connectPlan: (r: ConnectRequest) => {
+      try {
+        const { sys, name, ref } = demoBuild(r);
+        if (!r.recipes?.length) throw new Error("pick between one and ten flows");
+        const plans = r.recipes.map((rc) => {
+          const p = connect.plans[sys.template]?.[rc];
+          if (!p) throw new Error(`no recipe ${rc} in the catalog`);
+          const out = JSON.parse(JSON.stringify(p).replaceAll("zzdemo", name)) as ConnectPlan;
+          if (r.approve === false) out.writes = out.writes.map((w) => ({ ...w, approval: "policy" }));
+          return out;
+        });
+        return delay({ connection: name, secretRef: ref, plans });
+      } catch (e) {
+        return fail(e);
+      }
+    },
+    // The demo opens no pull request: it says which branch it would push.
+    connectTurnOn: (r: ConnectRequest): Promise<ConnectTurnedOn> => {
+      try {
+        const { name } = demoBuild(r);
+        const recipes = (r.recipes ?? []).map((x) => x.replace(r.template, name));
+        connected.add(name);
+        audit(user.id, "connect.proposed", { connection: name, recipes, repo: "acme/turgon-catalog" }, 0);
+        return delay({ connection: name, branch: `turgon/connect-${name}-${Math.floor(Date.now() / 1000)}`, files: 1 + 2 * recipes.length });
+      } catch (e) {
+        return fail(e);
+      }
+    },
     onboardingTemplates: () =>
       delay({ ...(demoOnboarding as unknown as { templates: OnboardingTemplate[]; checks: boolean }), catalogRepo: "acme/turgon-catalog" }),
     // The demo opens no pull request: it says which branch it would push.

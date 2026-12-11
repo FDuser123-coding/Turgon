@@ -39,6 +39,10 @@ import (
 // tool handlers. Any value a client sends is removed first.
 const identityHeader = "X-Turgon-Identity"
 
+// maxRequestBody bounds what one request may send, MCP or A2A: the MCP
+// SDK's own default, which the A2A JSON-RPC handler does not apply.
+const maxRequestBody = mcp.DefaultMaxRequestBodyBytes
+
 // Options assemble a server.
 type Options struct {
 	Registry connector.Registry
@@ -287,6 +291,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		http.Error(w, "agents reach Turgon through the agent gateway", http.StatusUnauthorized)
 		return
+	}
+	if r.Body != nil {
+		r.Body = http.MaxBytesReader(w, r.Body, maxRequestBody)
 	}
 	if r.URL.Path == a2aPath || strings.HasPrefix(r.URL.Path, a2aPath+"/") {
 		s.a2a.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), identityKey{}, id)))

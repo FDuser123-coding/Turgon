@@ -147,47 +147,64 @@ func recipeEndpoints(rc *v1alpha1.Recipe) []string {
 	return out
 }
 
+// apiError is a failure with the HTTP status to answer it with.
+type apiError struct {
+	status int
+	msg    string
+}
+
+func (e *apiError) Error() string { return e.msg }
+
+func errorf(status int, format string, args ...any) *apiError {
+	return &apiError{status: status, msg: fmt.Sprintf(format, args...)}
+}
+
+func (e *apiError) write(w http.ResponseWriter) { writeError(w, e.status, e.msg) }
+
 // newConnection reads the connection an operator wrote, and the catalog
 // with it added; it answers the request itself when either fails.
 func (s *Server) newConnection(w http.ResponseWriter, text string) (*v1alpha1.Connection, *catalog.Catalog, bool) {
+	c, cat, e := s.parseConnection(text)
+	if e != nil {
+		e.write(w)
+		return nil, nil, false
+	}
+	return c, cat, true
+}
+
+// parseConnection reads a new connection's YAML, and the catalog with it
+// added.
+func (s *Server) parseConnection(text string) (*v1alpha1.Connection, *catalog.Catalog, *apiError) {
 	// The text goes into the catalog pull request as written, so it must
 	// be the one document that was checked: a second one after "---" would
 	// reach the catalog unverified.
 	if n, err := yamlDocuments(text); err != nil || n != 1 {
-		writeError(w, http.StatusBadRequest, "the connection must be exactly one YAML document")
-		return nil, nil, false
+		return nil, nil, errorf(http.StatusBadRequest, "the connection must be exactly one YAML document")
 	}
 	var c v1alpha1.Connection
 	if err := yaml.UnmarshalStrict([]byte(text), &c); err != nil {
-		writeError(w, http.StatusBadRequest, "not a connection: "+err.Error())
-		return nil, nil, false
+		return nil, nil, errorf(http.StatusBadRequest, "not a connection: %v", err)
 	}
 	if c.Kind != "Connection" {
-		writeError(w, http.StatusBadRequest, "kind must be Connection")
-		return nil, nil, false
+		return nil, nil, errorf(http.StatusBadRequest, "kind must be Connection")
 	}
 	if es := c.Validate(); len(es) > 0 {
-		writeError(w, http.StatusBadRequest, es.Error())
-		return nil, nil, false
+		return nil, nil, errorf(http.StatusBadRequest, "%s", es.Error())
 	}
 	if !systemName.MatchString(c.Metadata.Name) {
-		writeError(w, http.StatusBadRequest, "the connection's name must be lower case letters, digits and hyphens")
-		return nil, nil, false
+		return nil, nil, errorf(http.StatusBadRequest, "the connection's name must be lower case letters, digits and hyphens")
 	}
 	cat, err := catalog.Load(s.cfg.Catalogs...)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "catalog: "+err.Error())
-		return nil, nil, false
+		return nil, nil, errorf(http.StatusInternalServerError, "catalog: %v", err)
 	}
 	if _, err := cat.Connection(c.Metadata.Name); err == nil {
-		writeError(w, http.StatusConflict, "the catalog already has a connection "+c.Metadata.Name+": choose another name")
-		return nil, nil, false
+		return nil, nil, errorf(http.StatusConflict, "the catalog already has a connection %s: choose another name", c.Metadata.Name)
 	}
 	if err := cat.Add(&c); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return nil, nil, false
+		return nil, nil, errorf(http.StatusBadRequest, "%v", err)
 	}
-	return &c, cat, true
+	return &c, cat, nil
 }
 
 func (s *Server) onboardingCheck(w http.ResponseWriter, r *http.Request) {
@@ -217,28 +234,36 @@ func (s *Server) onboardingCheck(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	results, e := s.checkConnection(r.Context(), user.ID, "onboarding.checked", c, cat, req.Secret)
+	if e != nil {
+		e.write(w)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"results": results})
+}
+
+// checkConnection tests a new connection against its system with its
+// secret, audited first as action.
+func (s *Server) checkConnection(ctx context.Context, by, action string, c *v1alpha1.Connection, cat *catalog.Catalog, secret string) ([]connector.CheckResult, *apiError) {
 	cfg, err := compiler.ConnectionConfig(cat, c.Metadata.Name)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
+		return nil, errorf(http.StatusBadRequest, "%v", err)
 	}
 	factory, ok := s.cfg.Connectors[cfg.Name]
 	if !ok {
-		writeError(w, http.StatusBadRequest, "the "+cfg.Name+" connector runs in a sidecar this console has no address for: test the connection with turgon check where the worker runs")
-		return
+		return nil, errorf(http.StatusBadRequest, "the %s connector runs in a sidecar this console has no address for: test the connection with turgon check where the worker runs", cfg.Name)
 	}
 	// Recorded before the console calls out, whatever the system answers.
 	// The settings' digest, not the settings: an operator may have pasted a
 	// credential into them.
 	sum := sha256.Sum256(c.Spec.Config)
-	if _, err := s.record(user.ID, "onboarding.checked", map[string]any{"connection": c.Metadata.Name, "connector": c.Spec.Connector, "configSha256": hex.EncodeToString(sum[:])}); err != nil {
-		writeError(w, http.StatusBadGateway, "audit log: "+err.Error())
-		return
+	if _, err := s.record(by, action, map[string]any{"connection": c.Metadata.Name, "connector": c.Spec.Connector, "configSha256": hex.EncodeToString(sum[:])}); err != nil {
+		return nil, errorf(http.StatusBadGateway, "audit log: %v", err)
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	results := []connector.CheckResult{}
-	inst, err := factory(ctx, cfg, connector.StaticSecrets{cfg.SecretRef: req.Secret})
+	inst, err := factory(ctx, cfg, connector.StaticSecrets{cfg.SecretRef: secret})
 	if err != nil {
 		results = append(results, connector.Fail("configure", err.Error(), "check the settings and the secret"))
 	} else {
@@ -249,7 +274,7 @@ func (s *Server) onboardingCheck(w http.ResponseWriter, r *http.Request) {
 			results = append(results, connector.Pass("configure", "the connector accepted the settings; it has no checks of its own"))
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"results": results})
+	return results, nil
 }
 
 func (s *Server) onboardingDraft(w http.ResponseWriter, r *http.Request) {
@@ -281,29 +306,47 @@ type drafted struct {
 	mappings   map[string]string
 	report     *verifier.Report
 	base       string
+	rc         *v1alpha1.Recipe
+	cat        *catalog.Catalog
 }
 
 // draft drafts and verifies a first recipe; it answers the request itself
 // when it fails.
 func (s *Server) draft(w http.ResponseWriter, r *http.Request, req OnboardingDraftRequest, by string) (*drafted, bool) {
-	c, cat, ok := s.newConnection(w, req.YAML)
-	if !ok {
+	d, e := s.draftRecipe(r.Context(), req, by, false)
+	if e != nil {
+		e.write(w)
 		return nil, false
+	}
+	return d, true
+}
+
+// draftRecipe drafts and verifies a first recipe for a new connection;
+// with approve, each of its writes waits for a person.
+func (s *Server) draftRecipe(ctx context.Context, req OnboardingDraftRequest, by string, approve bool) (*drafted, *apiError) {
+	c, cat, e := s.parseConnection(req.YAML)
+	if e != nil {
+		return nil, e
 	}
 	base, err := cat.Recipe(req.Recipe)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "no recipe "+req.Recipe+" in the catalog")
-		return nil, false
+		return nil, errorf(http.StatusBadRequest, "no recipe %s in the catalog", req.Recipe)
 	}
 	uses := false
 	for _, ep := range recipeEndpoints(base) {
 		uses = uses || ep == req.Template
 	}
 	if !uses {
-		writeError(w, http.StatusBadRequest, req.Recipe+" does not use "+req.Template)
-		return nil, false
+		return nil, errorf(http.StatusBadRequest, "%s does not use %s", req.Recipe, req.Template)
 	}
 	rc := draftRecipe(base, req.Template, c.Metadata.Name)
+	if approve {
+		for i := range rc.Spec.Steps {
+			if wr := rc.Spec.Steps[i].Write; wr != nil {
+				wr.Approval = v1alpha1.ApprovalRequired
+			}
+		}
+	}
 	mappings := map[string]string{}
 	copied := map[string]string{} // a mapping's ref: its copy's
 	for i := range rc.Spec.Steps {
@@ -317,42 +360,36 @@ func (s *Server) draft(w http.ResponseWriter, r *http.Request, req OnboardingDra
 		}
 		orig, err := cat.Mapping(ms.Mapping)
 		if err != nil {
-			writeError(w, http.StatusBadRequest, err.Error())
-			return nil, false
+			return nil, errorf(http.StatusBadRequest, "%v", err)
 		}
 		m := draftMapping(orig, req.Template, c.Metadata.Name)
 		if err := cat.Add(m); err != nil {
-			writeError(w, http.StatusBadRequest, err.Error())
-			return nil, false
+			return nil, errorf(http.StatusBadRequest, "%v", err)
 		}
 		copied[ms.Mapping] = m.Metadata.Name + "@" + m.Metadata.Version
 		ms.Mapping = copied[ms.Mapping]
 		body, err := yaml.Marshal(m)
 		if err != nil {
-			writeError(w, http.StatusInternalServerError, err.Error())
-			return nil, false
+			return nil, errorf(http.StatusInternalServerError, "%v", err)
 		}
 		mappings[m.Metadata.Name] = "# Copied in the console from " + orig.Metadata.Name + "@" + orig.Metadata.Version + " to read from " + c.Metadata.Name + ".\n" + string(body)
 	}
 	if err := cat.Add(rc); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return nil, false
+		return nil, errorf(http.StatusBadRequest, "%v", err)
 	}
-	opts, err := s.verifierOptions(r.Context())
+	opts, err := s.verifierOptions(ctx)
 	if err != nil {
-		writeError(w, http.StatusBadGateway, err.Error())
-		return nil, false
+		return nil, errorf(http.StatusBadGateway, "%v", err)
 	}
 	rep := verifier.New(cat, opts).Recipe(rc)
 	body, err := yaml.Marshal(rc)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
-		return nil, false
+		return nil, errorf(http.StatusInternalServerError, "%v", err)
 	}
 	head := "# Drafted in the console from " + base.Metadata.Name + "@" + base.Metadata.Version + " for the connection " +
 		c.Metadata.Name + " (by " + by + "): check its mappings and keys, then add it to the catalog.\n"
 	return &drafted{conn: c, connection: req.YAML, recipeName: rc.Metadata.Name, recipe: head + string(body), mappings: mappings,
-		report: rep, base: base.Metadata.Name + "@" + base.Metadata.Version}, true
+		report: rep, base: base.Metadata.Name + "@" + base.Metadata.Version, rc: rc, cat: cat}, nil
 }
 
 // OnboardingProposeRequest proposes a drafted connection and recipe to

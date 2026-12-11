@@ -25,6 +25,13 @@ spec:
     - { name: create-sales-order, entity: SalesOrder, direction: write, interface: json-2, risk: high, compensation: cancel-sales-order }
     - { name: cancel-sales-order, entity: SalesOrder, direction: write, interface: json-2, risk: high }
     - { name: get-customer, entity: Customer, direction: read, interface: json-2, risk: read }
+  form:
+    title: Odoo
+    group: erp
+    fields:
+      - { path: baseURL, label: Odoo address, hint: "e.g. https://acme.odoo.com" }
+    secretLabel: API key of the integration user
+    grants: ["Read sales orders and customers", "Create quotations"]
   config:
     baseURL: https://acme.odoo.com
     events:

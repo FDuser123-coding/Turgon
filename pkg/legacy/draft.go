@@ -54,7 +54,7 @@ func MakeDraft(f *Findings, s *Suggestions, o DraftOptions) (*Draft, error) {
 			continue
 		}
 		op := opName(p, byProgram)
-		if sg, ok := byProgram[p.Name]; ok && sg.Entity != "" {
+		if sg, ok := byProgram[p.Name]; ok && sg.Entity != "" && entityRE.MatchString(sg.Entity) {
 			entities[sg.Entity] = true
 		}
 		pc := map[string]any{"program": p.Name, "request": Copybook(p.Interface)}
@@ -133,6 +133,9 @@ func MakeDraft(f *Findings, s *Suggestions, o DraftOptions) (*Draft, error) {
 		if entity == "" {
 			entity = "SalesOrder"
 		}
+		if !entityRE.MatchString(entity) {
+			continue // not an entity's name: it would name a file anywhere
+		}
 		name := fmt.Sprintf("%s-to-%s", kebab(entity), strings.ToLower(p.Name))
 		m := v1.Mapping{
 			TypeMeta: v1.TypeMeta{APIVersion: "turgon.dev/v1alpha1", Kind: "Mapping"},
@@ -179,6 +182,9 @@ func (o DraftOptions) defaults() (DraftOptions, error) {
 	if o.Transport != "mq" && o.Transport != "dtaq" {
 		return o, fmt.Errorf("transport must be mq or dtaq, got %q", o.Transport)
 	}
+	if !systemRE.MatchString(o.System) {
+		return o, fmt.Errorf("system %q must be lower case letters, digits and hyphens", o.System)
+	}
 	return o, nil
 }
 
@@ -204,6 +210,17 @@ func leftOut(f *Findings, o DraftOptions) map[string]string {
 	}
 	return left
 }
+
+var (
+	// entityRE is a canonical entity's name (SalesOrder): the advisor's
+	// answer names files and the connection's entities with it.
+	entityRE = regexp.MustCompile(`^[A-Z][A-Za-z0-9]{0,62}$`)
+	// systemRE is a connection's name, which also names its secret.
+	systemRE = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$`)
+)
+
+// ValidEntity is whether s can name a canonical entity (SalesOrder).
+func ValidEntity(s string) bool { return entityRE.MatchString(s) }
 
 var textPicRE = regexp.MustCompile(`^X(?:\((\d+)\))?$|^X+$`)
 

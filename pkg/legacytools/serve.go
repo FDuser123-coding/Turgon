@@ -50,7 +50,7 @@ func Handler(auth agent.Authenticator, version, a2aURL string, opts Options) htt
 		return req.Extra.Header.Get(actorHeader), nil
 	}
 	m := NewMCPServer(version, opts)
-	mcpHTTP := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return m }, &mcp.StreamableHTTPOptions{Stateless: true})
+	mcpHTTP := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return m }, &mcp.StreamableHTTPOptions{Stateless: true, MaxRequestBodyBytes: bodyLimit})
 	a2aHTTP := A2A(a2aBase, a2aURL, version, opts)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/healthz" {

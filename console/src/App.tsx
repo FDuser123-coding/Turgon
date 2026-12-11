@@ -7,6 +7,7 @@ import { Audit } from "./pages/Audit";
 import { Catalog } from "./pages/Catalog";
 import { firstName } from "./format";
 import { Connect } from "./pages/Connect";
+import { ConnectFlow } from "./pages/ConnectFlow";
 import { Integrations } from "./pages/Integrations";
 import { Legacy } from "./pages/Legacy";
 import { Agents } from "./pages/Agents";
@@ -47,7 +48,8 @@ export function App() {
   else if (path === "/catalog") page = <Catalog user={user} />;
   else if (path === "/legacy") page = <Legacy user={user} />;
   else if (path === "/agents") page = <Agents user={user} />;
-  else if (path === "/connect") page = <Connect user={user} />;
+  else if (path === "/connect") page = <ConnectFlow user={user} />;
+  else if (path === "/connect/yaml") page = <Connect user={user} />;
   else if (path === "/metadata") page = <Metadata />;
   else if (path.startsWith("/metadata/")) page = <MetadataDetail endpoint={decodeURIComponent(path.slice("/metadata/".length))} />;
   else page = <p>Not found.</p>;

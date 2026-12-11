@@ -14,13 +14,14 @@ import (
 
 	"github.com/fduser123-coding/turgon/pkg/console"
 	"github.com/fduser123-coding/turgon/pkg/legacy"
+	"github.com/fduser123-coding/turgon/pkg/secrets"
 	"github.com/fduser123-coding/turgon/pkg/store/pgstore"
 )
 
 func consoleCmd() *cobra.Command {
 	var tf temporalFlags
 	var listen, metricsAddr, authMode, devUser, approverGroup, stewardGroup, operatorGroup, viewerGroup, dbURL string
-	var legacyAI, onboardingCheck bool
+	var legacyAI, onboardingCheck, storeSecrets bool
 	var catalogRepo, catalogBase, catalogDir, githubAPI, legacyAgents string
 	var oidcIssuer, oidcClientID, oidcGroupsClaim, publicURL, prometheusURL, alertsNamespace, alertmanagerURL string
 	var oidcScopes []string
@@ -138,6 +139,16 @@ func consoleCmd() *cobra.Command {
 				}
 				cfg.Connectors, cfg.OnboardingChecks = reg, true
 			}
+			if storeSecrets {
+				// Connect a system puts the secret a person types in OpenBao,
+				// where the worker reads it: this console's OpenBao role needs
+				// write on those paths.
+				bao, err := secrets.NewOpenBao(secrets.ConfigFromEnv())
+				if err != nil {
+					return fmt.Errorf("--store-secrets: %w", err)
+				}
+				cfg.SecretStore = bao
+			}
 			if catalogRepo != "" {
 				token := os.Getenv("TURGON_CATALOG_GITHUB_TOKEN")
 				if token == "" || !strings.Contains(catalogRepo, "/") {
@@ -190,6 +201,7 @@ func consoleCmd() *cobra.Command {
 	cmd.Flags().StringVar(&catalogBase, "catalog-repo-base", "main", "the branch those pull requests target")
 	cmd.Flags().StringVar(&catalogDir, "catalog-repo-dir", "", "the catalog's directory in that repository (its connections/, mappings/ and recipes/ are under it), e.g. examples")
 	cmd.Flags().StringVar(&githubAPI, "github-api", "https://api.github.com", "GitHub's REST API; a GitHub Enterprise Server's is https://HOST/api/v3")
+	cmd.Flags().BoolVar(&storeSecrets, "store-secrets", false, "let Connect a system store the secret an operator types in OpenBao or Vault (TURGON_OPENBAO_* settings; audited, never logged); without it the page says where an administrator must put it")
 	cmd.Flags().BoolVar(&onboardingCheck, "onboarding-check", false, "let operators test a new connection from the Connect a system page: the console then calls the system's host itself, from inside your network (sidecar connectors need TURGON_CONNECTORS)")
 	cmd.Flags().BoolVar(&legacyAI, "legacy-ai", false, "let the Legacy code page ask Claude to name operations, draft mappings and translate programs (uploaded sources are sent to the Claude API; credentials from ANTHROPIC_API_KEY or ant auth login)")
 	cmd.Flags().StringVar(&legacyAgents, "legacy-agents", os.Getenv("TURGON_LEGACY_AGENTS"), "agents file: the AI agents the Legacy code page lets operators pick (OpenAI-compatible servers, Gemini, Vertex AI, Bedrock, Claude); the sources go to the one picked, audited first")

@@ -84,6 +84,9 @@ type Config struct {
 	// CatalogRepo, when set, lets onboarding open a pull request with the
 	// drafted connection, mappings and recipe on the catalog's repository.
 	CatalogRepo *CatalogRepo
+	// SecretStore, when set, lets Connect a system put the secret a
+	// person types in the vault (audited; the value is never logged).
+	SecretStore SecretStore
 	// Assets overrides the embedded web app; for tests and development.
 	Assets fs.FS
 }
@@ -138,6 +141,11 @@ func New(cfg Config) *Server {
 	s.mux.HandleFunc("POST /api/onboarding/check", s.onboardingCheck)
 	s.mux.HandleFunc("POST /api/onboarding/draft", s.onboardingDraft)
 	s.mux.HandleFunc("POST /api/onboarding/propose", s.onboardingPropose)
+	s.mux.HandleFunc("GET /api/connect/systems", s.connectSystems)
+	s.mux.HandleFunc("POST /api/connect/check", s.connectCheck)
+	s.mux.HandleFunc("POST /api/connect/secret", s.connectSecret)
+	s.mux.HandleFunc("POST /api/connect/plan", s.connectPlan)
+	s.mux.HandleFunc("POST /api/connect/turn-on", s.connectTurnOn)
 	s.mux.HandleFunc("GET /api/meta", s.metaOverview)
 	s.mux.HandleFunc("GET /api/meta/{endpoint}", s.metaDetail)
 	s.mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {

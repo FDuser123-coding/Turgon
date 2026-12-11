@@ -8,7 +8,10 @@ export default defineConfig({
   forbidOnly: !!process.env.CI,
   retries: 0,
   reporter: "list",
-  use: { baseURL: "http://127.0.0.1:5199", trace: "off" },
+  // An action or assertion that waits longer than this fails by name,
+  // well inside the 30 s a test has.
+  expect: { timeout: 10_000 },
+  use: { baseURL: "http://127.0.0.1:5199", trace: "off", actionTimeout: 10_000, navigationTimeout: 15_000 },
   webServer: {
     command: "npx vite --port 5199 --strictPort --host 127.0.0.1",
     env: { TURGON_CONSOLE_DEMO: "1" },

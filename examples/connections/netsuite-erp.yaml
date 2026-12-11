@@ -30,6 +30,18 @@ spec:
     - { name: create-sales-order, entity: SalesOrder, direction: write, interface: rest-api, risk: high, compensation: delete-sales-order }
     - { name: delete-sales-order, entity: SalesOrder, direction: write, interface: rest-api, risk: high }
     - { name: get-customer, entity: Customer, direction: read, interface: rest-api, risk: read }
+  form:
+    title: Oracle NetSuite
+    group: erp
+    fields:
+      - { path: baseURL, label: SuiteTalk address, hint: "https://<account-id>.suitetalk.api.netsuite.com/services" }
+      - { path: auth.realm, label: Account ID, hint: "As in Setup > Company > Company Information, e.g. 1234567_SB1." }
+    secret:
+      - { path: consumerKey, label: Consumer key }
+      - { path: consumerSecret, label: Consumer secret, hidden: true }
+      - { path: tokenId, label: Token ID }
+      - { path: tokenSecret, label: Token secret, hidden: true }
+    grants: ["Read sales orders and customers", "Create sales orders"]
   config:
     baseURL: https://1234567-sb1.suitetalk.api.netsuite.com/services
     auth: { type: oauth1, realm: 1234567_SB1 }

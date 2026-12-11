@@ -91,7 +91,7 @@ var (
 	fileWriteRE = regexp.MustCompile(`(?i)\b(WRITE|REWRITE|DELETE)\s+[A-Z0-9-]+-REC`)
 	fieldRE     = regexp.MustCompile(`(?i)^\s*(\d{1,2})\s+([A-Z0-9-]+)(.*)$`)
 	picRE       = regexp.MustCompile(`(?i)\bPIC(?:TURE)?\s+(?:IS\s+)?(\S+?)\.?(?:\s|$)`)
-	usageRE     = regexp.MustCompile(`(?i)\b(COMP-3|COMP-5|COMP-4|COMP|BINARY|PACKED-DECIMAL)\b`)
+	usageRE     = regexp.MustCompile(`(?i)\b(COMP(?:UTATIONAL)?(?:-[345])?|BINARY|PACKED-DECIMAL)\b`)
 	occursRE    = regexp.MustCompile(`(?i)\bOCCURS\s+(\d+)`)
 	createRE    = regexp.MustCompile(`(?is)CREATE\s+TABLE\s+([A-Z0-9_."]+)\s*\((.*?)\)\s*;`)
 	rpgEntryRE  = regexp.MustCompile(`(?i)\bdcl-pi\s+([A-Z0-9_#$@]+)|\*ENTRY\s+PLIST`)
@@ -345,6 +345,9 @@ func fields(copybook string) []Field {
 	// The levels of the groups open above the next entry; the record's own
 	// 01 level does not count.
 	var open []int
+	// redefines is the level of a group that REDEFINES another, while its
+	// items are read: they are the same storage again, not more fields.
+	redefines := 0
 	flush := func() {
 		s := strings.TrimSpace(stmt.String())
 		stmt.Reset()
@@ -357,19 +360,29 @@ func fields(copybook string) []Field {
 		for len(open) > 0 && open[len(open)-1] >= level {
 			open = open[:len(open)-1]
 		}
+		if redefines > 0 && level <= redefines {
+			redefines = 0
+		}
+		if redefines > 0 {
+			return
+		}
+		redefining := strings.Contains(strings.ToUpper(m[3]), "REDEFINES")
 		pm := picRE.FindStringSubmatch(m[3])
 		if pm == nil {
 			if level > 1 {
 				open = append(open, level) // a group
+				if redefining {
+					redefines = level
+				}
 			}
 			return
 		}
-		if strings.Contains(strings.ToUpper(m[3]), "REDEFINES") {
+		if redefining {
 			return
 		}
 		f := Field{Name: strings.ToUpper(m[2]), Picture: strings.ToUpper(pm[1]), Top: len(open) == 0}
 		if u := usageRE.FindStringSubmatch(m[3]); u != nil {
-			f.Usage = strings.ToUpper(u[1])
+			f.Usage = strings.Replace(strings.ToUpper(u[1]), "COMPUTATIONAL", "COMP", 1)
 		}
 		if o := occursRE.FindStringSubmatch(m[3]); o != nil {
 			fmt.Sscan(o[1], &f.Occurs)
