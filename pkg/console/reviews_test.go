@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -139,4 +140,25 @@ func findingsText(r *verifier.Report) string {
 		b.WriteString(f.Message + "\n")
 	}
 	return b.String()
+}
+
+type downRecorder struct{}
+
+func (downRecorder) Record(string, string, any) (audit.Entry, error) {
+	return audit.Entry{}, errors.New("audit disk full")
+}
+
+// A decision the audit log could not take is not stored either: every
+// stored review has its audit entry.
+func TestReviewIsNotStoredWithoutItsAudit(t *testing.T) {
+	reviews := &memReviews{}
+	s := New(Config{Runs: newRuns(), Auth: stewardAuth(), Catalogs: []string{reviewCatalog(t)}, Reviews: reviews, Recorder: downRecorder{}})
+	item := shopReport(t, s).ReviewQueue[0]
+	b, _ := json.Marshal(ReviewRequest{Mapping: item.Mapping, Target: item.Target, Expression: linesExpr, Decision: "approved"})
+	if rec := do(t, s, "POST", "/api/reviews", string(b), as("sam@example.com", "turgon-stewards")); rec.Code != 502 {
+		t.Fatalf("with the audit log down: %d %s", rec.Code, rec.Body)
+	}
+	if r := shopReport(t, s); r.Deployable || len(r.ReviewQueue) != 1 {
+		t.Fatalf("a review was stored without its audit entry: deployable %v, queue %+v", r.Deployable, r.ReviewQueue)
+	}
 }

@@ -348,7 +348,7 @@ func linkIDs(in LinkInput) (entity, sourceID, masterID string, err error) {
 
 // CommitWrite runs the guard's second phase.
 func (x *Activities) CommitWrite(ctx context.Context, in CommitInput) (writeguard.Outcome, error) {
-	out, err := x.Guard.Commit(ctx, in.Request, in.Approval)
+	out, err := x.Guard.CommitFor(ctx, in.Request, in.Approval, in.Run)
 	if err != nil && !(errors.Is(err, writeguard.ErrUnconfirmed) && out.Status == writeguard.StatusCommitted) {
 		return out, classify(err)
 	}

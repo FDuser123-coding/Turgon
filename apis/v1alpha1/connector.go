@@ -38,6 +38,9 @@ const (
 	RuntimeScreen    = "screen"
 	RuntimeWasm      = "wasm"
 	RuntimeContainer = "container"
+	// RuntimeCpp connectors are built with the C++ connector SDK
+	// (connectors-cpp) and run in a sidecar, as camel-java ones do.
+	RuntimeCpp = "cpp"
 	// RuntimeNative connectors are built into the Turgon worker. The
 	// prototype's Postgres connector is native; production connectors run
 	// on the worker types above.
@@ -177,7 +180,7 @@ func (c *ConnectorManifest) Validate() FieldErrors {
 	if s.System == "" {
 		es.add("spec.system", "is required")
 	}
-	if !oneOf(s.Runtime, RuntimeCamelJava, RuntimeDebezium, RuntimeFilesEDI, RuntimeScreen, RuntimeWasm, RuntimeContainer, RuntimeNative) {
+	if !oneOf(s.Runtime, RuntimeCamelJava, RuntimeDebezium, RuntimeFilesEDI, RuntimeScreen, RuntimeWasm, RuntimeContainer, RuntimeCpp, RuntimeNative) {
 		es.add("spec.runtime", "unknown runtime %q", s.Runtime)
 	}
 	if len(s.Auth.Methods) == 0 {

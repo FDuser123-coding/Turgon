@@ -292,6 +292,14 @@ func TestRemoteConnector(t *testing.T) {
 	if res, err := inst.Commit(ctx, "create-sales-order", "K1", payload); err != nil || string(res) != `{"salesOrder":"0000001"}` {
 		t.Fatalf("after a restart: %s %v", res, err)
 	}
+	// An export too, though its status arrives only with the stream's
+	// first answer.
+	f.mu.Lock()
+	f.configured = map[string]*pb.ConfigureRequest{}
+	f.mu.Unlock()
+	if n, err := inst.(connector.Exporter).Export(ctx, "customers", func(map[string]string) error { return nil }); err != nil || n != 2 {
+		t.Fatalf("export after a restart: %d %v", n, err)
+	}
 
 	id := got.GetInstance()
 	inst.Close()

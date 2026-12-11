@@ -100,7 +100,9 @@ func TestWonDealsAreSearchedInOrderOfChange(t *testing.T) {
 	if err != nil || strings.Join(dealIDs(evs), ",") != open {
 		t.Fatalf("third poll %v %v", dealIDs(evs), err)
 	}
-	if h.Requests["POST /crm/v3/objects/deals/search"] != 3 {
+	// Four: the first poll's page of one item is all one timestamp, so it
+	// asks again for more, to be sure no other deal shares that timestamp.
+	if h.Requests["POST /crm/v3/objects/deals/search"] != 4 {
 		t.Errorf("requests %v", h.Requests)
 	}
 }

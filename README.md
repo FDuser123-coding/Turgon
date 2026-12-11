@@ -1958,6 +1958,40 @@ JTOpen (jt400) are IBM's to license and are mounted into the sidecar. For tests 
 (`connectors/mainframe-fake`). Recipes: `shopify-store-orders-to-zos-cics` and
 `magento-store-orders-to-ibmi`. Changes to Db2 tables are read by change capture (Debezium).
 
+### C++ connectors: the protocol's server in `connectors-cpp`
+
+Teams whose integration code is C or C++ (a vendor's C API, a mainframe gateway, the SAP NetWeaver
+RFC SDK) write a connector against `connectors-cpp/sdk` instead of Java. The SDK serves the same
+gRPC protocol as the Java one (`proto/turgon/connector/v1/connector.proto`): a connector
+implements `turgon::Connector` and `turgon::Endpoint` (`Commit` is required; `Simulate`, `Confirm`,
+`Read`, `Poll`, `Stream`, `Receive`, `Export`, `Discover` and `Check` are optional) and calls
+`turgon::Serve(connector, turgon::OptionsFromEnv())`.
+
+- **Transport:** a Unix socket by default (`TURGON_CONNECTOR_LISTEN`, mode 0660); TCP only with
+  `TURGON_CONNECTOR_TOKEN`, compared in constant time. SIGTERM drains and stops.
+- **Errors:** connector code throws `Invalid`, `Rejected`, `NotFound`, `Unsupported` or
+  `Unauthenticated`; JSON errors, `std::invalid_argument` and `std::out_of_range` are invalid
+  input too, so the worker does not retry them. Any other exception is transient. Only the SDK
+  answers "not configured", so the worker reconfigures a restarted sidecar and repeats the call.
+- **Numbers:** a JSON number with more than 15 significant digits is refused rather than
+  rounded through a `double`; send such amounts as strings.
+- **Streams:** an event counts as delivered only once the worker acknowledged it.
+
+`connectors-cpp/file-ledger` is the reference connector (`examples/connectors/file-ledger.yaml`,
+runtime `cpp`): `append` writes a JSON line to a ledger file, idempotent by its key; `get` reads
+one; `Appended` events are positioned by line number. Build with CMake (gRPC, protobuf,
+nlohmann-json, OpenSSL and GoogleTest from the distribution):
+
+```sh
+cmake -S connectors-cpp -B connectors-cpp/build -G Ninja && cmake --build connectors-cpp/build
+ctest --test-dir connectors-cpp/build
+TURGON_TEST_CONNECTOR_FILE_LEDGER=$PWD/connectors-cpp/build/turgon-connector-file-ledger \
+  go test ./pkg/connector/remote -run TestCppSidecar
+```
+
+The engine stays Go: its work is waiting on ERPs, Temporal and Postgres, where C++ would add
+risk and no speed. C++ is for connectors, where it reaches code Java and Go cannot.
+
 ### Legacy code: from source to a draft connection, or to a connector
 
 `turgon legacy` reads legacy source and drafts how Turgon connects to it. Everything it writes
@@ -3250,7 +3284,7 @@ Integration tests use a real Postgres when `TURGON_TEST_DATABASE_URL` is set
 ## Continuous integration
 
 `ci` runs on every pull request and on main. Its jobs are `test`, `console`, `chart`,
-`connectors`, `splink`, `appliance`, `licenses` and `plugins`. The `test` job runs Go tests with
+`connectors`, `connectors-cpp`, `splink`, `appliance`, `licenses` and `plugins`. The `test` job runs Go tests with
 Postgres, envtest and the race detector, `govulncheck`, and a restore drill.
 
 - **`ci-ok`** passes only when every other job passed. Make it the one required check on main,
@@ -3295,6 +3329,7 @@ Postgres, envtest and the race detector, `govulncheck`, and a restore drill.
 | `pkg/connector/rest` | §7.1 | Generic HTTP JSON API connector configured per connection: cursor-polled list or search events (ascending, or newest-first paged back to the cursor), also received as signed webhooks (Stripe, Shopify, generic HMAC), reads, templated JSON or form-encoded writes, captured updates with preview, confirmation and restore; bearer, API-key header, basic and OAuth 2.0 client-credentials auth; `shoptest/`, `stripetest/`, `hubspottest/`, `magentotest/`, `sfcctest/` and `navtest/` fake the Shopify Admin, Stripe, HubSpot CRM, Magento, Commerce Cloud and Dynamics NAV APIs |
 | `pkg/connector/remote`, `proto/` | §7.1 | The connector protocol (gRPC) and its Go client: connectors running in a sidecar, configured per endpoint with resolved secrets, reconfigured after a sidecar restart |
 | `connectors/` | §7.1 | Camel/Java connectors: `sdk` (the protocol's server, Camel routes per operation), `sap-ecc` (BAPIs over RFC through SAP JCo), `sap-ecc-fake` (an in-memory ECC), `powerbi-export` (Power BI push datasets as an Entra service principal), `powerbi-fake` (a fake Entra and Power BI), `shopify` (the GraphQL Admin API), `shopify-fake` (a fake store), `stripe` (invoices and paid-invoice events), `stripe-fake` (a fake account), `dynamics-ax` (AX 2012 through AIF SOAP), `dynamics-ax-fake`, `mainframe` (CICS, IMS and IBM i programs with copybook records, over MQ or data queues), `mainframe-fake`, `legacy-pricecalc` (a module `turgon legacy translate` writes) |
+| `connectors-cpp/` | §7.1 | C++ connectors: `sdk` (the protocol's server for C++), `file-ledger` (the reference connector) |
 | `pkg/legacy` | §7.1, §7.4 | `turgon legacy`: reads COBOL, copybooks, SQL DDL and RPG; drafts mainframe connections, mappings (origin `ai`, from an AI agent: Claude, OpenAI-compatible, Gemini, Vertex AI, Bedrock) and a report; translates programs into Java connector modules for review |
 | `pkg/legacytools` | §7.4 | `turgon legacy serve`: the legacy tools for other AI agents, over MCP (stdio or HTTP) and A2A |
 | `pkg/connector/salesforce` | §7.1, §13 | Native Salesforce connector: OAuth JWT bearer or client credentials, SOQL polling on `SystemModstamp`, updates that record previous values, restore for compensation; `sftest/` is a fake org for tests |

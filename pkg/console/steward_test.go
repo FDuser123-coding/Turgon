@@ -151,3 +151,16 @@ func TestStewardNeedsTheStateDatabase(t *testing.T) {
 		t.Fatalf("%d %s", rec.Code, rec.Body)
 	}
 }
+
+// A link the audit log could not take is not written either.
+func TestStewardLinkIsNotWrittenWithoutItsAudit(t *testing.T) {
+	steward, xref := unresolvedRuns(), fakeXref{}
+	s := New(Config{Runs: newRuns(), Auth: stewardAuth(), Steward: steward, Xref: xref, Recorder: downRecorder{}})
+	link := `{"entity":"Customer","system":"shopify-store","ref":"nobody@example.com","master":"C-100","note":"same company"}`
+	if rec := do(t, s, "POST", "/api/steward/links", link, as("sam@example.com", "turgon-stewards")); rec.Code != http.StatusBadGateway {
+		t.Fatalf("with the audit log down: %d %s", rec.Code, rec.Body)
+	}
+	if len(xref) != 0 || len(steward.retried) != 0 {
+		t.Fatalf("written without an audit entry: %v %v", xref, steward.retried)
+	}
+}

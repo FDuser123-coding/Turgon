@@ -557,7 +557,7 @@ func New(cfg Config, secret string, client *http.Client) (*Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Conn{cfg: cfg, auth: a, http: client}, nil
+	return &Conn{cfg: cfg, auth: a, http: sameOrigin(client)}, nil
 }
 
 func (c *Conn) Close() {}
@@ -829,15 +829,47 @@ func (c *Conn) poll(ctx context.Context, event string, after int64, limit int) (
 		switch {
 		case cut > 0:
 			events = events[:cut]
-		case e.MaxItems > 0 && limit == e.MaxItems:
+		case e.MaxItems > 0 && limit == e.MaxItems, limit >= maxSameTimestamp:
 			// The API answers no more than this, so the next poll would
 			// read the same page: moving past a timestamp it fills would
 			// skip the rest of it, staying would never move.
 			return nil, fmt.Errorf("rest: %s: all %d items of a full answer share one %s; the cursor cannot pass it without skipping items", e.Path, len(events), posField)
+		default:
+			// Every item of the page shares one timestamp, and more may:
+			// moving the cursor to it would skip the rest, as reads are
+			// after the cursor. Ask again for more, until the timestamp
+			// is read in full.
+			more, err := c.poll(ctx, event, after, min(limit*4, maxSameTimestamp))
+			if err != nil {
+				return nil, err
+			}
+			return wholeTimestamps(more, limit), nil
 		}
 	}
 	return lastSkip(events), nil
 }
+
+// wholeTimestamps keeps the first timestamp's items, however many, then
+// later timestamps' while all their items fit within limit: an answer
+// never ends inside a timestamp.
+func wholeTimestamps(evs []connector.Event, limit int) []connector.Event {
+	end := 0
+	for end < len(evs) {
+		next := end
+		for next < len(evs) && evs[next].Position == evs[end].Position {
+			next++
+		}
+		if end > 0 && next > limit {
+			break
+		}
+		end = next
+	}
+	return evs[:end]
+}
+
+// maxSameTimestamp bounds how many items sharing one timestamp a poll
+// asks for before it gives up (see poll).
+const maxSameTimestamp = 10000
 
 // narrowingSteps bounds the requests a full unordered answer costs: the
 // window halves each time, so 24 steps narrow 30 days to well under a

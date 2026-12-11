@@ -83,17 +83,36 @@ public final class ConnectorService extends ConnectorGrpc.ConnectorImplBase {
         out.onCompleted();
     }
 
+    /** The instance is not configured (the sidecar restarted): ABORTED, and the worker configures it again. */
+    static final class NotConfigured extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+
+        NotConfigured(String id) {
+            super("instance " + id + " is not configured");
+        }
+    }
+
     /** Maps an exception to the status the protocol defines for it. */
     static StatusRuntimeException status(Throwable e) {
         if (e instanceof StatusRuntimeException s) {
-            return s;
+            // ABORTED makes the worker configure the instance again and
+            // repeat the call: only the SDK's own NotConfigured may say it,
+            // or a connector's status would repeat a write.
+            return s.getStatus().getCode() == Status.Code.ABORTED
+                    ? Status.UNAVAILABLE.withDescription(s.getStatus().getDescription()).asRuntimeException() : s;
         }
         Status s = switch (e) {
+            case NotConfigured x -> Status.ABORTED;
             case ConnectorException.Invalid x -> Status.INVALID_ARGUMENT;
             case ConnectorException.Rejected x -> Status.FAILED_PRECONDITION;
             case ConnectorException.NotFound x -> Status.NOT_FOUND;
             case ConnectorException.Unsupported x -> Status.UNIMPLEMENTED;
             case ConnectorException.Unauthenticated x -> Status.PERMISSION_DENIED;
+            // The same input fails the same way every time: a payload the
+            // connector cannot read (a number that does not parse, a field
+            // of the wrong type). Not retried.
+            case IllegalArgumentException x -> Status.INVALID_ARGUMENT;
+            case com.fasterxml.jackson.core.JsonProcessingException x -> Status.INVALID_ARGUMENT;
             default -> {
                 if (e instanceof java.io.IOException) {
                     // The network or the system (throttled, down): expected, and retried by the worker.
@@ -105,14 +124,14 @@ public final class ConnectorService extends ConnectorGrpc.ConnectorImplBase {
                 yield Status.UNAVAILABLE;
             }
         };
-        String msg = e instanceof ConnectorException ? e.getMessage() : e.getClass().getSimpleName() + ": " + e.getMessage();
+        String msg = e instanceof ConnectorException || e instanceof NotConfigured ? e.getMessage() : e.getClass().getSimpleName() + ": " + e.getMessage();
         return s.withDescription(msg).asRuntimeException();
     }
 
     private Endpoint instance(String id) {
         Endpoint e = instances.get(id);
         if (e == null) {
-            throw Status.ABORTED.withDescription("instance " + id + " is not configured").asRuntimeException();
+            throw new NotConfigured(id);
         }
         return e;
     }
@@ -363,7 +382,12 @@ public final class ConnectorService extends ConnectorGrpc.ConnectorImplBase {
                             if (!e.streams().contains(o.getEvent())) {
                                 throw new ConnectorException.Invalid("event " + o.getEvent() + " does not arrive by stream");
                             }
-                            subscription = e.stream(o.getEvent(), o.getResume().toByteArray(), sink);
+                            AutoCloseable sub = e.stream(o.getEvent(), o.getResume().toByteArray(), sink);
+                            subscription = sub;
+                            if (closed) {
+                                // The worker cancelled while it opened: close() saw no subscription.
+                                sub.close();
+                            }
                             LOG.info(() -> "streaming " + o.getEvent() + " to the worker");
                         } catch (Exception x) {
                             closed = true;

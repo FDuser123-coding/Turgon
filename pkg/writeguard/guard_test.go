@@ -439,3 +439,89 @@ func TestMemoryLedgerKeepsOneRequestPerWrite(t *testing.T) {
 		t.Fatalf("expired: %q", h)
 	}
 }
+
+// flakyAudit fails once on an action, then records.
+type flakyAudit struct {
+	inner  audit.Recorder
+	action string
+	failed bool
+}
+
+func (f *flakyAudit) Record(actor, action string, data any) (audit.Entry, error) {
+	if action == f.action && !f.failed {
+		f.failed = true
+		return audit.Entry{}, errors.New("audit db down")
+	}
+	return f.inner.Record(actor, action, data)
+}
+
+// A write that landed while its audit record failed is never written
+// again: the retry records it late instead.
+func TestAuditFailureAfterCommitDoesNotWriteTwice(t *testing.T) {
+	sap := newFakeSAP()
+	var log bytes.Buffer
+	g, err := New(Config{
+		Targets: map[string]TargetConfig{"erp": {Target: sap, Limits: v1alpha1.Limits{MaxConcurrentCalls: 1, RequestsPerSecond: 1000}}},
+		Policy:  policy.WritebackDefault{},
+		Approver: ApproverFunc(func(context.Context, ApprovalRequest) (policy.Approval, error) {
+			return policy.Approval{Status: policy.ApprovalApproved}, nil
+		}),
+		Audit: &flakyAudit{inner: audit.New(&log), action: "writeback.committed"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if _, err := g.Execute(ctx, agentOrder("k1")); err == nil || !strings.Contains(err.Error(), "audit db down") {
+		t.Fatalf("first attempt: %v", err)
+	}
+	out, err := g.Execute(ctx, agentOrder("k1"))
+	if err != nil || out.Status != StatusCommitted || out.Unaudited {
+		t.Fatalf("retry: %+v %v", out, err)
+	}
+	if sap.commits != 1 {
+		t.Fatalf("the target got %d commits", sap.commits)
+	}
+	if !strings.Contains(log.String(), `"late":true`) {
+		t.Fatalf("the late audit record is missing: %s", log.String())
+	}
+	// Once recorded, a further retry is an ordinary duplicate.
+	if out, err := g.Execute(ctx, agentOrder("k1")); err != nil || out.Status != StatusDuplicate || sap.commits != 1 {
+		t.Fatalf("third: %+v %v", out, err)
+	}
+}
+
+// A half-open breaker's trial that never reaches the target (its context
+// ended waiting for the governor) does not leave the breaker open for good.
+func TestBreakerTrialThatNeverRunsDoesNotJamIt(t *testing.T) {
+	now := time.Date(2026, 9, 24, 0, 0, 0, 0, time.UTC)
+	sap := newFakeSAP()
+	sap.failOps["create-sales-order"] = errors.New("RFC connection reset")
+	g, err := New(Config{
+		Targets: map[string]TargetConfig{"erp": {Target: sap, Limits: v1alpha1.Limits{MaxConcurrentCalls: 1, RequestsPerSecond: 1e6}}},
+		Policy:  policy.WritebackDefault{},
+		Approver: ApproverFunc(func(context.Context, ApprovalRequest) (policy.Approval, error) {
+			return policy.Approval{Status: policy.ApprovalApproved}, nil
+		}),
+		Audit:   audit.New(&bytes.Buffer{}),
+		Breaker: BreakerConfig{Failures: 1, Cooldown: time.Minute},
+		Now:     func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	_, _ = g.Execute(ctx, agentOrder("a"))
+	now = now.Add(time.Minute)
+	delete(sap.failOps, "create-sales-order")
+	// The only slot is taken: the trial's context ends before it gets one.
+	release, _ := g.targets["erp"].gov.acquire(ctx)
+	short, cancel := context.WithTimeout(ctx, 20*time.Millisecond)
+	_, _ = g.Commit(short, agentOrder("b"), &policy.Approval{Status: policy.ApprovalApproved, By: "ops"})
+	cancel()
+	release()
+	now = now.Add(time.Hour)
+	if out, err := g.Execute(ctx, agentOrder("c")); err != nil || out.Status != StatusCommitted {
+		t.Fatalf("the breaker stayed open: %+v %v", out, err)
+	}
+}

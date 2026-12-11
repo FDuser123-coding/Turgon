@@ -437,13 +437,36 @@ jobs:
         # rust-toolchain.toml in each crate pins the compiler; rustup installs it.
         run: scripts/build-plugins.sh --check
 
+  connectors-cpp:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: gRPC and protobuf for C++, nlohmann/json, GoogleTest
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libgrpc++-dev protobuf-compiler-grpc libprotobuf-dev protobuf-compiler \
+            nlohmann-json3-dev libgtest-dev libssl-dev ninja-build
+      - name: Build the C++ connector SDK and file-ledger (warnings are errors)
+        run: |
+          cmake -S connectors-cpp -B connectors-cpp/build -G Ninja
+          cmake --build connectors-cpp/build
+      - name: The SDK's tests
+        run: ctest --test-dir connectors-cpp/build --output-on-failure
+      - name: The worker drives file-ledger over the protocol
+        run: |
+          TURGON_TEST_CONNECTOR_FILE_LEDGER=$PWD/connectors-cpp/build/turgon-connector-file-ledger \
+            go test ./pkg/connector/remote -run TestCppSidecar -count=1 -v
+
   # One check for branch protection to require: it passes only when every
   # job above passed, so a pull request cannot be merged while one fails
   # or still runs, and a job added later is covered without a settings
   # change (only by adding it to needs).
   ci-ok:
     if: always()
-    needs: [test, console, chart, connectors, splink, appliance, licenses, plugins]
+    needs: [test, console, chart, connectors, connectors-cpp, splink, appliance, licenses, plugins]
     runs-on: ubuntu-latest
     steps:
       - name: Every CI job passed

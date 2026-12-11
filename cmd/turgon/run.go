@@ -434,7 +434,7 @@ func runCmd() *cobra.Command {
 				if time.Since(pruned) > time.Hour {
 					// Deliveries older than any provider retries: Stripe
 					// retries for three days.
-					if _, err := store.PruneInbox(ctx, time.Now().Add(-inboxRetention)); err != nil && ctx.Err() == nil {
+					if _, err := store.PruneInbox(ctx, time.Now().Add(-inboxRetention), gen.d.InboxReaders()); err != nil && ctx.Err() == nil {
 						fmt.Fprintf(out, "turgon: prune inbox: %v\n", err)
 					}
 					pruned = time.Now()

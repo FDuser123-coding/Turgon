@@ -220,6 +220,19 @@ class ConnectorServiceTest {
     }
 
     @Test
+    void deterministicFailuresAreNotRetried() {
+        // A payload the connector cannot read fails the same way every time.
+        assertEquals(Status.Code.INVALID_ARGUMENT, ConnectorService.status(new NumberFormatException("For input string: \"1,5\"")).getStatus().getCode());
+        assertEquals(Status.Code.INVALID_ARGUMENT, ConnectorService.status(new IllegalArgumentException("bad field")).getStatus().getCode());
+        // The network is transient.
+        assertEquals(Status.Code.UNAVAILABLE, ConnectorService.status(new java.io.IOException("reset")).getStatus().getCode());
+        // Only the SDK says ABORTED (configure again and repeat the call): a
+        // connector's own ABORTED must not repeat a write.
+        assertEquals(Status.Code.UNAVAILABLE, ConnectorService.status(Status.ABORTED.withDescription("tx aborted").asRuntimeException()).getStatus().getCode());
+        assertEquals(Status.Code.ABORTED, ConnectorService.status(new ConnectorService.NotConfigured("i")).getStatus().getCode());
+    }
+
+    @Test
     void receivesWebhooks() {
         var conf = stub.configure(ConfigureRequest.newBuilder().setInstance("erp-w").setEndpoint("erp")
                 .setSpec(json("{\"endpoint\":\"erp\",\"name\":\"orders\",\"version\":\"1.2.0\"}")).setSecret("user:pw").build());
