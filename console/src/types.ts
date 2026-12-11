@@ -513,3 +513,77 @@ export interface OnboardingDraft {
   mappings: Record<string, string>;
   report: Report;
 }
+
+// Connect a system without YAML (/api/connect/*).
+export interface ConnectField {
+  key: string;
+  label: string;
+  hint?: string;
+  example?: string;
+  hidden?: boolean;
+}
+
+export interface ConnectRecipe {
+  name: string;
+  description?: string;
+  trigger: string;
+  writes?: string[];
+  others?: string[];
+}
+
+export interface ConnectSystem {
+  template: string;
+  title: string;
+  group: "erp" | "store" | "crm" | "legacy" | "other";
+  description?: string;
+  help?: string;
+  grants?: string[];
+  fields: ConnectField[];
+  secret: ConnectField[];
+  checkable: boolean;
+  recipes: ConnectRecipe[];
+}
+
+export interface ConnectSystems {
+  systems: ConnectSystem[];
+  checks: boolean;
+  storeSecrets: boolean;
+  catalogRepo: boolean;
+}
+
+export interface ConnectRequest {
+  template: string;
+  title: string;
+  values?: Record<string, string>;
+  secret?: Record<string, string>;
+  recipes?: string[];
+  approve?: boolean;
+  note?: string;
+}
+
+export interface ConnectMatch {
+  mapping: string;
+  target: string;
+  expression: string;
+  status: "matched" | "suggested" | "review";
+  rationale?: string;
+}
+
+export interface ConnectPlan {
+  recipe: string;
+  from: string;
+  description?: string;
+  deployable: boolean;
+  level: string;
+  fields: ConnectMatch[];
+  findings: { severity: string; message: string }[];
+  writes: { target: string; operation: string; approval: string }[];
+}
+
+export interface ConnectTurnedOn {
+  connection: string;
+  url?: string;
+  branch?: string;
+  zip?: string;
+  files: number;
+}

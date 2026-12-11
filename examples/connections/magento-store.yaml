@@ -19,6 +19,13 @@ spec:
     - { name: get-order, entity: Order, direction: read, interface: rest-api, risk: read }
     - { name: add-order-comment, entity: Order, direction: write, interface: rest-api, risk: low, compensation: withdraw-order-comment }
     - { name: withdraw-order-comment, entity: Order, direction: write, interface: rest-api, risk: low }
+  form:
+    title: Magento (Adobe Commerce)
+    group: store
+    fields:
+      - { path: baseURL, label: REST API address, hint: "Your store's address followed by /rest/V1." }
+    secretLabel: Integration access token
+    grants: ["Read orders", "Add comments to orders"]
   config:
     baseURL: https://shop.acme.example/rest/V1
     auth: { type: bearer }

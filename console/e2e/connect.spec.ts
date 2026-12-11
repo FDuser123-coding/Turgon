@@ -1,8 +1,52 @@
 import { expect, fits, test } from "./fixtures";
 
-test("a second Magento store is connected, tested and given a verified recipe", async ({ page, errors }) => {
+test("a person connects Business One without YAML: sign in, check, pick flows, review fields, turn on", async ({ page, errors }) => {
   void errors;
   await page.goto("/connect");
+  await expect(page.getByRole("heading", { name: "Connect a system" })).toBeVisible();
+  await expect(page.locator(".cx-tile.soon")).toContainText(["TeamSystem", "Zucchetti"]);
+  await fits(page);
+  await page.getByLabel("Search systems").fill("business one");
+  await page.getByRole("button", { name: /SAP Business One/ }).click();
+
+  await page.getByLabel("Name in Turgon").fill("Business One – Milano");
+  await expect(page.locator(".cx-form")).toContainText("Saved as business-one-milano");
+  await page.getByLabel("Service Layer address").fill("https://b1.milano.example:50000/b1s/v2");
+  await page.getByLabel("Company database").fill("SBO_MI");
+  await page.getByLabel("User", { exact: true }).fill("turgon");
+  // A refused sign-in says so in words, and blocks the next step.
+  await page.getByLabel("Password").fill("wrong");
+  await fits(page);
+  await page.getByRole("button", { name: "Check the connection" }).click();
+  await expect(page.locator(".cx-checks")).toContainText("Could not sign in");
+  await expect(page.getByRole("button", { name: "Choose what to sync" })).toBeDisabled();
+  await page.getByRole("button", { name: "Change details" }).click();
+  await page.getByLabel("Password").fill("s3cret");
+  await page.getByRole("button", { name: "Check the connection" }).click();
+  await expect(page.getByRole("heading", { name: "Business One – Milano is connected" })).toBeVisible();
+  await page.getByRole("button", { name: "Choose what to sync" }).click();
+
+  await expect(page.getByText("The secret is in the vault at openbao://business-one-milano/secret")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Review the fields" })).toBeDisabled();
+  await page.locator(".cx-flows .cx-switch").first().check();
+  await expect(page.locator(".cx-guard .cx-switch")).toBeChecked();
+  await fits(page);
+  await page.getByRole("button", { name: "Review the fields" }).click();
+
+  await expect(page.locator(".cx-plan").first()).toContainText("Ready");
+  await expect(page.locator(".cx-plan tbody tr").first()).toBeVisible();
+  await expect(page.locator(".cx-plan").first()).toContainText("Each write waits for a person in Approvals");
+  await fits(page);
+  await page.getByLabel("Note for the reviewers (optional)").fill("Milan branch");
+  await page.getByRole("button", { name: "Turn on" }).click();
+  await expect(page.getByRole("heading", { name: "Business One – Milano is on its way" })).toBeVisible();
+  await expect(page.locator(".cx-done")).toContainText("turgon/connect-business-one-milano-");
+  await fits(page);
+});
+
+test("a second Magento store is connected from YAML, tested and given a verified recipe", async ({ page, errors }) => {
+  void errors;
+  await page.goto("/connect/yaml");
   await page.getByPlaceholder(/Search/).fill("magento");
   await expect(page.locator(".template")).toHaveCount(1);
   await fits(page);

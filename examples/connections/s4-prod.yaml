@@ -29,6 +29,16 @@ spec:
     - { name: create-sales-order, entity: SalesOrder, direction: write, interface: odata, risk: high, compensation: delete-sales-order }
     - { name: delete-sales-order, entity: SalesOrder, direction: write, interface: odata, risk: high }
     - { name: get-customer, entity: Customer, direction: read, interface: odata, risk: read }
+  form:
+    title: SAP S/4HANA
+    group: erp
+    fields:
+      - { path: baseURL, label: API address, hint: "The communication arrangement's host, e.g. https://my300000-api.s4hana.cloud.sap." }
+    secret:
+      - { path: user, label: Communication user }
+      - { path: password, label: Password, hidden: true }
+    secretJoin: ":"
+    grants: ["Read sales orders and business partners", "Create sales orders"]
   config:
     baseURL: https://my300000-api.s4hana.cloud.sap
     auth: { type: basic }

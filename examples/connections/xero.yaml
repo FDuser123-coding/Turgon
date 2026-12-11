@@ -26,6 +26,14 @@ spec:
     - { name: create-invoice, entity: SalesOrder, direction: write, interface: rest-api, risk: high, compensation: void-invoice }
     - { name: void-invoice, entity: SalesOrder, direction: write, interface: rest-api, risk: high }
     - { name: get-customer, entity: Customer, direction: read, interface: rest-api, risk: read }
+  form:
+    title: Xero
+    group: erp
+    secret:
+      - { path: clientId, label: Client ID }
+      - { path: clientSecret, label: Client secret, hidden: true }
+      - { path: refreshToken, label: Refresh token, hidden: true }
+    grants: ["Read invoices and contacts", "Create invoices"]
   config:
     baseURL: https://api.xero.com/api.xro/2.0
     auth:

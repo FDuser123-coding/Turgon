@@ -21,6 +21,11 @@ spec:
     - { name: get-invoice, entity: Invoice, direction: read, interface: rest-api, risk: read }
     - { name: link-invoice, entity: Invoice, direction: write, interface: rest-api, risk: low, compensation: unlink-invoice }
     - { name: unlink-invoice, entity: Invoice, direction: write, interface: rest-api, risk: low }
+  form:
+    title: Stripe
+    group: other
+    secretLabel: Restricted API key
+    grants: ["Read paid invoices"]
   config:
     baseURL: https://api.stripe.com
     # Stripe's OpenAPI description: turgon discover reads what each event,

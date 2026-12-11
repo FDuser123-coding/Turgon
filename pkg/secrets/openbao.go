@@ -446,7 +446,11 @@ func (o *OpenBao) send(ctx context.Context, method, path, token string, in, out 
 		return api
 	}
 	if out != nil {
-		return json.Unmarshal(data, out)
+		// Numbers stay json.Number: a secret's numeric value must come
+		// back as stored, not rounded through float64.
+		dec := json.NewDecoder(bytes.NewReader(data))
+		dec.UseNumber()
+		return dec.Decode(out)
 	}
 	return nil
 }

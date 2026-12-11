@@ -43,7 +43,9 @@ import rego.v1
 
 default allow := false
 
-allow if data.turgon.writeback.allow
+# Only the boolean true allows: a multi-value allow rule is a set, and an
+# empty set (no condition held) would count as true.
+allow if data.turgon.writeback.allow == true
 
 default require_approval := false
 

@@ -1,5 +1,5 @@
 import { createDemoApi } from "./demo";
-import type { CheckResult, OnboardingDraft, OnboardingTemplate, LegacyAnalyzeRequest, LegacyDrafts, LegacyModule, Alerts, AuditLog, CatalogReport, HeldRequest, LinkResult, MetaDetail, MetaOverview, RunDetail, RunSummary, StewardItem, Sweep, User, Integrations, LegacyInfo, LegacyTranslateRequest, AgentList, AgentCheck } from "./types";
+import type { CheckResult, ConnectPlan, ConnectRequest, ConnectSystems, ConnectTurnedOn, OnboardingDraft, OnboardingTemplate, LegacyAnalyzeRequest, LegacyDrafts, LegacyModule, Alerts, AuditLog, CatalogReport, HeldRequest, LinkResult, MetaDetail, MetaOverview, RunDetail, RunSummary, StewardItem, Sweep, User, Integrations, LegacyInfo, LegacyTranslateRequest, AgentList, AgentCheck } from "./types";
 
 export class ApiError extends Error {
   constructor(
@@ -80,6 +80,21 @@ const liveApi = {
       body: JSON.stringify(r),
     }),
   steward: () => request<StewardItem[]>("/api/steward"),
+  connectSystems: () => request<ConnectSystems>("/api/connect/systems"),
+  connectCheck: (r: ConnectRequest) =>
+    request<{ connection: string; ok: boolean; results: CheckResult[] }>("/api/connect/check", {
+      method: "POST",
+      body: JSON.stringify(r),
+    }),
+  connectSecret: (r: ConnectRequest) =>
+    request<{ connection: string; ref: string }>("/api/connect/secret", { method: "POST", body: JSON.stringify(r) }),
+  connectPlan: (r: ConnectRequest) =>
+    request<{ connection: string; secretRef: string; plans: ConnectPlan[] }>("/api/connect/plan", {
+      method: "POST",
+      body: JSON.stringify(r),
+    }),
+  connectTurnOn: (r: ConnectRequest) =>
+    request<ConnectTurnedOn>("/api/connect/turn-on", { method: "POST", body: JSON.stringify(r) }),
   onboardingTemplates: () => request<{ templates: OnboardingTemplate[]; checks: boolean; catalogRepo?: string }>("/api/onboarding/templates"),
   onboardingPropose: (r: { yaml: string; template: string; recipe: string; note?: string }) =>
     request<{ url: string; branch: string }>("/api/onboarding/propose", {

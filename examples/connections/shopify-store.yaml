@@ -19,6 +19,14 @@ spec:
     - { name: get-customer, entity: Customer, direction: read, interface: rest-api, risk: read }
     - { name: update-order, entity: Order, direction: write, interface: rest-api, risk: low, compensation: restore-order }
     - { name: restore-order, entity: Order, direction: write, interface: rest-api, risk: low }
+  form:
+    title: Shopify
+    group: store
+    fields:
+      - { path: baseURL, label: Admin API address, hint: "https://<your-store>.myshopify.com/admin/api/2026-07" }
+    secretLabel: Admin API access token
+    help: https://help.shopify.com/en/manual/apps/app-types/custom-apps
+    grants: ["Read orders and customers", "Write a note on orders"]
   config:
     baseURL: https://turgon-demo.myshopify.com/admin/api/2026-07
     auth: { type: header, header: X-Shopify-Access-Token }

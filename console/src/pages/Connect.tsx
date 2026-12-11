@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { useObjectURL } from "../hooks";
 import { api } from "../api";
-import { Empty, ErrorBanner, Pill } from "../components";
+import { Empty, ErrorBanner, Link, Pill } from "../components";
 import { humanize } from "../format";
 import type { CheckResult, OnboardingDraft, OnboardingTemplate, User } from "../types";
 
@@ -83,10 +83,11 @@ export function Connect({ user }: { user: User }) {
   return (
     <section>
       <header className="page-head">
-        <h1>Connect a system</h1>
+        <h1>Import a connection (YAML)</h1>
         <p className="muted">
-          Start from a system the catalog already connects, configure yours, test it, and draft a first recipe the
-          verifier checks. Nothing is saved or deployed here: you download the files and add them to the catalog.
+          For technical teams: start from a connection the catalog has, edit its YAML, test it, and draft a first recipe
+          the verifier checks. Nothing is saved or deployed here. Most systems are simpler to connect from{" "}
+          <Link to="/connect">Connect a system</Link>.
         </p>
       </header>
 

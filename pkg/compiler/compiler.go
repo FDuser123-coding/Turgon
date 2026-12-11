@@ -664,10 +664,17 @@ func (b *builder) setAges() {
 		}
 		cfg := map[string]any{}
 		if len(c.Config) > 0 {
-			if err := json.Unmarshal(c.Config, &cfg); err != nil {
+			// UseNumber: the connection's other numbers must come out as
+			// written, not rounded through float64.
+			dec := json.NewDecoder(bytes.NewReader(c.Config))
+			dec.UseNumber()
+			if err := dec.Decode(&cfg); err != nil {
 				b.fail(fmt.Errorf("endpoint %s: config: %w", ep, err))
 				continue
 			}
+		}
+		if cfg == nil { // config: null
+			cfg = map[string]any{}
 		}
 		evs, _ := cfg["events"].(map[string]any)
 		if evs == nil {

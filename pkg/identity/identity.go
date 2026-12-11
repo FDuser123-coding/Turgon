@@ -9,9 +9,11 @@
 package identity
 
 import (
+	"encoding/json"
 	"fmt"
 	"math"
 	"sort"
+	"strconv"
 	"strings"
 	"unicode"
 
@@ -26,11 +28,19 @@ type Attributes map[string]string
 func Extract(doc map[string]any, fields []v1alpha1.MatchField) Attributes {
 	a := Attributes{}
 	for _, f := range fields {
-		v, ok := doc[f.Field].(string)
-		if !ok {
-			if n, isNum := doc[f.Field].(float64); isNum {
-				v = fmt.Sprint(n)
-			}
+		var v string
+		switch x := doc[f.Field].(type) {
+		case string:
+			v = x
+		case json.Number:
+			v = x.String()
+		case float64:
+			// 'f', not %v: 12345678 must not become "1.2345678e+07".
+			v = strconv.FormatFloat(x, 'f', -1, 64)
+		case float32:
+			v = strconv.FormatFloat(float64(x), 'f', -1, 32)
+		case int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64:
+			v = fmt.Sprint(x)
 		}
 		v = strings.TrimSpace(v)
 		if v == "" {

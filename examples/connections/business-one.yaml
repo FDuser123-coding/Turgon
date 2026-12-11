@@ -30,6 +30,16 @@ spec:
     - { name: create-sales-order, entity: SalesOrder, direction: write, interface: rest-api, risk: high, compensation: cancel-sales-order }
     - { name: cancel-sales-order, entity: SalesOrder, direction: write, interface: rest-api, risk: high }
     - { name: get-customer, entity: Customer, direction: read, interface: rest-api, risk: read }
+  form:
+    title: SAP Business One
+    group: erp
+    fields:
+      - { path: baseURL, label: Service Layer address, hint: "Your partner or IT knows it. It usually ends in /b1s/v2." }
+    secret:
+      - { path: CompanyDB, label: Company database, hint: "As it appears in the Business One login, e.g. SBO_ACME." }
+      - { path: UserName, label: User, hint: "An integration user licensed for the Service Layer." }
+      - { path: Password, label: Password, hidden: true }
+    grants: ["Read sales orders and customers", "Create sales orders, and cancel the ones it created if a later step fails"]
   config:
     baseURL: https://b1.acme.internal:50000/b1s/v2
     auth:

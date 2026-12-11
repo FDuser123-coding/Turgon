@@ -235,6 +235,9 @@ func checkSuggestions(f *legacy.Findings, s *legacy.Suggestions) error {
 		if !known[strings.ToUpper(op.Program)] {
 			unknown = append(unknown, op.Program)
 		}
+		if op.Entity != "" && !legacy.ValidEntity(op.Entity) {
+			return fmt.Errorf("%s: entity %q is not a canonical entity's name (such as SalesOrder)", op.Program, op.Entity)
+		}
 		for _, fm := range op.Fields {
 			if fm.Target == "" || fm.Expression == "" {
 				return errors.New(op.Program + ": a field mapping needs a target and an expression")

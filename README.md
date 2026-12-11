@@ -2427,7 +2427,28 @@ and with `--prometheus-url` its alerts (see "Alerts in the console" under monito
 
 The other pages are:
 
-- **Connect a system**: guided onboarding in four steps. Pick a connection the catalog has as a
+- **Connect a system**: connecting a system without YAML, in six steps.
+  1. **Choose** the system from a gallery (ERP, stores, CRM, legacy).
+  2. **Sign in**: a form asks only for its address and its secret's parts, with a hint for each.
+  3. **Check**: the connection is tested and each result is said in words.
+  4. **What to sync**: pick the ready-made flows (recipes) it can run with the systems already
+     connected. By default each of their writes waits in Approvals.
+  5. **Fields**: see, for each flow, the fields it fills in and where each value comes from:
+     matched, suggested, or waiting for a data steward.
+  6. **Turn on**: proposes the connection, its mappings and recipes to the catalog repository as a
+     pull request. It goes live once merged and deployed, compiled and signed like any change.
+     Without `--catalog-repo`, the files are downloaded as a zip.
+
+  The systems offered are the catalog's connections that have a `spec.form`: the system's
+  name, its gallery group, the settings to ask for (dotted paths into `spec.config`) and the
+  secret's parts (a JSON object by key, or joined with `secretJoin`, e.g. `user:password`). A
+  setting that is an address carries along the settings derived from it, such as a login
+  address. The new connection's secret reference is `<scheme>://<name>/<key>`. With
+  `turgon console --store-secrets`, the secret a person types is written to OpenBao or Vault
+  there (`TURGON_OPENBAO_*`; check-and-set, audited first, never logged); without it, the page
+  says where an administrator must put it. Testing needs `--onboarding-check`, as below. The
+  YAML path stays at **Connect a system › Import a connection** (`/connect/yaml`) for
+  technical teams: pick a connection the catalog has as a
   template, name and configure yours (its settings as YAML, its secret), test it against the
   system, and draft a first recipe from one the template is used in: the new connection takes the
   template's place, the mappings that read from it are copied, and the verifier checks the draft

@@ -24,6 +24,11 @@ spec:
     - { name: get-deal, entity: Deal, direction: read, interface: rest-api, risk: read }
     - { name: link-deal, entity: Deal, direction: write, interface: rest-api, risk: low, compensation: unlink-deal }
     - { name: unlink-deal, entity: Deal, direction: write, interface: rest-api, risk: low }
+  form:
+    title: HubSpot
+    group: crm
+    secretLabel: Private app access token
+    grants: ["Read deals", "Update deals"]
   config:
     baseURL: https://api.hubapi.com
     auth: { type: bearer }
