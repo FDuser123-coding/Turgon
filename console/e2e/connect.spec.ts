@@ -68,6 +68,11 @@ test("a second Magento store is connected from YAML, tested and given a verified
 
   await page.getByRole("button", { name: "Next: first recipe" }).click();
   await page.getByRole("combobox").selectOption("magento-store-orders-to-netsuite");
+  // A recipe's long name must not push the form past the screen (on a
+  // phone it did, and taps landed on whatever slid under them).
+  const menu = await page.getByRole("combobox").boundingBox();
+  expect(menu!.x).toBeGreaterThanOrEqual(0);
+  expect(menu!.x + menu!.width).toBeLessThanOrEqual(page.viewportSize()!.width);
   await page.getByRole("button", { name: "Draft and verify" }).click();
   await expect(page.locator(".callout-ok")).toContainText("can deploy");
   await expect(page.locator("details.file summary")).toHaveCount(3);

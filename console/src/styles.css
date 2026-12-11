@@ -434,8 +434,9 @@ ul.chips { list-style: none; display: flex; flex-wrap: wrap; gap: 6px; padding: 
 ul.chips li { display: inline-flex; align-items: center; gap: 4px; padding: 3px 4px 3px 10px; border-radius: 999px; background: var(--sunken); }
 ul.chips button { border: 0; background: none; color: var(--muted); cursor: pointer; font-size: 15px; padding: 0 6px; }
 .form-row { display: flex; flex-wrap: wrap; gap: 14px 20px; margin: 18px 0 10px; align-items: flex-end; }
-.form-row label, .form-row > div { display: flex; flex-direction: column; gap: 4px; }
+.form-row label, .form-row > div { display: flex; flex-direction: column; gap: 4px; min-width: 0; max-width: 100%; }
 .form-row input, .form-row select {
+  max-width: 100%; min-width: 0; text-overflow: ellipsis;
   padding: 8px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); color: var(--text); font: inherit;
 }
 .agent-pick { display: flex; flex-direction: column; gap: 8px; padding: 12px 14px; border-radius: 12px; background: var(--accent-soft); margin: 6px 0 4px; }
