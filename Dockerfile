@@ -4,7 +4,7 @@
 # the result runs on a distroless base as a non-root user with a read-only
 # root filesystem.
 
-FROM node:22-bookworm-slim AS console
+FROM node:25-bookworm-slim AS console
 WORKDIR /src/console
 COPY console/package.json console/package-lock.json ./
 RUN npm ci --no-audit --no-fund
