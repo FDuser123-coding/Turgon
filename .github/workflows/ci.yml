@@ -107,6 +107,15 @@ jobs:
         run: |
           npx playwright install --with-deps chromium
           npm run e2e -- --trace off
+      # A failed test leaves the page as it was (error-context.md): kept a
+      # week, so a failure seen only on the runner can be read.
+      - name: Keep what a failed end-to-end test saw
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: console-e2e-results
+          path: console/test-results/
+          retention-days: 7
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
