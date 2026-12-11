@@ -78,7 +78,13 @@ class AxEndpointTest {
         assertEquals(a, e.commit("create-sales-order", "s4-sales-order-5000124~2", JSON.readTree(ORDER)).path("salesId").asText());
         assertNotEquals(a, e.commit("create-sales-order", "s4-sales-order-5000124~3", JSON.readTree(ORDER)).path("salesId").asText());
         assertEquals("K-1", AxEndpoint.purchaseOrder("K-1"));
-        assertTrue(AxEndpoint.purchaseOrder("A*B").matches("[A-Za-z0-9_-]{1,20}"));
+        // Keys that always worked go in as they are: orders made before are found.
+        assertEquals("SH-1001~2", AxEndpoint.purchaseOrder("SH-1001~2"));
+        assertEquals("PO.4471", AxEndpoint.purchaseOrder("PO.4471"));
+        // Query operators anywhere are hashed away.
+        for (String k : new String[] {"A*B", "*AB", "A..B", "A,B", "!AB"}) {
+            assertTrue(AxEndpoint.purchaseOrder(k).matches("[A-Za-z0-9_-]{1,20}"), k);
+        }
         // Deleting an order already gone (a retried undo) succeeds.
         e.commit("delete-sales-order", "a#compensate", JSON.createObjectNode().put("salesId", a));
         e.commit("delete-sales-order", "a#compensate", JSON.createObjectNode().put("salesId", a));

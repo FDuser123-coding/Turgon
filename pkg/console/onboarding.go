@@ -1,0 +1,368 @@
+package console
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"net/http"
+	"sort"
+	"strings"
+	"time"
+
+	"sigs.k8s.io/yaml"
+
+	"github.com/fduser123-coding/turgon/apis/v1alpha1"
+	"github.com/fduser123-coding/turgon/pkg/catalog"
+	"github.com/fduser123-coding/turgon/pkg/compiler"
+	"github.com/fduser123-coding/turgon/pkg/connector"
+	"github.com/fduser123-coding/turgon/pkg/verifier"
+)
+
+// Onboarding ("Connect a system"): an operator starts from a connection in
+// the catalog as a template, names and configures the new one, tests it
+// against the system (when the console was started with
+// --onboarding-check), and drafts a first recipe from one the template is
+// used in, verified against the catalog with the new connection in it.
+// The console saves nothing: the connection and recipe are files to add to
+// the catalog through its usual review.
+
+// OnboardingTemplate is a catalog connection offered as a starting point.
+type OnboardingTemplate struct {
+	Name        string   `json:"name"`
+	Connector   string   `json:"connector"`
+	System      string   `json:"system,omitempty"`
+	Description string   `json:"description,omitempty"`
+	Entities    []string `json:"entities,omitempty"`
+	Events      []string `json:"events,omitempty"`
+	Operations  []string `json:"operations,omitempty"`
+	// SecretRef is where the connection's secret is read from.
+	SecretRef string `json:"secretRef,omitempty"`
+	YAML      string `json:"yaml"`
+	// Recipes are the catalog's recipes that use the connection: first
+	// recipes for the new one.
+	Recipes []string `json:"recipes,omitempty"`
+	// Checkable is whether this console can test the connection itself
+	// (its connector is built in, or its sidecar is configured).
+	Checkable bool `json:"checkable"`
+}
+
+// OnboardingCheckRequest tests a connection with its secret.
+type OnboardingCheckRequest struct {
+	YAML   string `json:"yaml"`
+	Secret string `json:"secret"`
+}
+
+// OnboardingDraftRequest drafts a first recipe for a new connection.
+type OnboardingDraftRequest struct {
+	YAML     string `json:"yaml"`
+	Template string `json:"template"`
+	Recipe   string `json:"recipe"`
+}
+
+// OnboardingDraft is a drafted recipe and what the verifier says of it.
+type OnboardingDraft struct {
+	Recipe string `json:"recipe"`
+	// Mappings are copies of the mappings that read from the template's
+	// connection, reading from the new one: a mapping names its source.
+	Mappings map[string]string `json:"mappings"`
+	Report   *verifier.Report  `json:"report"`
+}
+
+func (s *Server) onboardingTemplates(w http.ResponseWriter, r *http.Request) {
+	cat, err := catalog.Load(s.cfg.Catalogs...)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "catalog: "+err.Error())
+		return
+	}
+	uses := map[string][]string{}
+	for _, o := range cat.All() {
+		if rc, ok := o.(*v1alpha1.Recipe); ok {
+			for _, ep := range recipeEndpoints(rc) {
+				uses[ep] = append(uses[ep], rc.Metadata.Name)
+			}
+		}
+	}
+	out := []OnboardingTemplate{}
+	for _, o := range cat.All() {
+		c, ok := o.(*v1alpha1.Connection)
+		if !ok {
+			continue
+		}
+		t := OnboardingTemplate{Name: c.Metadata.Name, Connector: c.Spec.Connector, Description: c.Metadata.Description,
+			Entities: c.Spec.Entities, SecretRef: c.Spec.SecretRef, Recipes: uses[c.Metadata.Name]}
+		ref, constraint := v1alpha1.ParseRef(c.Spec.Connector)
+		if m, err := cat.Connector(ref, constraint); err == nil {
+			eff := c.Effective(m)
+			t.System = m.Spec.System
+			if t.SecretRef == "" {
+				t.SecretRef = m.Spec.Auth.SecretRef
+			}
+			for _, e := range eff.Spec.Events {
+				t.Events = append(t.Events, e.Name)
+			}
+			for _, op := range eff.Spec.Operations {
+				t.Operations = append(t.Operations, op.Name)
+			}
+			_, t.Checkable = s.cfg.Connectors[m.Metadata.Name]
+		}
+		t.Checkable = t.Checkable && s.cfg.OnboardingChecks
+		body, err := yaml.Marshal(c)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		t.YAML = string(body)
+		sort.Strings(t.Recipes)
+		out = append(out, t)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	writeJSON(w, http.StatusOK, map[string]any{"templates": out, "checks": s.cfg.OnboardingChecks})
+}
+
+// recipeEndpoints is the connections a recipe reads from or writes to.
+func recipeEndpoints(rc *v1alpha1.Recipe) []string {
+	seen := map[string]bool{rc.Spec.Trigger.Source: true}
+	for _, st := range rc.Spec.Steps {
+		if st.Write != nil {
+			seen[st.Write.Target] = true
+		}
+		if st.Map != nil {
+			if i := strings.Index(st.Map.From, "."); i > 0 && !strings.HasPrefix(st.Map.From, "model.") {
+				seen[st.Map.From[:i]] = true
+			}
+		}
+	}
+	out := make([]string, 0, len(seen))
+	for n := range seen {
+		out = append(out, n)
+	}
+	return out
+}
+
+// newConnection reads the connection an operator wrote, and the catalog
+// with it added; it answers the request itself when either fails.
+func (s *Server) newConnection(w http.ResponseWriter, text string) (*v1alpha1.Connection, *catalog.Catalog, bool) {
+	var c v1alpha1.Connection
+	if err := yaml.UnmarshalStrict([]byte(text), &c); err != nil {
+		writeError(w, http.StatusBadRequest, "not a connection: "+err.Error())
+		return nil, nil, false
+	}
+	if c.Kind != "Connection" {
+		writeError(w, http.StatusBadRequest, "kind must be Connection")
+		return nil, nil, false
+	}
+	if es := c.Validate(); len(es) > 0 {
+		writeError(w, http.StatusBadRequest, es.Error())
+		return nil, nil, false
+	}
+	if !systemName.MatchString(c.Metadata.Name) {
+		writeError(w, http.StatusBadRequest, "the connection's name must be lower case letters, digits and hyphens")
+		return nil, nil, false
+	}
+	cat, err := catalog.Load(s.cfg.Catalogs...)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "catalog: "+err.Error())
+		return nil, nil, false
+	}
+	if _, err := cat.Connection(c.Metadata.Name); err == nil {
+		writeError(w, http.StatusConflict, "the catalog already has a connection "+c.Metadata.Name+": choose another name")
+		return nil, nil, false
+	}
+	if err := cat.Add(&c); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return nil, nil, false
+	}
+	return &c, cat, true
+}
+
+func (s *Server) onboardingCheck(w http.ResponseWriter, r *http.Request) {
+	user := userFrom(r)
+	if !user.Has(RoleOperator) {
+		writeError(w, http.StatusForbidden, "only operators can test connections")
+		return
+	}
+	if !s.cfg.OnboardingChecks {
+		// The console would call any host an operator names, from inside
+		// the network: off unless asked for.
+		writeError(w, http.StatusForbidden, "connection tests are off on this console (start it with --onboarding-check); test it with turgon check where the worker runs")
+		return
+	}
+	if s.cfg.Recorder == nil {
+		writeError(w, http.StatusServiceUnavailable, "connection tests are audited: start the console with --database-url")
+		return
+	}
+	var req OnboardingCheckRequest
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request: "+err.Error())
+		return
+	}
+	c, cat, ok := s.newConnection(w, req.YAML)
+	if !ok {
+		return
+	}
+	cfg, err := compiler.ConnectionConfig(cat, c.Metadata.Name)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	factory, ok := s.cfg.Connectors[cfg.Name]
+	if !ok {
+		writeError(w, http.StatusBadRequest, "the "+cfg.Name+" connector runs in a sidecar this console has no address for: test the connection with turgon check where the worker runs")
+		return
+	}
+	// Recorded before the console calls out, whatever the system answers.
+	// The settings' digest, not the settings: an operator may have pasted a
+	// credential into them.
+	sum := sha256.Sum256(c.Spec.Config)
+	if _, err := s.record(user.ID, "onboarding.checked", map[string]any{"connection": c.Metadata.Name, "connector": c.Spec.Connector, "configSha256": hex.EncodeToString(sum[:])}); err != nil {
+		writeError(w, http.StatusBadGateway, "audit log: "+err.Error())
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	defer cancel()
+	results := []connector.CheckResult{}
+	inst, err := factory(ctx, cfg, connector.StaticSecrets{cfg.SecretRef: req.Secret})
+	if err != nil {
+		results = append(results, connector.Fail("configure", err.Error(), "check the settings and the secret"))
+	} else {
+		defer inst.Close()
+		if chk, ok := inst.(connector.Checker); ok {
+			results = append(results, chk.Check(ctx)...)
+		} else {
+			results = append(results, connector.Pass("configure", "the connector accepted the settings; it has no checks of its own"))
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"results": results})
+}
+
+func (s *Server) onboardingDraft(w http.ResponseWriter, r *http.Request) {
+	user := userFrom(r)
+	if !user.Has(RoleOperator) {
+		writeError(w, http.StatusForbidden, "only operators can draft recipes")
+		return
+	}
+	var req OnboardingDraftRequest
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request: "+err.Error())
+		return
+	}
+	c, cat, ok := s.newConnection(w, req.YAML)
+	if !ok {
+		return
+	}
+	base, err := cat.Recipe(req.Recipe)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "no recipe "+req.Recipe+" in the catalog")
+		return
+	}
+	uses := false
+	for _, ep := range recipeEndpoints(base) {
+		uses = uses || ep == req.Template
+	}
+	if !uses {
+		writeError(w, http.StatusBadRequest, req.Recipe+" does not use "+req.Template)
+		return
+	}
+	rc := draftRecipe(base, req.Template, c.Metadata.Name)
+	mappings := map[string]string{}
+	for i := range rc.Spec.Steps {
+		ms := rc.Spec.Steps[i].Map
+		if ms == nil || !strings.HasPrefix(ms.From, c.Metadata.Name+".") {
+			continue
+		}
+		orig, err := cat.Mapping(ms.Mapping)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		m := draftMapping(orig, req.Template, c.Metadata.Name)
+		if err := cat.Add(m); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		ms.Mapping = m.Metadata.Name + "@" + m.Metadata.Version
+		body, err := yaml.Marshal(m)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		mappings[m.Metadata.Name] = "# Copied in the console from " + orig.Metadata.Name + "@" + orig.Metadata.Version + " to read from " + c.Metadata.Name + ".\n" + string(body)
+	}
+	if err := cat.Add(rc); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	opts, err := s.verifierOptions(r.Context())
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	rep := verifier.New(cat, opts).Recipe(rc)
+	body, err := yaml.Marshal(rc)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	head := "# Drafted in the console from " + base.Metadata.Name + "@" + base.Metadata.Version + " for the connection " +
+		c.Metadata.Name + " (by " + user.ID + "): check its mappings and keys, then add it to the catalog.\n"
+	writeJSON(w, http.StatusOK, OnboardingDraft{Recipe: head + string(body), Mappings: mappings, Report: rep})
+}
+
+// draftMapping copies a mapping to read from another connection.
+func draftMapping(orig *v1alpha1.Mapping, from, to string) *v1alpha1.Mapping {
+	raw, _ := json.Marshal(orig)
+	var m v1alpha1.Mapping
+	_ = json.Unmarshal(raw, &m)
+	if strings.HasPrefix(m.Spec.From, from+".") {
+		m.Spec.From = to + m.Spec.From[len(from):]
+	}
+	name := strings.Replace(orig.Metadata.Name, from, to, 1)
+	if name == orig.Metadata.Name {
+		name = to + "-" + orig.Metadata.Name
+	}
+	if len(name) > 63 {
+		name = strings.TrimRight(name[:63], "-")
+	}
+	m.Metadata.Name, m.Metadata.Version = name, "0.1.0"
+	return &m
+}
+
+// draftRecipe copies a recipe with one connection put in place of another.
+func draftRecipe(base *v1alpha1.Recipe, from, to string) *v1alpha1.Recipe {
+	raw, _ := json.Marshal(base)
+	var rc v1alpha1.Recipe
+	_ = json.Unmarshal(raw, &rc)
+	swap := func(s string) string {
+		if s == from {
+			return to
+		}
+		if strings.HasPrefix(s, from+".") {
+			return to + s[len(from):]
+		}
+		return s
+	}
+	rc.Spec.Trigger.Source = swap(rc.Spec.Trigger.Source)
+	for i := range rc.Spec.Steps {
+		if m := rc.Spec.Steps[i].Map; m != nil {
+			m.From, m.To = swap(m.From), swap(m.To)
+		}
+		if wr := rc.Spec.Steps[i].Write; wr != nil {
+			wr.Target = swap(wr.Target)
+		}
+	}
+	name := strings.Replace(base.Metadata.Name, from, to, 1)
+	if name == base.Metadata.Name {
+		name = to + "-" + base.Metadata.Name
+	}
+	if len(name) > 63 {
+		name = strings.TrimRight(name[:63], "-")
+	}
+	rc.Metadata.Name = name
+	rc.Metadata.Version = "0.1.0"
+	return &rc
+}

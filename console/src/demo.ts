@@ -1,5 +1,7 @@
 import demoLegacy from "./demo-legacy.json";
-import type { LegacyAnalyzeRequest, LegacyDrafts } from "./types";
+import demoOnboarding from "./demo-onboarding.json";
+import type { CheckResult, OnboardingDraft, OnboardingTemplate } from "./types";
+import type { LegacyAnalyzeRequest, LegacyDrafts, LegacyModule } from "./types";
 import demoIntegrations from "./demo-integrations.json";
 import demoMeta from "./demo-meta.json";
 
@@ -362,6 +364,26 @@ export function createDemoApi() {
   };
 
   return {
+    onboardingTemplates: () => delay(demoOnboarding as unknown as { templates: OnboardingTemplate[]; checks: boolean }),
+    // The demo calls no system: a test passes once the settings parse.
+    onboardingCheck: (r: { yaml: string; secret: string }): Promise<{ results: CheckResult[] }> => {
+      const name = /\bname:\s*(\S+)/.exec(r.yaml)?.[1];
+      if (!name) return Promise.reject(new Error("not a connection: it has no metadata.name"));
+      if ((demoOnboarding.templates as { name: string }[]).some((t) => t.name === name))
+        return Promise.reject(new Error(`the catalog already has a connection ${name}: choose another name`));
+      audit(user.id, "onboarding.checked", { connection: name }, 0);
+      return delay({
+        results: r.secret
+          ? [{ name: "reach", ok: true, detail: "the API answered (demo: no system is called)" }, { name: "credentials", ok: true, detail: "accepted" }]
+          : [{ name: "credentials", ok: false, detail: "no secret given", fix: "enter the API token or password the connection signs in with" }],
+      });
+    },
+    onboardingDraft: (r: { yaml: string; template: string; recipe: string }): Promise<OnboardingDraft> => {
+      const drafts = demoOnboarding.drafts as unknown as Record<string, OnboardingDraft>;
+      if (r.template !== "magento-store" || !drafts[r.recipe])
+        return Promise.reject(new Error("the demo drafts recipes for a second Magento store only: choose Magento store"));
+      return delay(drafts[r.recipe]!);
+    },
     legacyInfo: () => delay({ aiAvailable: true }),
     // The demo analyzes only its sample sources (pkg/legacy/testdata), with
     // the answer the real console gave for them.
@@ -372,7 +394,12 @@ export function createDemoApi() {
       d.ai = r.ai;
       return delay(d);
     },
-    legacyMapping: (r: { yaml: string; decisions: Record<string, "approved" | "rejected">; note?: string }) => {
+    legacyTranslate: (r: { program: string; ai: boolean; files: { name: string; content: string }[]; copybook?: string }): Promise<LegacyModule> => {
+      if (r.program.toUpperCase() !== "PRICECALC") return Promise.reject(new Error("the demo translates the sample PRICECALC only"));
+      audit(user.id, "legacy.translated", { program: r.program, sentToClaude: r.ai }, 0);
+      return delay(demoLegacy.module as LegacyModule);
+    },
+    legacyMapping: (r: { yaml: string; signature?: string; decisions: Record<string, "approved" | "rejected">; note?: string }) => {
       const m = demoLegacy.drafts.mappings.find((x) => x.yaml === r.yaml);
       if (!m) return Promise.reject(new Error("not a drafted mapping"));
       const rejected = m.fields.filter((f) => r.decisions[f.target] === "rejected").map((f) => f.target);

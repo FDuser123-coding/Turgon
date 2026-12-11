@@ -282,8 +282,14 @@ jobs:
           cache-provider: basic
       - name: The protocol's Go code is up to date
         run: |
-          curl -sSfL --retry 5 --retry-delay 10 --retry-all-errors -o /usr/local/bin/protoc https://repo1.maven.org/maven2/com/google/protobuf/protoc/4.32.1/protoc-4.32.1-linux-x86_64.exe
+          # Maven Central rate-limits CI runners (HTTP 429): the same protoc
+          # (32.1, which reports itself as 6.32.1) from protobuf's GitHub release.
+          if ! curl -sSfL --retry 3 --retry-delay 10 --retry-all-errors -o /usr/local/bin/protoc https://repo1.maven.org/maven2/com/google/protobuf/protoc/4.32.1/protoc-4.32.1-linux-x86_64.exe; then
+            curl -sSfL --retry 5 --retry-delay 10 --retry-all-errors -o /tmp/protoc.zip https://github.com/protocolbuffers/protobuf/releases/download/v32.1/protoc-32.1-linux-x86_64.zip
+            unzip -p /tmp/protoc.zip bin/protoc > /usr/local/bin/protoc
+          fi
           chmod +x /usr/local/bin/protoc
+          protoc --version | grep -q '32\.1'
           GOBIN=/usr/local/bin go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.36.11
           GOBIN=/usr/local/bin go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@v1.6.0
           scripts/gen-proto.sh

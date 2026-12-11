@@ -57,7 +57,7 @@ func MakeDraft(f *Findings, s *Suggestions, o DraftOptions) (*Draft, error) {
 		if sg, ok := byProgram[p.Name]; ok && sg.Entity != "" {
 			entities[sg.Entity] = true
 		}
-		pc := map[string]any{"program": p.Name, "request": Fixed(p.Interface)}
+		pc := map[string]any{"program": p.Name, "request": Copybook(p.Interface)}
 		write := p.Direction != "read"
 		if sg, ok := byProgram[p.Name]; ok && sg.Risk == "read" {
 			write = false
@@ -212,7 +212,7 @@ var textPicRE = regexp.MustCompile(`^X(?:\((\d+)\))?$|^X+$`)
 // hash, and refuses a shorter field).
 func keyFits(p Program, name string) bool {
 	for _, f := range p.Fields {
-		if f.Name != name || f.Occurs > 0 {
+		if f.Name != name || !f.Top {
 			continue
 		}
 		m := textPicRE.FindStringSubmatch(f.Picture)

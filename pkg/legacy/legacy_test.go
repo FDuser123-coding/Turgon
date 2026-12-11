@@ -259,17 +259,27 @@ func TestTranslateGolden(t *testing.T) {
 	}
 }
 
-// A free-format line longer than columns 8-72 is split between words, so
-// a fixed-format reader cuts nothing off at column 72.
-func TestFixedSplitsLongLines(t *testing.T) {
-	long := "    05  CUSTOMER-DELIVERY-ADDRESS-LINE-ONE   PIC X(60)   VALUE SPACES  USAGE DISPLAY."
-	out := Fixed("01  REC.\n" + long)
-	for _, line := range strings.Split(strings.TrimRight(out, "\n"), "\n") {
-		if len(line) > 72 {
-			t.Fatalf("line over column 72: %q", line)
-		}
+// A long free-format line stays whole (no cut at column 72, no literal
+// split), its least indented line at column 1 so readers take it as free
+// format; this once looped forever on a long literal.
+func TestCopybookKeepsLongLines(t *testing.T) {
+	long := "        05  F  PIC X(80) VALUE '" + strings.Repeat("A", 70) + "'."
+	out := Copybook("    01  REC.\n" + long + "\n")
+	if out != "01  REC.\n    "+strings.TrimLeft(long, " ")+"\n" {
+		t.Fatalf("%q", out)
 	}
-	if strings.Join(strings.Fields(out), " ") != "01 REC. "+strings.Join(strings.Fields(long), " ") {
-		t.Fatalf("words lost:\n%s", out)
+}
+
+// Key, ID and status fields are the record's own: one inside a group or
+// OCCURS is never drafted, since the connector refuses it there.
+func TestGuessesTopLevelFieldsOnly(t *testing.T) {
+	p := Program{Interface: "01  X.\n    05  HDR.\n        10  ORD-REF  PIC X(20).\n        10  RC       PIC XX.\n    05  ORDER-NO     PIC X(10).\n    05  RETURN-CODE  PIC XX.\n"}
+	p.Fields = fields(p.Interface)
+	guess(&p)
+	if p.KeyField != "" || p.StatusField != "RETURN-CODE" || p.IDField != "ORDER-NO" {
+		t.Fatalf("key %q status %q id %q: %+v", p.KeyField, p.StatusField, p.IDField, p.Fields)
+	}
+	if keyFits(p, "ORD-REF") {
+		t.Fatal("a key in a group fits")
 	}
 }

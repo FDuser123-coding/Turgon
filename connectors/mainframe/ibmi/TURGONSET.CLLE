@@ -1,0 +1,35 @@
+/* TURGONSET: creates the data queues Turgon's dtaq transport uses, and   */
+/* submits the dispatcher. Run once, then again after an IPL (or add the */
+/* SBMJOB to the startup program).                                        */
+/*                                                                         */
+/*   CALL TURGON/TURGONSET PARM('TURGON' '2')                             */
+/*                                                                         */
+/* LIB: the library of the queues and the dispatcher; JOBS: how many      */
+/* dispatchers read the queue (programs run one request per job).         */
+/* The connection names them (examples/connections/ibmi-erp.yaml):        */
+/*   dtaq: { system: ..., library: TURGON, requestQueue: REQ, replyQueue: RPY } */
+/* The user in the connection's secret needs *CHANGE on both queues.      */
+PGM        PARM(&LIB &JOBS)
+  DCL        VAR(&LIB)  TYPE(*CHAR) LEN(10)
+  DCL        VAR(&JOBS) TYPE(*CHAR) LEN(1)
+  DCL        VAR(&N)    TYPE(*DEC)  LEN(1 0)
+  DCL        VAR(&I)    TYPE(*DEC)  LEN(1 0) VALUE(0)
+
+  /* Requests: 40 bytes of header and the longest record (64000).        */
+  CRTDTAQ    DTAQ(&LIB/REQ) MAXLEN(64040) SEQ(*FIFO) SIZE(*MAX2GB) +
+               TEXT('Turgon requests')
+  MONMSG     MSGID(CPF9870) /* already there */
+  /* Replies, keyed on the 16-byte correlation ID.                       */
+  CRTDTAQ    DTAQ(&LIB/RPY) MAXLEN(64000) SEQ(*KEYED) KEYLEN(16) +
+               SIZE(*MAX2GB) TEXT('Turgon replies')
+  MONMSG     MSGID(CPF9870)
+
+  CHGVAR     VAR(&N) VALUE(&JOBS)
+LOOP:
+  IF         COND(&I *LT &N) THEN(DO)
+    SBMJOB     CMD(CALL PGM(&LIB/TURGONDSP) PARM(&LIB 'REQ' 'RPY')) +
+                 JOB(TURGONDSP) JOBQ(QSYSNOMAX) INLLIBL(*CURRENT)
+    CHGVAR     VAR(&I) VALUE(&I + 1)
+    GOTO       CMDLBL(LOOP)
+  ENDDO
+ENDPGM

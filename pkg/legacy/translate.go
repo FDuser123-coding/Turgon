@@ -1,11 +1,14 @@
 package legacy
 
 import (
+	"archive/zip"
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 )
 
@@ -61,7 +64,7 @@ application {
     applicationName = "turgon-connector-%s"
 }
 `, p.File, m.Name))
-	put("src/main/resources/"+lower+".cpy", Fixed(p.Interface))
+	put("src/main/resources/"+lower+".cpy", Copybook(p.Interface))
 	put("src/main/resources/META-INF/services/dev.turgon.connector.sdk.Connector", pkg+"."+class+"Connector\n")
 
 	put(dir+class+"Connector.java", fmt.Sprintf(`package %[1]s;
@@ -270,6 +273,30 @@ class %[4]sProgramTest {
 
 	put("REVIEW.md", review(p, t, m.Name, class))
 	return m, nil
+}
+
+// Zip is the module as a zip archive, its files under its name's directory.
+func (m *Module) Zip() ([]byte, error) {
+	var buf bytes.Buffer
+	z := zip.NewWriter(&buf)
+	paths := make([]string, 0, len(m.Files))
+	for p := range m.Files {
+		paths = append(paths, p)
+	}
+	sort.Strings(paths)
+	for _, p := range paths {
+		f, err := z.Create(m.Name + "/" + p)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := f.Write(m.Files[p]); err != nil {
+			return nil, err
+		}
+	}
+	if err := z.Close(); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
 }
 
 // Write writes the module under dir, refusing to overwrite a file.

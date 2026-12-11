@@ -65,6 +65,12 @@ export function Markdown({ text }: { text: string }) {
       para.push(lines[i]!);
       i++;
     }
+    if (para.length === 0) {
+      // A line no rule above took ("#include", a lone "#"): text, so the
+      // loop always moves on.
+      para.push(lines[i]!);
+      i++;
+    }
     blocks.push(<p key={i}>{inline(para.join(" "))}</p>);
   }
   return <div className="md">{blocks}</div>;

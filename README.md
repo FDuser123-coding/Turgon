@@ -1937,8 +1937,11 @@ zoned and packed (COMP-3) decimals, binary (COMP), `OCCURS` and `REDEFINES`.
   (the program name, then its COMMAREA), the reply correlated by message ID. IMS transactions go
   through the OTMA bridge the same way.
 - **IBM i** (`examples/connections/ibmi-erp.yaml`): a data queue pair. Turgon puts a 16-byte
-  correlation key, the 10-character program name and the record on the request queue; a
-  dispatcher job on IBM i calls the program and answers on the keyed reply queue.
+  correlation key, the 10-character program name, a deadline and the record on the request
+  queue; the dispatcher job `TURGONDSP` (RPG, in `connectors/mainframe/ibmi`, with `TURGONSET`
+  to create the queues and submit it) calls the program and answers on the keyed reply queue,
+  drops requests past their deadline, and answers `TURGONERR` when a program fails, which Turgon
+  retries. The program answers in its parameter, so its reply cannot be longer than its request.
 
 A write's idempotency key goes into the program's `keyField` (the program must find an order it
 already made with it), a read's ID into its `idField`, and the program's return code maps to
@@ -1949,8 +1952,7 @@ format (sequence numbers) or free format, indented as they like; `OCCURS ... DEP
 `SIGN SEPARATE` and `SYNCHRONIZED` are refused rather than laid out wrong, and so are text the
 code page cannot hold and a list or object given for a single field. MQ requests expire with the
 call's timeout, so a CICS program does not run after Turgon gave up on it; a failed connection is
-opened again on the next call. On IBM i, the dispatcher job should drop requests older than the
-timeout. IBM MQ's Jakarta Messaging classes and
+opened again on the next call. On IBM i, the dispatcher drops requests past their deadline. IBM MQ's Jakarta Messaging classes and
 JTOpen (jt400) are IBM's to license and are mounted into the sidecar. For tests and demos,
 `TURGON_MAINFRAME_TRANSPORT=fake` swaps the transport for a fake mainframe
 (`connectors/mainframe-fake`). Recipes: `shopify-store-orders-to-zos-cics` and
@@ -1986,8 +1988,11 @@ turgon legacy translate ./src --program PRICECALC --out connectors/legacy-pricec
 - **In the console**, the **Legacy code** page does the same: an operator uploads the sources
   and gets the programs found, the connection and the report. With `turgon console --legacy-ai`
   it can ask Claude for mappings, and a data steward approves or rejects each proposed field and
-  downloads the mapping with the approved fields marked. Uploads and reviews go to the audit log,
-  an upload saying whether its sources were sent to Claude.
+  downloads the mapping with the approved fields marked: only a mapping the console drafted,
+  unchanged (it signs its drafts; replicas sharing `TURGON_CONSOLE_SESSION_KEY` accept each
+  other's). **Translate** on a program shows the module `turgon legacy translate` writes, its
+  tests and review checklist, and downloads it as a zip. Uploads, translations and reviews go to
+  the audit log, which records sources being sent to Claude before they leave.
 - **`--ai`** sends the programs' source to the Claude API (Claude Opus 5.5) with the
   environment's credentials (`ant auth login`, or `ANTHROPIC_API_KEY`). Its answers come through
   a tool with a strict schema; mappings it proposes carry origin `ai`, so the verifier queues
@@ -2337,6 +2342,15 @@ and with `--prometheus-url` its alerts (see "Alerts in the console" under monito
 
 The other pages are:
 
+- **Connect a system**: guided onboarding in four steps. Pick a connection the catalog has as a
+  template, name and configure yours (its settings as YAML, its secret), test it against the
+  system, and draft a first recipe from one the template is used in: the new connection takes the
+  template's place, the mappings that read from it are copied, and the verifier checks the draft
+  with the new connection in the catalog. You download the connection, mappings and recipe and
+  add them to the catalog; nothing is saved. Testing makes the console call the system's host
+  itself, from inside your network, so it runs only with `turgon console --onboarding-check`
+  (sidecar connectors also need `TURGON_CONNECTORS`); operators only, audited, the secret never
+  stored;
 - **Legacy code**: COBOL, copybooks, SQL and RPG in, a draft connection, mappings and a report out
   (see "Legacy code" above);
 

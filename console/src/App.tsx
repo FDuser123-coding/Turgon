@@ -6,6 +6,7 @@ import { Approvals } from "./pages/Approvals";
 import { Audit } from "./pages/Audit";
 import { Catalog } from "./pages/Catalog";
 import { firstName } from "./format";
+import { Connect } from "./pages/Connect";
 import { Integrations } from "./pages/Integrations";
 import { Legacy } from "./pages/Legacy";
 import { Overview } from "./pages/Overview";
@@ -44,6 +45,7 @@ export function App() {
   else if (path === "/audit") page = <Audit />;
   else if (path === "/catalog") page = <Catalog user={user} />;
   else if (path === "/legacy") page = <Legacy user={user} />;
+  else if (path === "/connect") page = <Connect user={user} />;
   else if (path === "/metadata") page = <Metadata />;
   else if (path.startsWith("/metadata/")) page = <MetadataDetail endpoint={decodeURIComponent(path.slice("/metadata/".length))} />;
   else page = <p>Not found.</p>;
@@ -76,6 +78,7 @@ export function App() {
           {item("/steward", "Data steward", "⇄", unlinked)}
           <div className="nav-group">Build</div>
           {item("/integrations", "Recipes and systems", "⌘")}
+          {item("/connect", "Connect a system", "+")}
           {item("/catalog", "Mappings", "≡")}
           {item("/legacy", "Legacy code", "⌗")}
           <div className="nav-group">Govern</div>

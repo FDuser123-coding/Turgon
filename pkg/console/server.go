@@ -6,6 +6,9 @@ package console
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
 	"embed"
 	"encoding/json"
 	"errors"
@@ -22,6 +25,7 @@ import (
 	"github.com/fduser123-coding/turgon/apis/v1alpha1"
 	"github.com/fduser123-coding/turgon/pkg/audit"
 	"github.com/fduser123-coding/turgon/pkg/catalog"
+	"github.com/fduser123-coding/turgon/pkg/connector"
 	"github.com/fduser123-coding/turgon/pkg/engine"
 	"github.com/fduser123-coding/turgon/pkg/legacy"
 	"github.com/fduser123-coding/turgon/pkg/verifier"
@@ -68,6 +72,11 @@ type Config struct {
 	// LegacyAdvisor, when set, lets the Legacy code page ask Claude for
 	// operation names and mappings (the uploaded sources are sent to it).
 	LegacyAdvisor legacy.Advisor
+	// Connectors builds connectors for onboarding's connection tests, which
+	// run only with OnboardingChecks (the console then calls the hosts an
+	// operator names).
+	Connectors       connector.Registry
+	OnboardingChecks bool
 	// Assets overrides the embedded web app; for tests and development.
 	Assets fs.FS
 }
@@ -76,6 +85,8 @@ type Config struct {
 type Server struct {
 	cfg Config
 	mux *http.ServeMux
+	// draftKey signs the mappings the Legacy code page drafts.
+	draftKey []byte
 }
 
 // New returns a console server.
@@ -84,7 +95,15 @@ func New(cfg Config) *Server {
 		sub, _ := fs.Sub(dist, "dist")
 		cfg.Assets = sub
 	}
-	s := &Server{cfg: cfg, mux: http.NewServeMux()}
+	s := &Server{cfg: cfg, mux: http.NewServeMux(), draftKey: make([]byte, 32)}
+	if k := os.Getenv("TURGON_CONSOLE_SESSION_KEY"); len(k) >= 32 {
+		// Replicas share the session key: a draft one made, another reviews.
+		mac := hmac.New(sha256.New, []byte(k))
+		mac.Write([]byte("turgon legacy drafts"))
+		s.draftKey = mac.Sum(nil)
+	} else if _, err := rand.Read(s.draftKey); err != nil {
+		panic(err) // no randomness: nothing else here would be safe either
+	}
 	s.mux.HandleFunc("GET /api/me", s.me)
 	s.mux.HandleFunc("GET /api/runs", s.listRuns)
 	s.mux.HandleFunc("GET /api/runs/{id...}", s.getRun)
@@ -104,6 +123,10 @@ func New(cfg Config) *Server {
 	s.mux.HandleFunc("GET /api/legacy", s.legacyInfo)
 	s.mux.HandleFunc("POST /api/legacy/analyze", s.legacyAnalyze)
 	s.mux.HandleFunc("POST /api/legacy/mapping", s.legacyMapping)
+	s.mux.HandleFunc("POST /api/legacy/translate", s.legacyTranslate)
+	s.mux.HandleFunc("GET /api/onboarding/templates", s.onboardingTemplates)
+	s.mux.HandleFunc("POST /api/onboarding/check", s.onboardingCheck)
+	s.mux.HandleFunc("POST /api/onboarding/draft", s.onboardingDraft)
 	s.mux.HandleFunc("GET /api/meta", s.metaOverview)
 	s.mux.HandleFunc("GET /api/meta/{endpoint}", s.metaDetail)
 	s.mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {

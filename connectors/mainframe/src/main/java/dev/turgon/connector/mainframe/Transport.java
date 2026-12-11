@@ -15,4 +15,21 @@ public interface Transport extends AutoCloseable {
 
     @Override
     default void close() throws Exception {}
+
+    /**
+     * No reply came in time. The connection itself is fine (other calls
+     * share it), so it is kept; the write is retried.
+     */
+    final class NoReply extends java.io.IOException {
+        public NoReply(String message) {
+            super(message);
+        }
+    }
+
+    /** The program did not run to its end; the connection is fine. Retried. */
+    final class ProgramFailed extends java.io.IOException {
+        public ProgramFailed(String message) {
+            super(message);
+        }
+    }
 }

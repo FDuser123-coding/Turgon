@@ -62,6 +62,10 @@ type Program struct {
 
 // Field is an elementary item of a program's interface.
 type Field struct {
+	// Top is whether it is a field of the record itself, in no group or
+	// OCCURS: the only fields a transport puts a key or ID in, or reads a
+	// status from.
+	Top     bool   `json:"top,omitempty"`
 	Name    string `json:"name"`
 	Picture string `json:"picture"`
 	Usage   string `json:"usage,omitempty"`
@@ -262,28 +266,27 @@ func unwrap(iface string) string {
 	return iface
 }
 
-// Fixed returns a copybook in fixed format (columns 8-72), which any
-// COBOL reader takes, the mainframe connector's included.
-func Fixed(copybook string) string {
-	var b strings.Builder
-	for _, line := range strings.Split(strings.TrimRight(copybook, "\n"), "\n") {
+// Copybook returns a record's copybook as the mainframe connector reads
+// it: free format, its least indented line at column 1, so no line is cut
+// at column 72 and no literal is split. (A fixed-format reader would cut a
+// long free-format line; the connector detects the format, and a line at
+// column 1 is free format.)
+func Copybook(text string) string {
+	var lines []string
+	least := -1
+	for _, line := range strings.Split(strings.TrimRight(text, "\n"), "\n") {
+		line = strings.TrimRight(line, " \t")
 		if strings.TrimSpace(line) == "" {
 			continue
 		}
-		line = strings.TrimRight(line, " ")
-		// Columns 8-72 hold 65 characters: a longer line (free-format
-		// source) goes on at the next one, split between words, as COBOL
-		// reads an entry across lines.
-		indent := line[:len(line)-len(strings.TrimLeft(line, " "))]
-		for len(line) > 65 {
-			cut := strings.LastIndex(line[:66], " ")
-			if cut <= len(indent) {
-				break // one word longer than the area: nothing to split
-			}
-			b.WriteString("       " + line[:cut] + "\n")
-			line = indent + "    " + strings.TrimLeft(line[cut:], " ")
+		if n := len(line) - len(strings.TrimLeft(line, " ")); least < 0 || n < least {
+			least = n
 		}
-		b.WriteString("       " + line + "\n")
+		lines = append(lines, line)
+	}
+	var b strings.Builder
+	for _, line := range lines {
+		b.WriteString(line[least:] + "\n")
 	}
 	return b.String()
 }
@@ -292,23 +295,38 @@ func Fixed(copybook string) string {
 func fields(copybook string) []Field {
 	var out []Field
 	var stmt strings.Builder
+	// The levels of the groups open above the next entry; the record's own
+	// 01 level does not count.
+	var open []int
 	flush := func() {
 		s := strings.TrimSpace(stmt.String())
 		stmt.Reset()
 		m := fieldRE.FindStringSubmatch(s)
-		if m == nil || m[1] == "88" {
+		if m == nil || m[1] == "88" || m[1] == "66" {
 			return
+		}
+		level := 0
+		fmt.Sscan(m[1], &level)
+		for len(open) > 0 && open[len(open)-1] >= level {
+			open = open[:len(open)-1]
 		}
 		pm := picRE.FindStringSubmatch(m[3])
-		if pm == nil || strings.Contains(strings.ToUpper(m[3]), "REDEFINES") {
+		if pm == nil {
+			if level > 1 {
+				open = append(open, level) // a group
+			}
 			return
 		}
-		f := Field{Name: strings.ToUpper(m[2]), Picture: strings.ToUpper(pm[1])}
+		if strings.Contains(strings.ToUpper(m[3]), "REDEFINES") {
+			return
+		}
+		f := Field{Name: strings.ToUpper(m[2]), Picture: strings.ToUpper(pm[1]), Top: len(open) == 0}
 		if u := usageRE.FindStringSubmatch(m[3]); u != nil {
 			f.Usage = strings.ToUpper(u[1])
 		}
 		if o := occursRE.FindStringSubmatch(m[3]); o != nil {
 			fmt.Sscan(o[1], &f.Occurs)
+			f.Top = false
 		}
 		if f.Name != "FILLER" {
 			out = append(out, f)
@@ -327,6 +345,9 @@ func fields(copybook string) []Field {
 // guess names the status, message, key and ID fields from their names.
 func guess(p *Program) {
 	for _, f := range p.Fields {
+		if !f.Top {
+			continue // the connector reads and writes top-level fields only
+		}
 		n := f.Name
 		switch {
 		case p.StatusField == "" && (n == "RETURN-CODE" || n == "RC" || strings.HasSuffix(n, "-RC") || strings.HasSuffix(n, "RETURN-CODE") || strings.HasSuffix(n, "STATUS-CODE")):

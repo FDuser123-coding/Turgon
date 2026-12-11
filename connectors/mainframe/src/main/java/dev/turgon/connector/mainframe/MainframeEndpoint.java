@@ -76,10 +76,13 @@ final class MainframeEndpoint implements Endpoint {
     private JsonNode call(MainframeConfig.Program p, ObjectNode doc) throws Exception {
         byte[] rec = p.request().encode(doc);
         byte[] reply;
+        Transport t = transport();
         try {
-            reply = transport().call(p.program(), rec, Duration.ofSeconds(cfg.timeoutSeconds()));
+            reply = t.call(p.program(), rec, Duration.ofSeconds(cfg.timeoutSeconds()));
+        } catch (Transport.NoReply | Transport.ProgramFailed e) {
+            throw e; // the connection is fine: other calls go on using it
         } catch (Exception e) {
-            dropTransport(); // a broken connection is opened again on the next call
+            dropTransport(t); // a broken connection is opened again on the next call
             throw e;
         }
         ObjectNode out = p.reply().decode(reply);
@@ -176,8 +179,9 @@ final class MainframeEndpoint implements Endpoint {
         return out;
     }
 
-    private synchronized void dropTransport() {
-        if (transport != null) {
+    /** Drops the transport that failed, unless another call already replaced it. */
+    private synchronized void dropTransport(Transport failed) {
+        if (transport == failed && transport != null) {
             try {
                 transport.close();
             } catch (Exception ignored) {

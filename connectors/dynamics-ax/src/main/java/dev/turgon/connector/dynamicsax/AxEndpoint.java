@@ -7,6 +7,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import dev.turgon.connector.sdk.CheckResult;
 import dev.turgon.connector.sdk.ConnectorException;
 import dev.turgon.connector.sdk.Endpoint;
+import java.io.IOException;
 import java.math.BigDecimal;
 import java.util.List;
 import org.w3c.dom.Document;
@@ -91,7 +92,9 @@ final class AxEndpoint implements Endpoint {
         if (key == null || key.isEmpty()) {
             throw new ConnectorException.Invalid("the write has no idempotency key: it goes into PurchOrderFormNum");
         }
-        if (key.matches("[A-Za-z0-9_\\-]{1,20}")) {
+        // A key of at most 20 characters without query operators goes in
+        // as it is, as it always did: an order made before keeps being found.
+        if (key.length() <= 20 && !key.matches(".*([*?!,<>\"'\\\\]|\\.\\.).*") && !key.isBlank()) {
             return key;
         }
         try {
@@ -215,7 +218,7 @@ final class AxEndpoint implements Endpoint {
                 Soap.text(field, Soap.KEY, "Value", id);
                 try {
                     aif.call("delete", d);
-                } catch (ConnectorException.Rejected e) {
+                } catch (ConnectorException.Rejected | IOException e) {
                     // A retried undo whose first try went through: the order is gone.
                     if (findBy("SalesId", id) != null) {
                         throw e;

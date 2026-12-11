@@ -405,7 +405,7 @@ export interface LegacyMappingField {
 export interface LegacyDrafts {
   findings: { programs: LegacyProgram[]; tables: LegacyTable[]; unsupported?: string[] };
   connection?: string;
-  mappings: { name: string; yaml: string; fields: LegacyMappingField[] }[];
+  mappings: { name: string; yaml: string; fields: LegacyMappingField[]; signature?: string }[];
   report: string;
   error?: string;
   ai: boolean;
@@ -417,4 +417,40 @@ export interface LegacyAnalyzeRequest {
   encoding: string;
   ai: boolean;
   files: { name: string; content: string }[];
+}
+
+export interface LegacyModule {
+  name: string;
+  translated: boolean;
+  files: Record<string, string>;
+  review: string;
+  zip: string;
+}
+
+// Onboarding ("Connect a system", /api/onboarding).
+export interface OnboardingTemplate {
+  name: string;
+  connector: string;
+  system?: string;
+  description?: string;
+  entities?: string[];
+  events?: string[];
+  operations?: string[];
+  secretRef?: string;
+  yaml: string;
+  recipes?: string[];
+  checkable: boolean;
+}
+
+export interface CheckResult {
+  name: string;
+  ok: boolean;
+  detail?: string;
+  fix?: string;
+}
+
+export interface OnboardingDraft {
+  recipe: string;
+  mappings: Record<string, string>;
+  report: Report;
 }

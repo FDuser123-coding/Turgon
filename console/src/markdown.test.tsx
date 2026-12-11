@@ -15,4 +15,10 @@ describe("Markdown", () => {
     expect(html).toContain("&lt;script&gt;");
     expect(html).toContain("<strong>bold</strong>");
   });
+
+  it("takes a line starting with # that is no heading as text, and ends", () => {
+    const html = renderToStaticMarkup(<Markdown text={"intro\n#include x\n#\n#####x"} />);
+    expect(html).toContain("#include x");
+    expect(html).toContain("#####x");
+  });
 });
