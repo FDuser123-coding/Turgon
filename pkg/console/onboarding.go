@@ -296,9 +296,14 @@ func (s *Server) draft(w http.ResponseWriter, r *http.Request, req OnboardingDra
 	}
 	rc := draftRecipe(base, req.Template, c.Metadata.Name)
 	mappings := map[string]string{}
+	copied := map[string]string{} // a mapping's ref: its copy's
 	for i := range rc.Spec.Steps {
 		ms := rc.Spec.Steps[i].Map
 		if ms == nil || !strings.HasPrefix(ms.From, c.Metadata.Name+".") {
+			continue
+		}
+		if ref, ok := copied[ms.Mapping]; ok {
+			ms.Mapping = ref // two steps through the same mapping: one copy
 			continue
 		}
 		orig, err := cat.Mapping(ms.Mapping)
@@ -311,7 +316,8 @@ func (s *Server) draft(w http.ResponseWriter, r *http.Request, req OnboardingDra
 			writeError(w, http.StatusBadRequest, err.Error())
 			return nil, false
 		}
-		ms.Mapping = m.Metadata.Name + "@" + m.Metadata.Version
+		copied[ms.Mapping] = m.Metadata.Name + "@" + m.Metadata.Version
+		ms.Mapping = copied[ms.Mapping]
 		body, err := yaml.Marshal(m)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error())
@@ -415,8 +421,10 @@ func draftMapping(orig *v1alpha1.Mapping, from, to string) *v1alpha1.Mapping {
 	raw, _ := json.Marshal(orig)
 	var m v1alpha1.Mapping
 	_ = json.Unmarshal(raw, &m)
-	if strings.HasPrefix(m.Spec.From, from+".") {
-		m.Spec.From = to + m.Spec.From[len(from):]
+	for _, side := range []*string{&m.Spec.From, &m.Spec.To} {
+		if strings.HasPrefix(*side, from+".") {
+			*side = to + (*side)[len(from):]
+		}
 	}
 	name := strings.Replace(orig.Metadata.Name, from, to, 1)
 	if name == orig.Metadata.Name {

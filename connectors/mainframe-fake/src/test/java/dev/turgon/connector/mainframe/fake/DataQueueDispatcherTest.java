@@ -107,6 +107,14 @@ class DataQueueDispatcherTest {
     }
 
     @Test
+    void aMissingProgramIsRefusedNotRetried() throws Exception {
+        try (ReferenceDispatcher d = new ReferenceDispatcher(REQ, RPY, CS, Map.of()); Endpoint e = bind(5)) {
+            var err = assertThrows(ConnectorException.Rejected.class, () -> e.commit("create-order", "MG-1004", JSON.readTree(ORDER)));
+            assertTrue(err.getMessage().contains("CPD0170"), err.getMessage());
+        }
+    }
+
+    @Test
     void requestsLayOutKeyProgramDeadlineRecord() throws Exception {
         // No dispatcher: the request stays on the queue, and the call times out.
         try (Endpoint e = bind(1)) {

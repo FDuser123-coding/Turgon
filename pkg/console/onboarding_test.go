@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/fduser123-coding/turgon/pkg/audit"
+	"github.com/fduser123-coding/turgon/pkg/catalog"
 	"github.com/fduser123-coding/turgon/pkg/connector"
 	"github.com/fduser123-coding/turgon/pkg/connector/rest"
 	"github.com/fduser123-coding/turgon/pkg/connector/rest/magentotest"
@@ -197,5 +198,23 @@ func TestOnboardingProposesAPullRequest(t *testing.T) {
 	off := New(Config{Runs: newRuns(), Auth: operatorAuth(), Catalogs: []string{"../../examples"}, Recorder: audit.New(&log)})
 	if rec := do(t, off, "POST", "/api/onboarding/propose", string(body), op); rec.Code != 503 {
 		t.Fatalf("no repo: %d", rec.Code)
+	}
+}
+
+// Two steps through the same mapping get one copy, and a mapping's
+// target naming the template is moved to the new connection too.
+func TestDraftRecipeCopiesEachMappingOnce(t *testing.T) {
+	cat, err := catalog.Load("../../examples")
+	if err != nil {
+		t.Fatal(err)
+	}
+	orig, err := cat.Mapping("magento-order-to-order@1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := draftMapping(orig, "magento-store", "magento-eu")
+	m.Spec.To = "magento-store.Order"
+	if got := draftMapping(m, "magento-store", "magento-eu").Spec.To; got != "magento-eu.Order" {
+		t.Fatalf("to: %s", got)
 	}
 }

@@ -287,7 +287,7 @@ func (s *Server) legacyTranslate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if strings.TrimSpace(req.Copybook) != "" {
-		p.Interface = legacy.Source(req.Copybook)
+		p.SetInterface(req.Copybook)
 	}
 	var t *legacy.Translation
 	if req.AI {

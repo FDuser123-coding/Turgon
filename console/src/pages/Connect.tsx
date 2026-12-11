@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { useObjectURL } from "../hooks";
 import { api } from "../api";
 import { Empty, ErrorBanner, Pill } from "../components";
 import { humanize } from "../format";
@@ -44,6 +45,8 @@ export function Connect({ user }: { user: User }) {
 
   function choose(t: OnboardingTemplate) {
     const n = `${t.name}-2`;
+    // Another system's credential must never be sent to this one.
+    setSecret("");
     setTpl(t);
     setName(n);
     setYaml(rename(t.yaml, t.name, n));
@@ -296,13 +299,12 @@ function Draft({ draft, connection }: { draft: OnboardingDraft; connection: { na
 }
 
 function FileCard({ name, text }: { name: string; text: string }) {
-  const url = useMemo(() => URL.createObjectURL(new Blob([text], { type: "application/yaml" })), [text]);
-  useEffect(() => () => URL.revokeObjectURL(url), [url]);
+  const url = useObjectURL(() => new Blob([text], { type: "application/yaml" }), [text]);
   return (
     <details className="file">
       <summary>
         <span className="mono">{name}</span>
-        <a className="btn btn-soft" href={url} download={name.split("/").pop()} onClick={(e) => e.stopPropagation()}>
+        <a className="btn btn-soft" href={url ?? undefined} download={name.split("/").pop()} onClick={(e) => e.stopPropagation()}>
           Download
         </a>
       </summary>

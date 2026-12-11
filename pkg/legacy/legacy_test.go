@@ -283,3 +283,19 @@ func TestGuessesTopLevelFieldsOnly(t *testing.T) {
 		t.Fatal("a key in a group fits")
 	}
 }
+
+// A pasted free-format copybook keeps its level numbers, fixed format
+// loses its sequence area, as the mainframe connector reads them.
+func TestSourceDetectsTheFormat(t *testing.T) {
+	var p Program
+	p.SetInterface("01  REC.\n    05  ORDER-NO  PIC X(10).\n    05  QTY       PIC 9(4).\n")
+	if !strings.Contains(p.Interface, "05  ORDER-NO") || len(p.Fields) != 2 || p.IDField != "ORDER-NO" {
+		t.Fatalf("%q %+v", p.Interface, p.Fields)
+	}
+	if got := Source("000100 01  REC.\n000200     05  A  PIC X.\n"); !strings.HasPrefix(got, "01  REC.") || !strings.Contains(got, "    05  A") {
+		t.Fatalf("fixed: %q", got)
+	}
+	if got := Source("      * a comment\n       01  REC.\n           05  A  PIC X.\n"); strings.Contains(got, "comment") || !strings.HasPrefix(got, "01  REC.") {
+		t.Fatalf("fixed, blank sequence area: %q", got)
+	}
+}

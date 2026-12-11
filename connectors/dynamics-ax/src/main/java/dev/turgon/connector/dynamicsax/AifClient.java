@@ -14,7 +14,7 @@ import org.w3c.dom.Document;
 class AifClient {
     /** Faults worth retrying: AX was busy or lost its database, not a refusal. */
     static final java.util.regex.Pattern TRANSIENT = java.util.regex.Pattern.compile(
-            "(?i)deadlock|timeout|timed out|not available|unavailable|busy|connection (was )?(lost|closed|reset)|try again|update conflict");
+            "(?i)deadlock|timed? ?out|server is (busy|unavailable|not available)|AOS|database (is )?(unavailable|not available)|connection (was )?(lost|closed|reset)|try again|update conflict");
     private final AxConfig cfg;
     private final String authorization;
     private final HttpClient http;

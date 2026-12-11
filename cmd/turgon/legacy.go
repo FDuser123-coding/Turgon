@@ -117,7 +117,7 @@ func legacyTranslateCmd() *cobra.Command {
 				if err != nil {
 					return err
 				}
-				p.Interface = legacy.Source(string(data))
+				p.SetInterface(string(data))
 			}
 			var t *legacy.Translation
 			if ai {

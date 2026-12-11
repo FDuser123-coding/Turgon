@@ -23,6 +23,11 @@
 
 ctl-opt main(dispatch) dftactgrp(*no) actgrp(*new) option(*srcstmt);
 
+dcl-ds pgmStatus psds qualified;
+  status   zoned(5:0) pos(11);
+  message  char(7) pos(40);
+end-ds;
+
 dcl-c MAXREC 64000;               // the request queue's MAXLEN, less 40
 dcl-c HEADER 40;
 
@@ -92,56 +97,50 @@ dcl-proc dispatch;
   enddo;
 end-proc;
 
-// pastDeadline: whether the UTC deadline YYYYMMDDHHMMSS has passed.
+// pastDeadline: whether the UTC deadline YYYYMMDDHHMMSS has passed, with
+// GRACE seconds for the two clocks' skew (keep both on NTP).
+dcl-c GRACE 30;
+
 dcl-proc pastDeadline;
   dcl-pi *n ind;
     deadline char(14) const;
   end-pi;
   dcl-s due timestamp;
-  dcl-s nowUTC timestamp;
   monitor;
     due = %timestamp(deadline: *iso0);
   on-error;
     return *off; // a deadline it cannot read: call the program
   endmon;
-  // The job's time, less its offset from UTC (system value QUTCOFFSET).
-  nowUTC = %timestamp() - %minutes(utcOffsetMinutes());
-  return nowUTC > due;
+  return utcNow() > due + %seconds(GRACE);
 end-proc;
 
-dcl-proc utcOffsetMinutes;
-  dcl-pi *n int(10) end-pi;
-  dcl-pr QWCRSVAL extpgm('QWCRSVAL');
-    receiver char(64);
-    length   int(10) const;
-    count    int(10) const;
-    names    char(10) const;
-    error    char(16);
+// utcNow: the current time in UTC, from the system's clock and time zone
+// (QWCCVTDT), whatever the job's own time zone is.
+dcl-proc utcNow;
+  dcl-pi *n timestamp end-pi;
+  dcl-pr QWCCVTDT extpgm('QWCCVTDT');
+    inFormat   char(10) const;
+    inValue    char(17) const;
+    outFormat  char(10) const;
+    outValue   char(17);
+    error      char(16);
+    inZone     char(10) const;
+    outZone    char(10) const;
+    zoneInfo   char(1);
+    zoneInfoLen int(10) const;
+    precision  char(1) const;
   end-pr;
-  dcl-ds rcv len(64) qualified;
-    count  int(10) pos(1);
-    offset int(10) pos(5);
-  end-ds;
-  dcl-s buf char(64);
+  dcl-s out char(17);
   dcl-s err char(16) inz(*allx'00');
-  dcl-s value char(5);   // +HHMM or -HHMM
-  dcl-s minutes int(10);
-  QWCRSVAL(buf: %len(buf): 1: 'QUTCOFFSET': err);
-  rcv = buf;
-  value = %subst(buf: rcv.offset + 16 + 1: 5);
-  minutes = %int(%subst(value: 2: 2)) * 60 + %int(%subst(value: 4: 2));
-  if %subst(value: 1: 1) = '-';
-    minutes = -minutes;
-  endif;
-  return minutes;
+  dcl-s info char(1);
+  // *CURRENT in the system's zone (*SYS) to *YYMD (YYYYMMDDHHMMSSmmm) in UTC.
+  QWCCVTDT('*CURRENT': ' ': '*YYMD': out: err: '*SYS': '*UTC': info: 0: '0');
+  return %timestamp(%subst(out: 1: 14): *iso0);
 end-proc;
 
-// programStatus: the exception that ended the call, from the PSDS.
+// programStatus: the exception that ended the call, from the PSDS
+// (declared globally: a subprocedure cannot declare one).
 dcl-proc programStatus;
   dcl-pi *n varchar(80) end-pi;
-  dcl-ds psds psds qualified;
-    status   zoned(5:0) pos(11);
-    message  char(7) pos(40);
-  end-ds;
-  return %trim(psds.message) + ' (status ' + %char(psds.status) + ')';
+  return %trim(pgmStatus.message) + ' (status ' + %char(pgmStatus.status) + ')';
 end-proc;

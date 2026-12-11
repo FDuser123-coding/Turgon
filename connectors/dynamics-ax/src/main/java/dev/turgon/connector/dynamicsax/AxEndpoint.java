@@ -82,9 +82,17 @@ final class AxEndpoint implements Endpoint {
     }
 
     /**
+     * What AX's query ranges read as operators or expressions: wildcards,
+     * ranges, lists, negation, comparisons, quotes, expressions in
+     * parentheses, and line breaks. ("~", which a regenerated key ends
+     * with, is none of them.)
+     */
+    static final java.util.regex.Pattern QUERY_OPERATORS = java.util.regex.Pattern.compile("[*?!,<>\"'\\\\()\\r\\n\\t]|\\.\\.");
+
+    /**
      * The purchase order number for a key: the key itself when it is at
-     * most 20 letters, digits, "_" or "-". Otherwise (a longer key, or one
-     * with characters AX's query ranges read as operators: * ? .. ! , ~)
+     * most 20 characters with none of {@link #QUERY_OPERATORS}, as it always
+     * went in. Otherwise (a longer key, or one with an operator)
      * its safe characters cut short, then a hash of the whole key, so the
      * same key always finds its order and different keys stay apart.
      */
@@ -94,7 +102,7 @@ final class AxEndpoint implements Endpoint {
         }
         // A key of at most 20 characters without query operators goes in
         // as it is, as it always did: an order made before keeps being found.
-        if (key.length() <= 20 && !key.matches(".*([*?!,<>\"'\\\\]|\\.\\.).*") && !key.isBlank()) {
+        if (key.length() <= 20 && !QUERY_OPERATORS.matcher(key).find() && !key.isBlank()) {
             return key;
         }
         try {

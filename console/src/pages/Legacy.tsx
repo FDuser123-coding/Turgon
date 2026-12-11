@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { useObjectURL } from "../hooks";
 import { api, demo } from "../api";
 import { Empty, ErrorBanner, Pill } from "../components";
 import { Markdown } from "../markdown";
@@ -254,13 +255,12 @@ function Programs({ drafts, canTranslate, onTranslate }: { drafts: LegacyDrafts;
 }
 
 function Download({ name, text }: { name: string; text: string }) {
-  const url = useMemo(() => URL.createObjectURL(new Blob([text], { type: "application/yaml" })), [text]);
-  useEffect(() => () => URL.revokeObjectURL(url), [url]);
+  const url = useObjectURL(() => new Blob([text], { type: "application/yaml" }), [text]);
   return (
     <div className="card">
       <div className="card-head">
         <span className="mono">{name}</span>
-        <a className="btn btn-soft" href={url} download={name}>
+        <a className="btn btn-soft" href={url ?? undefined} download={name}>
           Download
         </a>
       </div>
@@ -357,14 +357,10 @@ function Translate({ program, files, aiAvailable, needsCopybook, onClose }: {
   const [error, setError] = useState<string | null>(null);
   const [mod, setMod] = useState<LegacyModule | null>(null);
   const [open, setOpen] = useState("REVIEW.md");
-  const zipUrl = useMemo(() => {
-    if (!mod) return null;
-    const bytes = Uint8Array.from(atob(mod.zip), (c) => c.charCodeAt(0));
-    return URL.createObjectURL(new Blob([bytes], { type: "application/zip" }));
-  }, [mod]);
-  useEffect(() => () => {
-    if (zipUrl) URL.revokeObjectURL(zipUrl);
-  }, [zipUrl]);
+  const zipUrl = useObjectURL(
+    () => (mod ? new Blob([Uint8Array.from(atob(mod.zip), (c) => c.charCodeAt(0))], { type: "application/zip" }) : null),
+    [mod],
+  );
 
   async function run() {
     setBusy(true);

@@ -21,12 +21,17 @@ A request is one entry on `REQ`, in the connection's code page:
 
 For each request the dispatcher:
 
-- drops it without calling the program if its deadline has passed: Turgon stopped waiting, and
-  its retry carries the same key field, so the program finds whatever a late call did;
+- drops it without calling the program if its deadline has passed, by more than 30 seconds for
+  the clocks' skew (it reads UTC from the system's clock and time zone, whatever the job's; keep
+  the IBM i and Turgon's hosts on NTP): Turgon stopped waiting, and its retry carries the same key
+  field, so the program finds whatever a late call did;
 - otherwise calls the program with the record as its one parameter, and writes the record as the
   program left it to `RPY` under the correlation ID;
 - if the call fails (no such program, or an exception in it), writes `TURGONERR ` and the message
-  instead. Turgon retries the write.
+  instead. Turgon refuses the write when the program does not exist and retries it otherwise.
+  `TURGONSET` submits the dispatchers with `INQMSGRPY(*DFT)`, so an exception in a program
+  answers with its default reply instead of holding the job for the operator, and empties `RPY`
+  of replies nobody waits for any more.
 
 So a program called through Turgon takes one parameter, its record, and answers in it: the
 reply's copybook cannot be longer than the request's (the connector refuses such a connection).
