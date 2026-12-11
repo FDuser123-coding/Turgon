@@ -1,0 +1,12 @@
+# Licenses reviewed by hand: "<module or package> <license> <who reviewed it and why>".
+# go-licenses reports MIT No Attribution (MIT-0) as Unknown; MIT-0 is MIT without
+# the attribution requirement, so it allows everything MIT allows.
+github.com/segmentio/asm/ascii Unknown reviewed in the dependency update PR (LICENSE is MIT No Attribution, v1.2.1; through the MCP Go SDK's JSON encoder): permissive, fits the MIT policy
+github.com/segmentio/asm/base64 Unknown reviewed in the dependency update PR (LICENSE is MIT No Attribution, v1.2.1; through the MCP Go SDK's JSON encoder): permissive, fits the MIT policy
+github.com/segmentio/asm/cpu Unknown reviewed in the dependency update PR (LICENSE is MIT No Attribution, v1.2.1; through the MCP Go SDK's JSON encoder): permissive, fits the MIT policy
+github.com/segmentio/asm/cpu/arm Unknown reviewed in the dependency update PR (LICENSE is MIT No Attribution, v1.2.1; through the MCP Go SDK's JSON encoder): permissive, fits the MIT policy
+github.com/segmentio/asm/cpu/arm64 Unknown reviewed in the dependency update PR (LICENSE is MIT No Attribution, v1.2.1; through the MCP Go SDK's JSON encoder): permissive, fits the MIT policy
+github.com/segmentio/asm/cpu/cpuid Unknown reviewed in the dependency update PR (LICENSE is MIT No Attribution, v1.2.1; through the MCP Go SDK's JSON encoder): permissive, fits the MIT policy
+github.com/segmentio/asm/cpu/x86 Unknown reviewed in the dependency update PR (LICENSE is MIT No Attribution, v1.2.1; through the MCP Go SDK's JSON encoder): permissive, fits the MIT policy
+github.com/segmentio/asm/internal/unsafebytes Unknown reviewed in the dependency update PR (LICENSE is MIT No Attribution, v1.2.1; through the MCP Go SDK's JSON encoder): permissive, fits the MIT policy
+github.com/segmentio/asm/keyset Unknown reviewed in the dependency update PR (LICENSE is MIT No Attribution, v1.2.1; through the MCP Go SDK's JSON encoder): permissive, fits the MIT policy
