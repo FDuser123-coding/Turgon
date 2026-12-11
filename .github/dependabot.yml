@@ -1,0 +1,69 @@
+# Dependency updates as pull requests, so a new advisory arrives as a PR
+# that fixes it rather than as a red CI on an unrelated change.
+#
+# Security updates: with "Dependabot security updates" on (Settings → Code
+# security), Dependabot opens a PR as soon as an advisory affects a
+# dependency below, whatever the schedule. Version updates: once a week,
+# grouped per ecosystem into one PR, minor and patch only; majors come one
+# by one. The Go toolchain itself (the go line of go.mod) is not covered:
+# the nightly vulncheck workflow opens an issue when Go has an advisory.
+version: 2
+updates:
+  - package-ecosystem: gomod
+    directory: /
+    schedule: { interval: weekly, day: monday, time: "05:17" }
+    open-pull-requests-limit: 5
+    groups:
+      go:
+        update-types: [minor, patch]
+    labels: [dependencies]
+
+  - package-ecosystem: npm
+    directory: /console
+    schedule: { interval: weekly, day: monday, time: "05:17" }
+    open-pull-requests-limit: 5
+    groups:
+      console:
+        update-types: [minor, patch]
+    labels: [dependencies]
+
+  - package-ecosystem: gradle
+    directory: /connectors
+    schedule: { interval: weekly, day: monday, time: "05:17" }
+    open-pull-requests-limit: 5
+    groups:
+      connectors:
+        update-types: [minor, patch]
+    labels: [dependencies]
+
+  - package-ecosystem: pip
+    directory: /deploy/splink
+    schedule: { interval: weekly, day: monday, time: "05:17" }
+    groups:
+      splink:
+        update-types: [minor, patch]
+    labels: [dependencies]
+
+  - package-ecosystem: cargo
+    directory: /examples/plugins/credit-check
+    schedule: { interval: monthly }
+    groups:
+      plugins:
+        update-types: [minor, patch]
+    labels: [dependencies]
+
+  - package-ecosystem: docker
+    directories: [/, /connectors, /deploy/splink]
+    schedule: { interval: weekly, day: monday, time: "05:17" }
+    groups:
+      images:
+        update-types: [minor, patch]
+    labels: [dependencies]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: { interval: weekly, day: monday, time: "05:17" }
+    groups:
+      actions:
+        update-types: [minor, patch]
+    labels: [dependencies]

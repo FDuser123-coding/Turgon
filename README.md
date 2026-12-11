@@ -3209,6 +3209,13 @@ Postgres, envtest and the race detector, `govulncheck`, and a restore drill.
   or comments on the one already open, with the advisory, where it was found and the fixed
   version. A new Go advisory (GO-2026-6859, fixed in Go 1.26.11) otherwise first showed as a
   failing pull request that had not caused it.
+- **Dependabot** (`.github/dependabot.yml`) keeps Go modules, the console's npm packages, the
+  connectors' Gradle dependencies, the Splink image's Python packages, the example plugin's
+  crates, the Dockerfiles' base images and the workflows' actions current: once a week, minor and
+  patch updates of an ecosystem in one PR, majors one by one. Turn on *Dependabot security
+  updates* (Settings → Code security) and an advisory in any of them becomes a PR that fixes it
+  as soon as it is published, instead of a red check on an unrelated change. The Go toolchain
+  itself (the `go` line of `go.mod`) is the nightly `vulncheck`'s.
 
 ## Layout
 
