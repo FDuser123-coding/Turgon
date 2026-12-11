@@ -206,7 +206,7 @@ func TestTranslate(t *testing.T) {
 	if !strings.Contains(test, `expect("{\"QTY\":100,\"UNIT-PRICE\":1.99}", "{\"LINE-TOTAL\":189.05,\"RC\":\"00\"}");`) {
 		t.Fatalf("test:\n%s", test)
 	}
-	if rv := string(m.Files["REVIEW.md"]); !strings.Contains(rv, "Translated by the advisor") || !strings.Contains(rv, `include("legacy-pricecalc")`) {
+	if rv := string(m.Files["REVIEW.md"]); !strings.Contains(rv, "Translated by an AI agent") || !strings.Contains(rv, `include("legacy-pricecalc")`) {
 		t.Fatalf("review:\n%s", rv)
 	}
 

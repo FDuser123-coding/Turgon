@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"os"
-	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
@@ -21,24 +20,24 @@ import (
 
 // Legacy code (turgon legacy, in the console): an operator uploads a
 // program's sources and gets the drafts `turgon legacy analyze` writes; a
-// steward then approves or rejects each field of the mappings Claude
+// steward then approves or rejects each field of the mappings the agent
 // proposed, and downloads the mapping with the approved fields marked.
 // Nothing is saved to the catalog or deployed from here: the drafts go
 // through review and the catalog's own process.
 
 // LegacySource is an uploaded file.
-type LegacySource struct {
-	Name    string `json:"name"`
-	Content string `json:"content"`
-}
+type LegacySource = legacy.File
 
 // LegacyAnalyzeRequest asks for drafts from uploaded sources.
 type LegacyAnalyzeRequest struct {
-	System    string         `json:"system"`
-	Transport string         `json:"transport"`
-	Encoding  string         `json:"encoding"`
-	AI        bool           `json:"ai"`
-	Files     []LegacySource `json:"files"`
+	System    string `json:"system"`
+	Transport string `json:"transport"`
+	Encoding  string `json:"encoding"`
+	// AI asks an AI agent: Agent names which of the console's (the first
+	// when empty).
+	AI    bool           `json:"ai"`
+	Agent string         `json:"agent,omitempty"`
+	Files []LegacySource `json:"files"`
 }
 
 // LegacyDraftMapping is a mapping the advisor drafted, with its fields.
@@ -61,6 +60,8 @@ type LegacyDrafts struct {
 	// the findings and report still say what was found.
 	Error string `json:"error,omitempty"`
 	AI    bool   `json:"ai"`
+	// Agent is the agent that proposed the mappings.
+	Agent string `json:"agent,omitempty"`
 }
 
 // LegacyMappingRequest is a steward's decisions on a drafted mapping.
@@ -72,12 +73,11 @@ type LegacyMappingRequest struct {
 }
 
 const (
-	legacyMaxFiles = 200
-	legacyMaxBytes = 8 << 20
+	legacyMaxFiles = legacy.MaxSources
+	legacyMaxBytes = legacy.MaxSourceBytes
 )
 
 var (
-	legacyExt  = map[string]bool{".cbl": true, ".cob": true, ".cobol": true, ".cpy": true, ".copy": true, ".cbx": true, ".sql": true, ".ddl": true, ".rpgle": true, ".sqlrpgle": true, ".rpg": true}
 	systemName = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 )
 
@@ -90,7 +90,36 @@ func (s *Server) signDraft(yaml []byte) string {
 }
 
 func (s *Server) legacyInfo(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{"aiAvailable": s.cfg.LegacyAdvisor != nil})
+	agents := []legacy.AgentInfo{}
+	for _, a := range s.cfg.LegacyAgents {
+		agents = append(agents, a.AgentInfo)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"aiAvailable": len(agents) > 0, "agents": agents})
+}
+
+// legacyAgent is the agent a request asks for: none without AI, the named
+// one, or the first.
+func (s *Server) legacyAgent(ai bool, name string) (*legacy.Agent, string) {
+	if !ai && name == "" {
+		return nil, ""
+	}
+	if len(s.cfg.LegacyAgents) == 0 {
+		return nil, "no AI agent is enabled on this console (start it with --legacy-agents or --legacy-ai)"
+	}
+	if name == "" {
+		return &s.cfg.LegacyAgents[0], ""
+	}
+	for i := range s.cfg.LegacyAgents {
+		if s.cfg.LegacyAgents[i].Name == name {
+			return &s.cfg.LegacyAgents[i], ""
+		}
+	}
+	return nil, "no AI agent " + name + " on this console"
+}
+
+// sentTo is what the audit log keeps of where sources went: never a key.
+func sentTo(a *legacy.Agent) map[string]any {
+	return map[string]any{"agent": a.Name, "provider": a.Provider, "model": a.Model, "host": a.Host, "private": a.Private}
 }
 
 func (s *Server) legacyAnalyze(w http.ResponseWriter, r *http.Request) {
@@ -123,11 +152,13 @@ func (s *Server) legacyAnalyze(w http.ResponseWriter, r *http.Request) {
 	case len(req.Files) > legacyMaxFiles:
 		writeError(w, http.StatusBadRequest, "at most 200 files at a time")
 		return
-	case req.AI && s.cfg.LegacyAdvisor == nil:
-		writeError(w, http.StatusBadRequest, "Claude is not enabled on this console (start it with --legacy-ai)")
-		return
 	case req.Transport != "" && req.Transport != "mq" && req.Transport != "dtaq":
 		writeError(w, http.StatusBadRequest, "transport must be mq (z/OS CICS) or dtaq (IBM i)")
+		return
+	}
+	agent, msg := s.legacyAgent(req.AI, req.Agent)
+	if msg != "" {
+		writeError(w, http.StatusBadRequest, msg)
 		return
 	}
 	dir, names, ok := writeSources(w, req.Files)
@@ -141,18 +172,21 @@ func (s *Server) legacyAnalyze(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var sg *legacy.Suggestions
-	if req.AI {
+	out := LegacyDrafts{Findings: findings, Mappings: []LegacyDraftMapping{}}
+	if agent != nil {
 		// Recorded before the sources leave, whatever happens after.
-		if _, err := s.record(user.ID, "legacy.sent-to-claude", map[string]any{"system": req.System, "files": names, "for": "suggest"}); err != nil {
+		d := sentTo(agent)
+		d["system"], d["files"], d["for"] = req.System, names, "suggest"
+		if _, err := s.record(user.ID, "legacy.sent-to-agent", d); err != nil {
 			writeError(w, http.StatusBadGateway, "audit log: "+err.Error())
 			return
 		}
-		if sg, err = s.cfg.LegacyAdvisor.Suggest(r.Context(), findings); err != nil {
-			writeError(w, http.StatusBadGateway, "Claude: "+err.Error())
+		if sg, err = agent.Advisor.Suggest(r.Context(), findings); err != nil {
+			writeError(w, http.StatusBadGateway, agent.Name+": "+err.Error())
 			return
 		}
+		out.AI, out.Agent = true, agent.Name
 	}
-	out := LegacyDrafts{Findings: findings, AI: req.AI, Mappings: []LegacyDraftMapping{}}
 	d, derr := legacy.MakeDraft(findings, sg, legacy.DraftOptions{System: req.System, Transport: req.Transport, Encoding: req.Encoding})
 	if derr != nil {
 		out.Error = derr.Error()
@@ -175,8 +209,8 @@ func (s *Server) legacyAnalyze(w http.ResponseWriter, r *http.Request) {
 	}
 	if _, err := s.record(user.ID, "legacy.analyzed", map[string]any{
 		"system": req.System, "files": names, "programs": len(findings.Programs),
-		// With Claude, the programs' source left for the Claude API.
-		"sentToClaude": req.AI, "mappings": len(out.Mappings),
+		// With an agent, the programs' source left for it.
+		"sentTo": out.Agent, "mappings": len(out.Mappings),
 	}); err != nil {
 		writeError(w, http.StatusBadGateway, "audit log: "+err.Error())
 		return
@@ -188,37 +222,11 @@ func (s *Server) legacyAnalyze(w http.ResponseWriter, r *http.Request) {
 // base name, refusing other files and duplicates; it answers the request
 // itself when it fails.
 func writeSources(w http.ResponseWriter, files []LegacySource) (string, []string, bool) {
-	dir, err := os.MkdirTemp("", "turgon-legacy-")
+	dir, names, err := legacy.WriteSources(files)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeError(w, http.StatusBadRequest, err.Error())
 		return "", nil, false
 	}
-	seen := map[string]bool{}
-	var names []string
-	for _, f := range files {
-		// The base name only: an upload names no directory.
-		name := filepath.Base(strings.ReplaceAll(f.Name, `\`, "/"))
-		msg := ""
-		switch {
-		case !legacyExt[strings.ToLower(filepath.Ext(name))] || strings.HasPrefix(name, "."):
-			msg = name + ": not a COBOL, copybook, SQL or RPG source (.cbl, .cpy, .sql, .rpgle...)"
-		case seen[strings.ToLower(name)]:
-			msg = name + " is uploaded twice"
-		}
-		if msg == "" {
-			seen[strings.ToLower(name)] = true
-			names = append(names, name)
-			if err := os.WriteFile(filepath.Join(dir, name), []byte(f.Content), 0o600); err != nil {
-				msg = err.Error()
-			}
-		}
-		if msg != "" {
-			os.RemoveAll(dir)
-			writeError(w, http.StatusBadRequest, msg)
-			return "", nil, false
-		}
-	}
-	sort.Strings(names)
 	return dir, names, true
 }
 
@@ -226,6 +234,7 @@ func writeSources(w http.ResponseWriter, files []LegacySource) (string, []string
 type LegacyTranslateRequest struct {
 	Program string         `json:"program"`
 	AI      bool           `json:"ai"`
+	Agent   string         `json:"agent,omitempty"`
 	Files   []LegacySource `json:"files"`
 	// Copybook is the record's copybook, for a program without one.
 	Copybook string `json:"copybook,omitempty"`
@@ -233,10 +242,12 @@ type LegacyTranslateRequest struct {
 
 // LegacyModule is a translated connector module.
 type LegacyModule struct {
-	Name       string            `json:"name"`
-	Translated bool              `json:"translated"`
-	Files      map[string]string `json:"files"`
-	Review     string            `json:"review"`
+	Name       string `json:"name"`
+	Translated bool   `json:"translated"`
+	// Agent is the agent that translated it.
+	Agent  string            `json:"agent,omitempty"`
+	Files  map[string]string `json:"files"`
+	Review string            `json:"review"`
 	// Zip is the module as a zip archive, base64-encoded, to download.
 	Zip string `json:"zip"`
 }
@@ -262,8 +273,10 @@ func (s *Server) legacyTranslate(w http.ResponseWriter, r *http.Request) {
 	case len(req.Files) == 0 || len(req.Files) > legacyMaxFiles:
 		writeError(w, http.StatusBadRequest, "send the program's sources, and its copybooks (1 to 200 files)")
 		return
-	case req.AI && s.cfg.LegacyAdvisor == nil:
-		writeError(w, http.StatusBadRequest, "Claude is not enabled on this console (start it with --legacy-ai)")
+	}
+	agent, msg := s.legacyAgent(req.AI, req.Agent)
+	if msg != "" {
+		writeError(w, http.StatusBadRequest, msg)
 		return
 	}
 	dir, names, ok := writeSources(w, req.Files)
@@ -290,13 +303,15 @@ func (s *Server) legacyTranslate(w http.ResponseWriter, r *http.Request) {
 		p.SetInterface(req.Copybook)
 	}
 	var t *legacy.Translation
-	if req.AI {
-		if _, err := s.record(user.ID, "legacy.sent-to-claude", map[string]any{"program": p.Name, "files": names, "for": "translate"}); err != nil {
+	if agent != nil {
+		d := sentTo(agent)
+		d["program"], d["files"], d["for"] = p.Name, names, "translate"
+		if _, err := s.record(user.ID, "legacy.sent-to-agent", d); err != nil {
 			writeError(w, http.StatusBadGateway, "audit log: "+err.Error())
 			return
 		}
-		if t, err = s.cfg.LegacyAdvisor.Translate(r.Context(), *p); err != nil {
-			writeError(w, http.StatusBadGateway, "Claude: "+err.Error())
+		if t, err = agent.Advisor.Translate(r.Context(), *p); err != nil {
+			writeError(w, http.StatusBadGateway, agent.Name+": "+err.Error())
 			return
 		}
 	}
@@ -315,8 +330,11 @@ func (s *Server) legacyTranslate(w http.ResponseWriter, r *http.Request) {
 	for path, data := range m.Files {
 		out.Files[path] = string(data)
 	}
+	if agent != nil {
+		out.Agent = agent.Name
+	}
 	if _, err := s.record(user.ID, "legacy.translated", map[string]any{
-		"program": p.Name, "module": m.Name, "files": names, "sentToClaude": req.AI, "translated": m.Translated,
+		"program": p.Name, "module": m.Name, "files": names, "sentTo": out.Agent, "translated": m.Translated,
 	}); err != nil {
 		writeError(w, http.StatusBadGateway, "audit log: "+err.Error())
 		return

@@ -1,0 +1,54 @@
+# AI agents turgon legacy may send legacy sources to: --agents for
+# `turgon legacy analyze|translate`, --legacy-agents for the console, whose
+# Legacy code page lets an operator pick one for each analysis or
+# translation. Keys are never in this file: apiKeyEnv names the variable
+# that holds one. Every agent answers through a strict JSON schema; what it
+# proposes is a draft that waits for a person's review.
+agents:
+  # Claude on the Claude API: ANTHROPIC_API_KEY, or a profile from
+  # `ant auth login`.
+  - name: claude
+    provider: anthropic
+    model: claude-opus-5-5
+
+  # A model in your own network, served by Ollama or vLLM (both speak the
+  # OpenAI chat completions API with structured outputs): the sources never
+  # leave it. private tells operators so; Turgon takes your word for it.
+  - name: local-qwen
+    provider: openai
+    baseURL: http://ollama.internal:11434/v1
+    model: qwen2.5-coder:32b
+    private: true
+
+  # OpenAI, or Mistral (baseURL https://api.mistral.ai/v1).
+  - name: openai
+    provider: openai
+    model: gpt-4.1
+    apiKeyEnv: OPENAI_API_KEY
+
+  # Azure OpenAI: the resource's v1 endpoint, the deployment as the model.
+  - name: azure
+    provider: azure-openai
+    baseURL: https://contoso-ai.openai.azure.com/openai/v1
+    model: gpt-4.1
+    apiKeyEnv: AZURE_OPENAI_API_KEY
+
+  # Gemini with a Google AI Studio key.
+  - name: gemini
+    provider: gemini
+    model: gemini-2.5-pro
+    apiKeyEnv: GEMINI_API_KEY
+
+  # Gemini on Vertex AI, with Google Cloud's application default credentials.
+  - name: vertex
+    provider: vertex
+    project: contoso-integration
+    location: europe-west4
+    model: gemini-2.5-pro
+
+  # Amazon Bedrock's Converse API, with the AWS credentials of the
+  # environment. The model must support tool use.
+  - name: bedrock-llama
+    provider: bedrock
+    region: eu-central-1
+    model: meta.llama3-3-70b-instruct-v1:0

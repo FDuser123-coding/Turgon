@@ -1,5 +1,5 @@
 import { createDemoApi } from "./demo";
-import type { CheckResult, OnboardingDraft, OnboardingTemplate, LegacyAnalyzeRequest, LegacyDrafts, LegacyModule, Alerts, AuditLog, CatalogReport, HeldRequest, LinkResult, MetaDetail, MetaOverview, RunDetail, RunSummary, StewardItem, Sweep, User, Integrations } from "./types";
+import type { CheckResult, OnboardingDraft, OnboardingTemplate, LegacyAnalyzeRequest, LegacyDrafts, LegacyModule, Alerts, AuditLog, CatalogReport, HeldRequest, LinkResult, MetaDetail, MetaOverview, RunDetail, RunSummary, StewardItem, Sweep, User, Integrations, LegacyInfo, LegacyTranslateRequest } from "./types";
 
 export class ApiError extends Error {
   constructor(
@@ -99,14 +99,14 @@ const liveApi = {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(r),
     }),
-  legacyInfo: () => request<{ aiAvailable: boolean }>("/api/legacy"),
+  legacyInfo: () => request<LegacyInfo>("/api/legacy"),
   legacyAnalyze: (r: LegacyAnalyzeRequest) =>
     request<LegacyDrafts>("/api/legacy/analyze", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(r),
     }),
-  legacyTranslate: (r: { program: string; ai: boolean; files: { name: string; content: string }[]; copybook?: string }) =>
+  legacyTranslate: (r: LegacyTranslateRequest) =>
     request<LegacyModule>("/api/legacy/translate", {
       method: "POST",
       headers: { "Content-Type": "application/json" },

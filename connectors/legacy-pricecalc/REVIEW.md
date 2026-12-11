@@ -2,7 +2,7 @@
 
 Translated from `cobol/PRICECALC.cbl` (cobol). Nothing deploys this module: a person reviews it, then builds and ships it like any connector.
 
-**Translated by the advisor (Claude).** Read `PricecalcProgram.java` line by line against the original logic at its end: arithmetic (scales, rounding, truncation), conditions, and what happens on bad input.
+**Translated by an AI agent.** Read `PricecalcProgram.java` line by line against the original logic at its end: arithmetic (scales, rounding, truncation), conditions, and what happens on bad input.
 
 ## What the translation could not follow
 

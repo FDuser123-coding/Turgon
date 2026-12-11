@@ -68,7 +68,7 @@ jobs:
           provenance: mode=max
           sbom: true
       - name: Scan for vulnerabilities
-        uses: aquasecurity/trivy-action@0.33.1
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           image-ref: ${{ env.IMAGE }}@${{ steps.build.outputs.digest }}
           severity: CRITICAL
@@ -85,7 +85,7 @@ jobs:
           output-file: turgon-image.spdx.json
       - name: Attest the SBOM
         run: cosign attest --yes --type spdxjson --predicate turgon-image.spdx.json "${IMAGE}@${{ steps.build.outputs.digest }}"
-      - uses: actions/attest-build-provenance@v2
+      - uses: actions/attest-build-provenance@v4
         with:
           subject-name: ${{ env.IMAGE }}
           subject-digest: ${{ steps.build.outputs.digest }}
@@ -129,7 +129,7 @@ jobs:
           provenance: mode=max
           sbom: true
       - name: Scan for vulnerabilities
-        uses: aquasecurity/trivy-action@0.33.1
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           image-ref: ${{ env.IMAGE }}@${{ steps.build.outputs.digest }}
           severity: CRITICAL
@@ -146,7 +146,7 @@ jobs:
           output-file: turgon-splink-image.spdx.json
       - name: Attest the SBOM
         run: cosign attest --yes --type spdxjson --predicate turgon-splink-image.spdx.json "${IMAGE}@${{ steps.build.outputs.digest }}"
-      - uses: actions/attest-build-provenance@v2
+      - uses: actions/attest-build-provenance@v4
         with:
           subject-name: ${{ env.IMAGE }}
           subject-digest: ${{ steps.build.outputs.digest }}
@@ -201,7 +201,7 @@ jobs:
           provenance: mode=max
           sbom: true
       - name: Scan for vulnerabilities
-        uses: aquasecurity/trivy-action@0.33.1
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           image-ref: ${{ env.IMAGE }}@${{ steps.build.outputs.digest }}
           severity: CRITICAL
@@ -218,7 +218,7 @@ jobs:
           output-file: connector-image.spdx.json
       - name: Attest the SBOM
         run: cosign attest --yes --type spdxjson --predicate connector-image.spdx.json "${IMAGE}@${{ steps.build.outputs.digest }}"
-      - uses: actions/attest-build-provenance@v2
+      - uses: actions/attest-build-provenance@v4
         with:
           subject-name: ${{ env.IMAGE }}
           subject-digest: ${{ steps.build.outputs.digest }}

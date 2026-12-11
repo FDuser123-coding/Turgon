@@ -72,7 +72,29 @@ type Case struct {
 	Expect map[string]any `json:"expect"`
 }
 
-// Claude is an Advisor on the Claude API (ANTHROPIC_API_KEY, or a profile
+// Model answers one request with a JSON object that matches its schema.
+// Each AI provider is a Model; Advise turns one into an Advisor.
+type Model interface {
+	Answer(ctx context.Context, req Request, out any) error
+}
+
+// Request is one question for a model: the answer is an object matching
+// Schema (JSON Schema, every object closed and every property required),
+// decoded into the out argument of Answer.
+type Request struct {
+	System      string
+	Prompt      string
+	Name        string // of the answer (a tool's name, a schema's name)
+	Description string
+	Schema      map[string]any
+}
+
+// Advise returns an Advisor that asks m.
+func Advise(m Model) Advisor { return advisor{m} }
+
+type advisor struct{ m Model }
+
+// Claude is a Model on the Claude API (ANTHROPIC_API_KEY, or a profile
 // from ant auth login).
 type Claude struct {
 	Client anthropic.Client
@@ -87,12 +109,13 @@ func NewClaude(opts ...option.RequestOption) *Claude {
 
 const system = `You are reviewing legacy source code for an integration platform, Turgon, which calls mainframe and IBM i programs with the records their copybooks describe, and maps them to a canonical model. Your output is a draft a person reviews before anything runs: be precise, and say what you are unsure of rather than guessing.`
 
-// report asks for one answer through a tool with a strict schema, and
+// Answer asks for one answer through a tool with a strict schema, and
 // decodes it into out.
-func (c *Claude) report(ctx context.Context, prompt, tool, desc string, schema map[string]any, out any) error {
+func (c *Claude) Answer(ctx context.Context, req Request, out any) error {
+	tool, schema := req.Name, req.Schema
 	t := anthropic.ToolParam{
 		Name:        tool,
-		Description: anthropic.String(desc),
+		Description: anthropic.String(req.Description),
 		InputSchema: anthropic.ToolInputSchemaParam{Properties: schema["properties"], Required: toStrings(schema["required"])},
 		Strict:      anthropic.Bool(true),
 	}
@@ -103,9 +126,9 @@ func (c *Claude) report(ctx context.Context, prompt, tool, desc string, schema m
 		Thinking:  anthropic.ThinkingConfigParamUnion{OfAdaptive: &anthropic.ThinkingConfigAdaptiveParam{}},
 		// Reading legacy logic faithfully is worth thinking about.
 		OutputConfig: anthropic.OutputConfigParam{Effort: anthropic.OutputConfigEffortHigh},
-		System:       []anthropic.TextBlockParam{{Text: system}},
+		System:       []anthropic.TextBlockParam{{Text: req.System}},
 		Tools:        []anthropic.ToolUnionParam{{OfTool: &t}},
-		Messages:     []anthropic.MessageParam{anthropic.NewUserMessage(anthropic.NewTextBlock(prompt + "\n\nAnswer by calling the " + tool + " tool once."))},
+		Messages:     []anthropic.MessageParam{anthropic.NewUserMessage(anthropic.NewTextBlock(req.Prompt + "\n\nAnswer by calling the " + tool + " tool once."))},
 	})
 	if err != nil {
 		var apiErr *anthropic.Error
@@ -129,11 +152,15 @@ func (c *Claude) report(ctx context.Context, prompt, tool, desc string, schema m
 }
 
 func toStrings(v any) []string {
-	var out []string
-	for _, s := range v.([]string) {
-		out = append(out, s)
-	}
+	out, _ := v.([]string)
 	return out
+}
+
+// ask puts a question to the model with the advisor's system prompt. The
+// schema's top level is an object like the others.
+func (a advisor) ask(ctx context.Context, prompt, name, desc string, schema map[string]any, out any) error {
+	schema["type"], schema["additionalProperties"] = "object", false
+	return a.m.Answer(ctx, Request{System: system, Prompt: prompt, Name: name, Description: desc, Schema: schema}, out)
 }
 
 func obj(props map[string]any, required ...string) map[string]any {
@@ -142,8 +169,8 @@ func obj(props map[string]any, required ...string) map[string]any {
 
 func str() map[string]any { return map[string]any{"type": "string"} }
 
-// Suggest asks Claude what the programs do and how the canonical model maps to them.
-func (c *Claude) Suggest(ctx context.Context, f *Findings) (*Suggestions, error) {
+// Suggest asks the model what the programs do and how the canonical model maps to them.
+func (c advisor) Suggest(ctx context.Context, f *Findings) (*Suggestions, error) {
 	var b strings.Builder
 	b.WriteString("These programs were found. For each online program (it has an interface), name the operation it performs, the canonical entity, its risk, which other program undoes it, and map canonical document fields to its request fields as JSONata expressions over the canonical document (fields such as customerId, orderDate as YYYY-MM-DD, lines[{material, quantity, price}], externalId). Leave out output-only fields (return codes, numbers the program assigns).\n\n")
 	for _, p := range f.Programs {
@@ -159,14 +186,14 @@ func (c *Claude) Suggest(ctx context.Context, f *Findings) (*Suggestions, error)
 		"program", "operation", "entity", "risk", "undo", "summary", "fields")
 	schema := map[string]any{"properties": map[string]any{"operations": map[string]any{"type": "array", "items": op}}, "required": []string{"operations"}}
 	var out Suggestions
-	if err := c.report(ctx, b.String(), "propose_operations", "Proposes each program's operation and field mapping.", schema, &out); err != nil {
+	if err := c.ask(ctx, b.String(), "propose_operations", "Proposes each program's operation and field mapping.", schema, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
 }
 
-// Translate asks Claude to translate a program's logic to Java.
-func (c *Claude) Translate(ctx context.Context, p Program) (*Translation, error) {
+// Translate asks the model to translate a program's logic to Java.
+func (c advisor) Translate(ctx context.Context, p Program) (*Translation, error) {
 	prompt := fmt.Sprintf(`Translate the %s program %s to the body of a Java 21 method:
 
     static void run(com.fasterxml.jackson.databind.node.ObjectNode rec)
@@ -194,7 +221,7 @@ Logic:
 		} `json:"cases"`
 		Unclear []string `json:"unclear"`
 	}
-	if err := c.report(ctx, prompt+"\n\nGive each case's input and expect as a JSON object of COBOL field names, written as text.", "translation", "The program translated to Java, with test cases.", schema, &raw); err != nil {
+	if err := c.ask(ctx, prompt+"\n\nGive each case's input and expect as a JSON object of COBOL field names, written as text.", "translation", "The program translated to Java, with test cases.", schema, &raw); err != nil {
 		return nil, err
 	}
 	out := Translation{Body: raw.Body, Imports: raw.Imports, Unclear: raw.Unclear}

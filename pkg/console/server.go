@@ -69,9 +69,10 @@ type Config struct {
 	// Silences lets operators silence an alert in Alertmanager (audited in
 	// Recorder), and shows which alerts are silenced.
 	Silences Silencer
-	// LegacyAdvisor, when set, lets the Legacy code page ask Claude for
-	// operation names and mappings (the uploaded sources are sent to it).
-	LegacyAdvisor legacy.Advisor
+	// LegacyAgents are the AI agents the Legacy code page may ask for
+	// operation names, mappings and translations; operators pick one, and
+	// the uploaded sources are sent to it (audited first).
+	LegacyAgents []legacy.Agent
 	// Connectors builds connectors for onboarding's connection tests, which
 	// run only with OnboardingChecks (the console then calls the hosts an
 	// operator names).

@@ -409,6 +409,23 @@ export interface LegacyDrafts {
   report: string;
   error?: string;
   ai: boolean;
+  // agent is the AI agent that proposed the mappings.
+  agent?: string;
+}
+
+// LegacyAgent is an AI agent the console may send sources to.
+export interface LegacyAgent {
+  name: string;
+  provider: string;
+  model: string;
+  host: string;
+  // private: the model runs inside the customer's network.
+  private: boolean;
+}
+
+export interface LegacyInfo {
+  aiAvailable: boolean;
+  agents: LegacyAgent[];
 }
 
 export interface LegacyAnalyzeRequest {
@@ -416,12 +433,22 @@ export interface LegacyAnalyzeRequest {
   transport: "mq" | "dtaq";
   encoding: string;
   ai: boolean;
+  agent?: string;
   files: { name: string; content: string }[];
+}
+
+export interface LegacyTranslateRequest {
+  program: string;
+  ai: boolean;
+  agent?: string;
+  files: { name: string; content: string }[];
+  copybook?: string;
 }
 
 export interface LegacyModule {
   name: string;
   translated: boolean;
+  agent?: string;
   files: Record<string, string>;
   review: string;
   zip: string;

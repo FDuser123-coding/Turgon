@@ -3,13 +3,13 @@ import { useObjectURL } from "../hooks";
 import { api, demo } from "../api";
 import { Empty, ErrorBanner, Pill } from "../components";
 import { Markdown } from "../markdown";
-import type { LegacyDrafts, LegacyMappingField, LegacyModule, User } from "../types";
+import type { LegacyAgent, LegacyDrafts, LegacyMappingField, LegacyModule, User } from "../types";
 import demoLegacy from "../demo-legacy.json";
 
 const accept = ".cbl,.cob,.cobol,.cpy,.copy,.cbx,.sql,.ddl,.rpgle,.sqlrpgle,.rpg";
 
 // Legacy is turgon legacy analyze in the console: sources in, drafts out
-// (a mainframe connection, mappings Claude proposed, a report). A steward
+// (a mainframe connection, mappings an AI agent proposed, a report). A steward
 // approves or rejects each proposed field before the mapping is
 // downloaded. Nothing is saved to the catalog or deployed from here.
 export function Legacy({ user }: { user: User }) {
@@ -17,8 +17,9 @@ export function Legacy({ user }: { user: User }) {
   const [system, setSystem] = useState("zos-orders");
   const [transport, setTransport] = useState<"mq" | "dtaq">("mq");
   const [encoding, setEncoding] = useState("IBM037");
-  const [ai, setAi] = useState(false);
-  const [aiAvailable, setAiAvailable] = useState(false);
+  // agent is the AI agent to ask ("" for none), among the console's.
+  const [agent, setAgent] = useState("");
+  const [agents, setAgents] = useState<LegacyAgent[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [drafts, setDrafts] = useState<LegacyDrafts | null>(null);
@@ -29,7 +30,7 @@ export function Legacy({ user }: { user: User }) {
   const canAnalyze = user.roles.includes("operator");
 
   useEffect(() => {
-    api.legacyInfo().then((i) => setAiAvailable(i.aiAvailable), () => setAiAvailable(false));
+    api.legacyInfo().then((i) => setAgents(i.agents ?? []), () => setAgents([]));
   }, []);
 
   async function add(list: FileList | null) {
@@ -42,7 +43,7 @@ export function Legacy({ user }: { user: User }) {
     setBusy(true);
     setError(null);
     try {
-      const d = await api.legacyAnalyze({ system, transport, encoding, ai, files });
+      const d = await api.legacyAnalyze({ system, transport, encoding, ai: agent !== "", agent: agent || undefined, files });
       setDrafts(d);
       setTab(d.mappings.length > 0 ? "mappings" : d.connection ? "connection" : "report");
     } catch (e) {
@@ -57,7 +58,7 @@ export function Legacy({ user }: { user: User }) {
         <h1>Legacy code</h1>
         <p className="muted">
           Upload a mainframe application's sources: COBOL programs, their copybooks, SQL DDL, RPG. Turgon reads them and
-          drafts a connection that calls the programs with their own records, a report of what to check, and, with Claude,
+          drafts a connection that calls the programs with their own records, a report of what to check, and, with an AI agent,
           the mappings from Turgon's model to the programs' fields. Everything here is a draft: nothing is deployed.
         </p>
       </header>
@@ -134,22 +135,13 @@ export function Legacy({ user }: { user: User }) {
             </select>
           </label>
         </div>
-        <label className={`ai-toggle${aiAvailable ? "" : " off"}`}>
-          <input type="checkbox" checked={ai} disabled={!aiAvailable} onChange={(e) => setAi(e.target.checked)} />
-          <span>
-            <strong>Ask Claude</strong> to name each program's operation and propose mappings
-            <span className="muted small">
-              {aiAvailable
-                ? " The sources are sent to the Claude API. Proposed fields wait for a data steward's approval."
-                : " Not enabled on this console: start it with --legacy-ai."}
-            </span>
-          </span>
-        </label>
+        <AgentPicker agents={agents} value={agent} onChange={setAgent} what="name each program's operation and propose mappings"
+          after="Proposed fields wait for a data steward's approval." />
         <ErrorBanner error={error} />
         <div className="actions">
           {canAnalyze ? (
             <button className="btn btn-ok" type="button" disabled={busy || files.length === 0} onClick={() => void analyze()}>
-              {busy ? (ai ? "Reading the sources with Claude…" : "Reading the sources…") : "Analyze"}
+              {busy ? (agent ? `Reading the sources with ${agent}…` : "Reading the sources…") : "Analyze"}
             </button>
           ) : (
             <span className="muted small">An operator can analyze sources.</span>
@@ -180,7 +172,7 @@ export function Legacy({ user }: { user: User }) {
             <Programs drafts={drafts} canTranslate={canAnalyze} onTranslate={(name) => setTranslating(name)} />
           )}
           {translating && (
-            <Translate key={translating} program={translating} files={files} aiAvailable={aiAvailable}
+            <Translate key={translating} program={translating} files={files} agents={agents} initialAgent={agent}
               needsCopybook={!drafts.findings.programs.find((p) => p.name === translating)?.interface} onClose={() => setTranslating(null)} />
           )}
           {tab === "connection" &&
@@ -191,9 +183,9 @@ export function Legacy({ user }: { user: User }) {
             ))}
           {tab === "mappings" &&
             (drafts.mappings.length === 0 ? (
-              <Empty>{drafts.ai ? "Claude proposed no mapping." : "Ask Claude to propose mappings: analyze again with it on."}</Empty>
+              <Empty>{drafts.ai ? `${drafts.agent ?? "The agent"} proposed no mapping.` : "Ask an AI agent to propose mappings: analyze again with one picked."}</Empty>
             ) : (
-              drafts.mappings.map((m) => <MappingReview key={m.name} mapping={m} user={user} />)
+              drafts.mappings.map((m) => <MappingReview key={m.name} mapping={m} user={user} agent={drafts.agent} />)
             ))}
           {tab === "report" && (
             <div className="card">
@@ -269,7 +261,7 @@ function Download({ name, text }: { name: string; text: string }) {
   );
 }
 
-function MappingReview({ mapping, user }: { mapping: { name: string; yaml: string; fields: LegacyMappingField[]; signature?: string }; user: User }) {
+function MappingReview({ mapping, user, agent }: { mapping: { name: string; yaml: string; fields: LegacyMappingField[]; signature?: string }; user: User; agent?: string }) {
   const [dec, setDec] = useState<Record<string, "approved" | "rejected">>({});
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
@@ -296,7 +288,7 @@ function MappingReview({ mapping, user }: { mapping: { name: string; yaml: strin
       <div className="card-head">
         <div>
           <div className="title mono">{mapping.name}</div>
-          <div className="muted small">Proposed by Claude · approve or reject each field</div>
+          <div className="muted small">Proposed by {agent ?? "an AI agent"} · approve or reject each field</div>
         </div>
         <Pill tone="info">origin ai</Pill>
       </div>
@@ -344,14 +336,14 @@ function MappingReview({ mapping, user }: { mapping: { name: string; yaml: strin
   );
 }
 
-// Translate turns a program's logic into a Java connector module: with
-// Claude, translated; without, scaffolded around the logic kept as a
+// Translate turns a program's logic into a Java connector module: with an
+// AI agent, translated; without, scaffolded around the logic kept as a
 // comment. The module is shown with its tests and review checklist, and
 // downloaded as a zip; nothing builds or deploys it here.
-function Translate({ program, files, aiAvailable, needsCopybook, onClose }: {
-  program: string; files: { name: string; content: string }[]; aiAvailable: boolean; needsCopybook: boolean; onClose: () => void;
+function Translate({ program, files, agents, initialAgent, needsCopybook, onClose }: {
+  program: string; files: { name: string; content: string }[]; agents: LegacyAgent[]; initialAgent: string; needsCopybook: boolean; onClose: () => void;
 }) {
-  const [ai, setAi] = useState(aiAvailable);
+  const [agent, setAgent] = useState(initialAgent);
   const [copybook, setCopybook] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -366,7 +358,7 @@ function Translate({ program, files, aiAvailable, needsCopybook, onClose }: {
     setBusy(true);
     setError(null);
     try {
-      setMod(await api.legacyTranslate({ program, ai, files, copybook: copybook.trim() || undefined }));
+      setMod(await api.legacyTranslate({ program, ai: agent !== "", agent: agent || undefined, files, copybook: copybook.trim() || undefined }));
       setOpen("REVIEW.md");
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -396,19 +388,12 @@ function Translate({ program, files, aiAvailable, needsCopybook, onClose }: {
               <textarea className="mono" rows={5} value={copybook} onChange={(e) => setCopybook(e.target.value)} placeholder={"01  REC.\n    05  ORDER-NO  PIC X(10)."} />
             </label>
           )}
-          <label className={`ai-toggle${aiAvailable ? "" : " off"}`}>
-            <input type="checkbox" checked={ai} disabled={!aiAvailable} onChange={(e) => setAi(e.target.checked)} />
-            <span>
-              <strong>Translate with Claude</strong>
-              <span className="muted small">
-                {aiAvailable ? " The program's source is sent to the Claude API." : " Not enabled on this console: the module is scaffolded, its logic left to translate by hand."}
-              </span>
-            </span>
-          </label>
+          <AgentPicker agents={agents} value={agent} onChange={setAgent} what="translate the logic"
+            none="Without one, the module is scaffolded and its logic left to translate by hand." />
           <ErrorBanner error={error} />
           <div className="actions">
             <button className="btn btn-ok" type="button" disabled={busy || (needsCopybook && !copybook.trim())} onClick={() => void run()}>
-              {busy ? (ai ? "Claude is translating…" : "Writing the module…") : ai ? "Translate" : "Scaffold the module"}
+              {busy ? (agent ? `${agent} is translating…` : "Writing the module…") : agent ? "Translate" : "Scaffold the module"}
             </button>
           </div>
         </>
@@ -418,7 +403,7 @@ function Translate({ program, files, aiAvailable, needsCopybook, onClose }: {
           <div className="module-head">
             <span>
               <span className="mono">{mod.name}</span>{" "}
-              <Pill tone={mod.translated ? "info" : "neutral"}>{mod.translated ? "translated by Claude" : "scaffolded"}</Pill>
+              <Pill tone={mod.translated ? "info" : "neutral"}>{mod.translated ? `translated by ${mod.agent ?? "an AI agent"}` : "scaffolded"}</Pill>
             </span>
             {zipUrl && (
               <a className="btn btn-ok" href={zipUrl} download={`${mod.name}.zip`}>
@@ -444,5 +429,61 @@ function Translate({ program, files, aiAvailable, needsCopybook, onClose }: {
         </>
       )}
     </article>
+  );
+}
+
+const providers: Record<string, string> = {
+  anthropic: "Claude API",
+  openai: "OpenAI-compatible",
+  "azure-openai": "Azure OpenAI",
+  gemini: "Gemini API",
+  vertex: "Vertex AI",
+  bedrock: "Amazon Bedrock",
+};
+
+// AgentPicker picks the AI agent the sources go to, or none, and says
+// where they would go: inside the network, or to which provider's host.
+function AgentPicker({ agents, value, onChange, what, after, none }: {
+  agents: LegacyAgent[]; value: string; onChange: (name: string) => void; what: string; after?: string; none?: string;
+}) {
+  if (agents.length === 0) {
+    return (
+      <div className="agent-pick off">
+        <strong>No AI agent</strong>
+        <span className="muted small">
+          Not enabled on this console: start it with --legacy-agents (Claude, OpenAI-compatible models, Gemini, Vertex AI, Bedrock) or --legacy-ai.
+          {none ? ` ${none}` : ""}
+        </span>
+      </div>
+    );
+  }
+  const a = agents.find((x) => x.name === value);
+  return (
+    <div className={`agent-pick${a ? "" : " none"}`}>
+      <label className="agent-pick-row">
+        <span>
+          <strong>AI agent</strong> <span className="muted">to {what}</span>
+        </span>
+        <select value={value} onChange={(e) => onChange(e.target.value)} aria-label="AI agent">
+          <option value="">None</option>
+          {agents.map((x) => (
+            <option key={x.name} value={x.name}>
+              {x.name} · {x.model}
+            </option>
+          ))}
+        </select>
+      </label>
+      {a ? (
+        <div className="agent-where">
+          <Pill tone={a.private ? "ok" : "warn"}>{a.private ? "stays in your network" : "leaves your network"}</Pill>
+          <span className="muted small">
+            The sources are sent to {providers[a.provider] ?? a.provider} ({a.model}) at <span className="mono">{a.host}</span>, recorded in the audit log first.
+            {after ? ` ${after}` : ""}
+          </span>
+        </div>
+      ) : (
+        <span className="muted small">Nothing leaves the console.{none ? ` ${none}` : ""}</span>
+      )}
+    </div>
   );
 }

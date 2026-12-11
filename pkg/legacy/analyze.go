@@ -1,7 +1,7 @@
 // Package legacy reads legacy source code (COBOL programs and copybooks,
 // SQL DDL, RPG) and drafts how Turgon connects to it: a mainframe
 // connection whose programs are called with their own copybooks, the
-// tables change capture can follow, and, with Claude as an advisor,
+// tables change capture can follow, and, with an AI agent as an advisor,
 // mappings to the canonical model and translations of programs that
 // cannot be called as they are. Everything it writes is a draft for a
 // person to review: mappings it suggests carry origin "ai", which the

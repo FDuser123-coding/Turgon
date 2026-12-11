@@ -43,7 +43,7 @@ func TestClaudeSuggest(t *testing.T) {
 		"program": "ORDCRT", "operation": "create-order", "entity": "SalesOrder", "risk": "high", "undo": "", "summary": "creates an order",
 		"fields": []any{map[string]any{"target": "CUST-NO", "expression": "$number(customerId)", "confidence": 0.9, "rationale": "the customer"}},
 	}}}, &req)
-	c := NewClaude(option.WithBaseURL(srv.URL), option.WithAPIKey("test"), option.WithMaxRetries(0))
+	c := Advise(NewClaude(option.WithBaseURL(srv.URL), option.WithAPIKey("test"), option.WithMaxRetries(0)))
 	s, err := c.Suggest(context.Background(), analyzed(t))
 	if err != nil {
 		t.Fatal(err)
@@ -76,7 +76,7 @@ func TestClaudeTranslate(t *testing.T) {
 		"cases":   []any{map[string]any{"name": "ok", "input": `{"QTY": 1}`, "expect": `{"RC": "00"}`}, map[string]any{"name": "bad", "input": "QTY=1", "expect": "{}"}},
 		"unclear": []string{},
 	}, &req)
-	c := NewClaude(option.WithBaseURL(srv.URL), option.WithAPIKey("test"), option.WithMaxRetries(0))
+	c := Advise(NewClaude(option.WithBaseURL(srv.URL), option.WithAPIKey("test"), option.WithMaxRetries(0)))
 	tr, err := c.Translate(context.Background(), program(t, analyzed(t), "PRICECALC"))
 	if err != nil {
 		t.Fatal(err)
@@ -96,7 +96,7 @@ func TestClaudeNoToolCall(t *testing.T) {
 		w.Write([]byte(`{"id":"m","type":"message","role":"assistant","model":"claude-opus-5-5","stop_reason":"end_turn","content":[{"type":"text","text":"I cannot."}],"usage":{"input_tokens":1,"output_tokens":1}}`))
 	}))
 	defer srv.Close()
-	c := NewClaude(option.WithBaseURL(srv.URL), option.WithAPIKey("test"), option.WithMaxRetries(0))
+	c := Advise(NewClaude(option.WithBaseURL(srv.URL), option.WithAPIKey("test"), option.WithMaxRetries(0)))
 	if _, err := c.Suggest(context.Background(), analyzed(t)); err == nil || !strings.Contains(err.Error(), "without calling propose_operations") {
 		t.Fatalf("%v", err)
 	}

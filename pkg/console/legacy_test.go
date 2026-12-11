@@ -44,15 +44,19 @@ func legacyUpload(t *testing.T, ai bool) string {
 }
 
 // An operator uploads sources and gets the drafts; a steward approves or
-// rejects each field Claude proposed and downloads the mapping. Both are
-// audited, the upload saying whether the sources went to Claude.
+// rejects each field the agent proposed and downloads the mapping. Both are
+// audited, the upload saying which agent the sources went to.
 func TestLegacyPage(t *testing.T) {
 	var log bytes.Buffer
 	a := operatorAuth()
 	a.StewardGroup = "turgon-stewards"
-	s := New(Config{Runs: newRuns(), Auth: a, Recorder: audit.New(&log), LegacyAdvisor: cannedAdvisor{}})
+	s := New(Config{Runs: newRuns(), Auth: a, Recorder: audit.New(&log), LegacyAgents: []legacy.Agent{
+		{AgentInfo: legacy.AgentInfo{Name: "local-llama", Provider: "openai", Model: "llama3.3", Host: "ollama.internal:11434", Private: true}, Advisor: cannedAdvisor{}},
+		{AgentInfo: legacy.AgentInfo{Name: "gemini", Provider: "gemini", Model: "gemini-2.5-pro", Host: "generativelanguage.googleapis.com"}, Advisor: cannedAdvisor{}},
+	}})
 
-	if rec := do(t, s, "GET", "/api/legacy", "", as("vera@example.com", "sales")); !strings.Contains(rec.Body.String(), `"aiAvailable":true`) {
+	if rec := do(t, s, "GET", "/api/legacy", "", as("vera@example.com", "sales")); !strings.Contains(rec.Body.String(), `"aiAvailable":true`) ||
+		!strings.Contains(rec.Body.String(), `{"name":"gemini","provider":"gemini","model":"gemini-2.5-pro","host":"generativelanguage.googleapis.com","private":false}`) {
 		t.Fatalf("%d %s", rec.Code, rec.Body)
 	}
 	if rec := do(t, s, "POST", "/api/legacy/analyze", legacyUpload(t, false), as("vera@example.com", "sales")); rec.Code != 403 {
@@ -69,8 +73,26 @@ func TestLegacyPage(t *testing.T) {
 	if len(d.Findings.Programs) != 2 || !strings.Contains(d.Connection, "create-order:") || len(d.Mappings) != 1 || len(d.Mappings[0].Fields) != 2 || !strings.Contains(d.Report, "ORDCRT") {
 		t.Fatalf("%+v", d)
 	}
-	if !strings.Contains(log.String(), `"legacy.analyzed"`) || !strings.Contains(log.String(), `"sentToClaude":true`) {
+	// With no agent named, the first.
+	if d.Agent != "local-llama" || !strings.Contains(log.String(), `"legacy.analyzed"`) || !strings.Contains(log.String(), `"sentTo":"local-llama"`) {
 		t.Fatalf("audit: %s", log.String())
+	}
+	// The operator picks another; an unknown one is refused before anything is sent.
+	var up LegacyAnalyzeRequest
+	json.Unmarshal([]byte(legacyUpload(t, true)), &up)
+	up.Agent = "gemini"
+	b, _ := json.Marshal(up)
+	if rec := do(t, s, "POST", "/api/legacy/analyze", string(b), as("olga@example.com", "turgon-operators")); rec.Code != 200 || !strings.Contains(rec.Body.String(), `"agent":"gemini"`) {
+		t.Fatalf("gemini: %d %s", rec.Code, rec.Body)
+	}
+	if !strings.Contains(log.String(), `"agent":"gemini","files":`) || !strings.Contains(log.String(), `"host":"generativelanguage.googleapis.com"`) {
+		t.Fatalf("audit lacks where the sources went: %s", log.String())
+	}
+	up.Agent = "chatgpt"
+	b, _ = json.Marshal(up)
+	before := log.Len()
+	if rec := do(t, s, "POST", "/api/legacy/analyze", string(b), as("olga@example.com", "turgon-operators")); rec.Code != 400 || !strings.Contains(rec.Body.String(), "no AI agent chatgpt") || log.Len() != before {
+		t.Fatalf("unknown agent: %d %s", rec.Code, rec.Body)
 	}
 
 	// Paths and other files are refused.
@@ -110,15 +132,15 @@ func TestLegacyPage(t *testing.T) {
 	}
 	// Only a mapping this console drafted, unchanged, can be reviewed.
 	forged := strings.Replace(m.YAML, "$number(customerId)", "'0'", 1)
-	b, _ := json.Marshal(LegacyMappingRequest{YAML: forged, Signature: m.Signature, Decisions: map[string]string{"CUST-NO": "approved", "ORD-DATE": "approved"}})
+	b, _ = json.Marshal(LegacyMappingRequest{YAML: forged, Signature: m.Signature, Decisions: map[string]string{"CUST-NO": "approved", "ORD-DATE": "approved"}})
 	if r := do(t, s, "POST", "/api/legacy/mapping", string(b), steward); r.Code != 400 || !strings.Contains(r.Body.String(), "not a mapping this console drafted") {
 		t.Fatalf("forged: %d %s", r.Code, r.Body)
 	}
 	if !strings.Contains(log.String(), `"yamlSha256"`) || !strings.Contains(log.String(), `"CUST-NO":"$number(customerId)"`) {
 		t.Fatalf("audit lacks what was approved: %s", log.String())
 	}
-	// The sources were recorded as sent to Claude before they were.
-	if !strings.Contains(log.String(), `"legacy.sent-to-claude"`) {
+	// The sources were recorded as sent before they were.
+	if !strings.Contains(log.String(), `"legacy.sent-to-agent"`) {
 		t.Fatalf("audit: %s", log.String())
 	}
 	bad, _ = json.Marshal(LegacyAnalyzeRequest{Transport: "ftp", Files: []LegacySource{{Name: "a.cbl", Content: "x"}}})
@@ -128,11 +150,14 @@ func TestLegacyPage(t *testing.T) {
 }
 
 // An operator translates a program into a connector module: its files, its
-// review checklist and a zip to download; audited, saying whether the
-// source went to Claude.
+// review checklist and a zip to download; audited, saying which agent the
+// source went to.
 func TestLegacyTranslate(t *testing.T) {
 	var log bytes.Buffer
-	s := New(Config{Runs: newRuns(), Auth: operatorAuth(), Recorder: audit.New(&log), LegacyAdvisor: cannedAdvisor{}})
+	s := New(Config{Runs: newRuns(), Auth: operatorAuth(), Recorder: audit.New(&log), LegacyAgents: []legacy.Agent{
+		{AgentInfo: legacy.AgentInfo{Name: "local-llama", Provider: "openai", Model: "llama3.3", Host: "ollama.internal:11434", Private: true}, Advisor: cannedAdvisor{}},
+		{AgentInfo: legacy.AgentInfo{Name: "gemini", Provider: "gemini", Model: "gemini-2.5-pro", Host: "generativelanguage.googleapis.com"}, Advisor: cannedAdvisor{}},
+	}})
 	data, err := os.ReadFile(filepath.Join("..", "legacy", "testdata", "src", "cobol", "PRICECALC.cbl"))
 	if err != nil {
 		t.Fatal(err)
@@ -164,7 +189,7 @@ func TestLegacyTranslate(t *testing.T) {
 	if err != nil || len(zr.File) != len(m.Files) || !strings.HasPrefix(zr.File[0].Name, "legacy-pricecalc/") {
 		t.Fatalf("zip: %v %d", err, len(zr.File))
 	}
-	if !strings.Contains(log.String(), `"legacy.translated"`) || !strings.Contains(log.String(), `"sentToClaude":true`) {
+	if !strings.Contains(log.String(), `"legacy.translated"`) || !strings.Contains(log.String(), `"sentTo":"local-llama"`) {
 		t.Fatalf("audit: %s", log.String())
 	}
 	if rec := do(t, s, "POST", "/api/legacy/translate", body("NOPE", false), as("olga@example.com", "turgon-operators")); rec.Code != 400 || !strings.Contains(rec.Body.String(), "no program NOPE") {

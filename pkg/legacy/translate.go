@@ -325,7 +325,7 @@ func review(p Program, t *Translation, name, class string) string {
 	if t == nil {
 		b.WriteString("**Not translated.** No advisor was used: `" + class + "Program.run` throws, and the program's logic is in a comment at the end of the file. Translate it by hand, or run `turgon legacy translate` again with `--ai`.\n\n")
 	} else {
-		b.WriteString("**Translated by the advisor (Claude).** Read `" + class + "Program.java` line by line against the original logic at its end: arithmetic (scales, rounding, truncation), conditions, and what happens on bad input.\n\n")
+		b.WriteString("**Translated by an AI agent.** Read `" + class + "Program.java` line by line against the original logic at its end: arithmetic (scales, rounding, truncation), conditions, and what happens on bad input.\n\n")
 		if len(t.Unclear) > 0 {
 			b.WriteString("## What the translation could not follow\n\n")
 			for _, u := range t.Unclear {
