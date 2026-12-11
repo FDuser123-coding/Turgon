@@ -47,7 +47,9 @@ agents:
     model: gemini-2.5-pro
 
   # Amazon Bedrock's Converse API, with the AWS credentials of the
-  # environment. The model must support tool use.
+  # environment. The model must support tool use. Without maxTokens the
+  # model's default output cap applies: set it to what the model allows
+  # if translations come back cut short.
   - name: bedrock-llama
     provider: bedrock
     region: eu-central-1

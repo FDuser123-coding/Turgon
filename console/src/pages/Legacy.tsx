@@ -172,7 +172,7 @@ export function Legacy({ user }: { user: User }) {
             <Programs drafts={drafts} canTranslate={canAnalyze} onTranslate={(name) => setTranslating(name)} />
           )}
           {translating && (
-            <Translate key={translating} program={translating} files={files} agents={agents} initialAgent={agent}
+            <Translate key={translating} program={translating} files={files} agents={agents} initialAgent={drafts.agent ?? ""}
               needsCopybook={!drafts.findings.programs.find((p) => p.name === translating)?.interface} onClose={() => setTranslating(null)} />
           )}
           {tab === "connection" &&

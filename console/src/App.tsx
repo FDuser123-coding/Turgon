@@ -9,6 +9,7 @@ import { firstName } from "./format";
 import { Connect } from "./pages/Connect";
 import { Integrations } from "./pages/Integrations";
 import { Legacy } from "./pages/Legacy";
+import { Agents } from "./pages/Agents";
 import { Overview } from "./pages/Overview";
 import { Recipe } from "./pages/Recipe";
 import { Metadata, MetadataDetail } from "./pages/Metadata";
@@ -45,6 +46,7 @@ export function App() {
   else if (path === "/audit") page = <Audit />;
   else if (path === "/catalog") page = <Catalog user={user} />;
   else if (path === "/legacy") page = <Legacy user={user} />;
+  else if (path === "/agents") page = <Agents user={user} />;
   else if (path === "/connect") page = <Connect user={user} />;
   else if (path === "/metadata") page = <Metadata />;
   else if (path.startsWith("/metadata/")) page = <MetadataDetail endpoint={decodeURIComponent(path.slice("/metadata/".length))} />;
@@ -84,6 +86,7 @@ export function App() {
           <div className="nav-group">Govern</div>
           {item("/audit", "Audit log", "◷")}
           {item("/metadata", "Metadata and drift", "◇")}
+          {item("/agents", "AI agents", "✦")}
         </nav>
         <div className="side-foot">
           {user && (

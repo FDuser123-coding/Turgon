@@ -1,6 +1,7 @@
 package console
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
@@ -75,6 +76,9 @@ type LegacyMappingRequest struct {
 const (
 	legacyMaxFiles = legacy.MaxSources
 	legacyMaxBytes = legacy.MaxSourceBytes
+	// legacyBodyBytes leaves room for JSON escaping (every newline and quote
+	// doubles): the 8 MB limit applies to the sources themselves.
+	legacyBodyBytes = 2*legacyMaxBytes + 64<<10
 )
 
 var (
@@ -90,29 +94,53 @@ func (s *Server) signDraft(yaml []byte) string {
 }
 
 func (s *Server) legacyInfo(w http.ResponseWriter, r *http.Request) {
+	views, err := s.agentViews(r.Context())
+	if err != nil {
+		writeError(w, http.StatusBadGateway, "agents' state: "+err.Error())
+		return
+	}
+	// Only the agents operators may pick: opened, and not turned off.
 	agents := []legacy.AgentInfo{}
-	for _, a := range s.cfg.LegacyAgents {
-		agents = append(agents, a.AgentInfo)
+	for _, v := range views {
+		if v.Usable {
+			agents = append(agents, v.AgentInfo)
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"aiAvailable": len(agents) > 0, "agents": agents})
 }
 
 // legacyAgent is the agent a request asks for: none without AI, the named
-// one, or the first.
-func (s *Server) legacyAgent(ai bool, name string) (*legacy.Agent, string) {
+// one, or the first usable one. It refuses an agent turned off or that
+// could not be opened.
+func (s *Server) legacyAgent(ctx context.Context, ai bool, name string) (*legacy.Agent, string) {
 	if !ai && name == "" {
 		return nil, ""
 	}
-	if len(s.cfg.LegacyAgents) == 0 {
-		return nil, "no AI agent is enabled on this console (start it with --legacy-agents or --legacy-ai)"
+	if !ai {
+		// Naming an agent sends the sources to it: say so, not by accident.
+		return nil, "the request names agent " + name + " but not ai: set ai to send the sources to it"
+	}
+	views, err := s.agentViews(ctx)
+	if err != nil {
+		return nil, "agents' state: " + err.Error()
+	}
+	for i, v := range views {
+		if name != "" && v.Name != name {
+			continue
+		}
+		switch {
+		case v.Usable:
+			return &s.cfg.LegacyAgents[i], ""
+		case name == "":
+			continue
+		case v.Unavailable != "":
+			return nil, "AI agent " + name + " cannot be used: " + v.Unavailable
+		default:
+			return nil, "AI agent " + name + " is turned off: " + v.Reason
+		}
 	}
 	if name == "" {
-		return &s.cfg.LegacyAgents[0], ""
-	}
-	for i := range s.cfg.LegacyAgents {
-		if s.cfg.LegacyAgents[i].Name == name {
-			return &s.cfg.LegacyAgents[i], ""
-		}
+		return nil, "no AI agent is enabled on this console (start it with --legacy-agents or --legacy-ai, and see the AI agents page)"
 	}
 	return nil, "no AI agent " + name + " on this console"
 }
@@ -133,7 +161,7 @@ func (s *Server) legacyAnalyze(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req LegacyAnalyzeRequest
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, legacyMaxBytes+64<<10))
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, legacyBodyBytes))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid request (at most 8 MB of sources): "+err.Error())
@@ -156,7 +184,7 @@ func (s *Server) legacyAnalyze(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "transport must be mq (z/OS CICS) or dtaq (IBM i)")
 		return
 	}
-	agent, msg := s.legacyAgent(req.AI, req.Agent)
+	agent, msg := s.legacyAgent(r.Context(), req.AI, req.Agent)
 	if msg != "" {
 		writeError(w, http.StatusBadRequest, msg)
 		return
@@ -263,7 +291,7 @@ func (s *Server) legacyTranslate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req LegacyTranslateRequest
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, legacyMaxBytes+64<<10))
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, legacyBodyBytes))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid request (at most 8 MB of sources): "+err.Error())
@@ -274,7 +302,7 @@ func (s *Server) legacyTranslate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "send the program's sources, and its copybooks (1 to 200 files)")
 		return
 	}
-	agent, msg := s.legacyAgent(req.AI, req.Agent)
+	agent, msg := s.legacyAgent(r.Context(), req.AI, req.Agent)
 	if msg != "" {
 		writeError(w, http.StatusBadRequest, msg)
 		return

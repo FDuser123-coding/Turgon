@@ -73,6 +73,9 @@ type Config struct {
 	// operation names, mappings and translations; operators pick one, and
 	// the uploaded sources are sent to it (audited first).
 	LegacyAgents []legacy.Agent
+	// AgentStates keeps which agents operators turned off, and their last
+	// checks (the AI agents page); without it every agent is on.
+	AgentStates AgentStore
 	// Connectors builds connectors for onboarding's connection tests, which
 	// run only with OnboardingChecks (the console then calls the hosts an
 	// operator names).
@@ -125,6 +128,9 @@ func New(cfg Config) *Server {
 	s.mux.HandleFunc("GET /api/alerts", s.alerts)
 	s.mux.HandleFunc("POST /api/alerts/silence", s.silenceAlert)
 	s.mux.HandleFunc("GET /api/legacy", s.legacyInfo)
+	s.mux.HandleFunc("GET /api/legacy/agents", s.agentsList)
+	s.mux.HandleFunc("POST /api/legacy/agents/check", s.agentsCheck)
+	s.mux.HandleFunc("POST /api/legacy/agents/state", s.agentsState)
 	s.mux.HandleFunc("POST /api/legacy/analyze", s.legacyAnalyze)
 	s.mux.HandleFunc("POST /api/legacy/mapping", s.legacyMapping)
 	s.mux.HandleFunc("POST /api/legacy/translate", s.legacyTranslate)

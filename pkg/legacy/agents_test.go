@@ -73,6 +73,13 @@ func TestOpenAICompatible(t *testing.T) {
 	if a.Host != strings.TrimPrefix(srv.URL, "http://") || !a.Private {
 		t.Fatalf("info: %+v", a.AgentInfo)
 	}
+	if _, ok := body["max_completion_tokens"]; ok {
+		t.Fatal("a cap was sent without maxTokens")
+	}
+	capped, _ := AgentConfig{Name: "local", Provider: "openai", Model: "llama3.3", BaseURL: srv.URL + "/v1", Private: true, MaxTokens: 8000}.Open(context.Background())
+	if _, err := capped.Advisor.Suggest(context.Background(), analyzed(t)); err != nil || body["max_completion_tokens"] != float64(8000) {
+		t.Fatalf("cap: %v %v", body["max_completion_tokens"], err)
+	}
 }
 
 func TestAzureOpenAI(t *testing.T) {
@@ -223,6 +230,17 @@ func TestBedrock(t *testing.T) {
 	if spec["name"] != "propose_operations" || spec["inputSchema"].(map[string]any)["json"] == nil {
 		t.Fatalf("tool: %v", spec)
 	}
+	// No output cap asked of a model whose cap is not known: Bedrock refuses more than a model allows.
+	if _, ok := body["inferenceConfig"]; ok {
+		t.Fatalf("inferenceConfig sent without maxTokens: %v", body["inferenceConfig"])
+	}
+	a2, _ := AgentConfig{Name: "bedrock", Provider: "bedrock", Model: "meta.llama3-3-70b-instruct-v1:0", Region: "eu-central-1", BaseURL: srv.URL, Private: true, MaxTokens: 2048}.Open(context.Background())
+	if _, err := a2.Advisor.Suggest(context.Background(), analyzed(t)); err != nil {
+		t.Fatal(err)
+	}
+	if ic, _ := body["inferenceConfig"].(map[string]any); ic["maxTokens"] != float64(2048) {
+		t.Fatalf("maxTokens: %v", body["inferenceConfig"])
+	}
 	if info, _ := (AgentConfig{Name: "b", Provider: "bedrock", Model: "m", Region: "us-east-1"}).info(); info.Host != "bedrock-runtime.us-east-1.amazonaws.com" {
 		t.Fatalf("bedrock host: %v", info.Host)
 	}
@@ -272,5 +290,49 @@ func TestLoadAgents(t *testing.T) {
 	// A key named but not set is an error when the agent opens, not later.
 	if _, err := (AgentConfig{Name: "g", Provider: "gemini", Model: "m", APIKeyEnv: "TURGON_TEST_UNSET_KEY"}).Open(context.Background()); err == nil || !strings.Contains(err.Error(), "TURGON_TEST_UNSET_KEY is not set") {
 		t.Fatalf("unset key: %v", err)
+	}
+}
+
+// Check asks an agent about the sample programs and says whether its
+// answers are usable.
+func TestCheck(t *testing.T) {
+	ok := Agent{AgentInfo: AgentInfo{Name: "ok"}, Advisor: checkAdvisor{}}
+	r := Check(context.Background(), ok)
+	if !r.OK() || !strings.Contains(r.Suggest.Detail, "ORDCRT: create-order, 1 fields") || !strings.Contains(r.Translate.Detail, "legacy-pricecalc") {
+		t.Fatalf("%+v", r)
+	}
+	bad := Agent{AgentInfo: AgentInfo{Name: "bad"}, Advisor: checkAdvisor{badExpr: true, emptyBody: true}}
+	r = Check(context.Background(), bad)
+	if r.Suggest.OK || !strings.Contains(r.Suggest.Error, "not JSONata") || r.Translate.OK || !strings.Contains(r.Translate.Error, "empty method body") {
+		t.Fatalf("%+v", r)
+	}
+}
+
+type checkAdvisor struct{ badExpr, emptyBody bool }
+
+func (c checkAdvisor) Suggest(context.Context, *Findings) (*Suggestions, error) {
+	expr := "$number(customerId)"
+	if c.badExpr {
+		expr = "$number(customerId"
+	}
+	return &Suggestions{Operations: []OperationSuggestion{{Program: "ORDCRT", Operation: "create-order", Fields: []FieldMapping{{Target: "CUST-NO", Expression: expr}}}}}, nil
+}
+
+func (c checkAdvisor) Translate(context.Context, Program) (*Translation, error) {
+	if c.emptyBody {
+		return &Translation{Body: " "}, nil
+	}
+	return &Translation{Body: `rec.put("RC", "00");`}, nil
+}
+
+// An agent whose key is not set is listed as unavailable, not an error.
+func TestOpenAgentsListed(t *testing.T) {
+	agents, err := OpenAgentsListed(context.Background(), []AgentConfig{
+		{Name: "g", Provider: "gemini", Model: "m", APIKeyEnv: "TURGON_TEST_UNSET_KEY"},
+		{Name: "local", Provider: "openai", Model: "m", BaseURL: "http://127.0.0.1:1/v1", Private: true},
+	})
+	if err != nil || len(agents) != 2 || agents[0].Advisor != nil || !strings.Contains(agents[0].Unavailable, "TURGON_TEST_UNSET_KEY is not set") ||
+		agents[0].Credentials != "$TURGON_TEST_UNSET_KEY" || agents[1].Advisor == nil || agents[1].Credentials != "none" {
+		t.Fatalf("%+v %v", agents, err)
 	}
 }

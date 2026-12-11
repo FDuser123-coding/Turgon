@@ -44,6 +44,7 @@ test -x "$out/bin/temporal" || { echo "building the Temporal CLI failed" >&2; ex
 
 cp deploy/appliance/turgon-*.service "$out/systemd/"
 cp deploy/appliance/install.sh deploy/appliance/turgon.env.example deploy/appliance/README.md "$out/"
+cp deploy/legacy/agents.yaml "$out/legacy-agents.yaml.example"
 echo "$version" > "$out/VERSION"
 echo "temporal $temporal_version" >> "$out/VERSION"
 (cd "$out" && find . -type f ! -name SHA256SUMS -printf '%P\n' | sort | xargs sha256sum > SHA256SUMS)

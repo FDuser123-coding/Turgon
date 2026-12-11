@@ -21,18 +21,24 @@ type Gemini struct {
 	// APIKey is AI Studio's key (x-goog-api-key).
 	APIKey string
 	// Token returns a bearer token for Vertex AI.
-	Token  func(context.Context) (string, error)
-	Client *http.Client
+	Token func(context.Context) (string, error)
+	// MaxTokens caps the answer (maxOutputTokens); 0 leaves the default.
+	MaxTokens int
+	Client    *http.Client
 }
 
 func (g *Gemini) Answer(ctx context.Context, req Request, out any) error {
+	gen := map[string]any{
+		"responseMimeType":   "application/json",
+		"responseJsonSchema": req.Schema,
+	}
+	if g.MaxTokens > 0 {
+		gen["maxOutputTokens"] = g.MaxTokens
+	}
 	body, _ := json.Marshal(map[string]any{
 		"systemInstruction": map[string]any{"parts": []map[string]string{{"text": req.System}}},
 		"contents":          []map[string]any{{"role": "user", "parts": []map[string]string{{"text": req.Prompt}}}},
-		"generationConfig": map[string]any{
-			"responseMimeType":   "application/json",
-			"responseJsonSchema": req.Schema,
-		},
+		"generationConfig":  gen,
 	})
 	u := strings.TrimRight(g.BaseURL, "/") + "/models/" + url.PathEscape(g.Model) + ":generateContent"
 	hr, err := http.NewRequestWithContext(ctx, http.MethodPost, u, bytes.NewReader(body))

@@ -162,6 +162,20 @@ jobs:
             --set splink.existingSecret=turgon-splink --set splink.database.existingSecret=turgon-splink-db > /tmp/rendered-splink.yaml
           grep -A1 'name: TURGON_SPLINK_URL' /tmp/rendered-splink.yaml | grep -q 'http://turgon-splink:8080'
           grep -q 'name: turgon-splink-db' /tmp/rendered-splink.yaml
+          # The console's AI agents for legacy code: their file, keys from a Secret, never in values.
+          helm template turgon deploy/helm/turgon --kube-version 1.31.0 "${args[@]}" -f deploy/helm/turgon/ci/legacy-agents-values.yaml > /tmp/rendered-agents.yaml
+          grep -q -- '--legacy-agents=/etc/turgon/legacy-agents/agents.yaml' /tmp/rendered-agents.yaml
+          grep -q -- '--legacy-ai' /tmp/rendered-agents.yaml
+          grep -A1 'secretRef:' /tmp/rendered-agents.yaml > /tmp/secret-refs.txt
+          grep -q 'name: turgon-legacy-agents' /tmp/secret-refs.txt
+          python3 -c 'import sys,yaml; [open("/tmp/agents.yaml","w").write(d["data"]["agents.yaml"]) for d in yaml.safe_load_all(open(sys.argv[1])) if d and d.get("kind")=="ConfigMap" and d["metadata"]["name"]=="turgon-legacy-agents"]' /tmp/rendered-agents.yaml
+          # The rendered file loads: only the agent asked for is missing.
+          if go run ./cmd/turgon legacy check-agents --agents /tmp/agents.yaml --agent none-such > /tmp/check-agents.txt 2>&1; then exit 1; fi
+          grep -q 'no agent none-such to check' /tmp/check-agents.txt
+          if helm template turgon deploy/helm/turgon "${args[@]}" --set 'console.legacyAgents.agents[0].name=x' --set 'console.legacyAgents.agents[0].provider=gemini' \
+            --set 'console.legacyAgents.agents[0].model=m' --set 'console.legacyAgents.agents[0].apiKey=sk-123' > /dev/null 2>&1; then
+            echo "an API key in the chart's values was accepted"; exit 1
+          fi
           # A Camel/Java connector in a sidecar, reached over a Unix socket; with the operator too.
           sidecar=(--set 'connectors.sidecars[0].name=sap-ecc' --set 'connectors.sidecars[0].image.repository=ghcr.io/x/turgon-connector-sap-ecc'
                    --set 'connectors.sidecars[0].volumes[0].name=sapjco' --set 'connectors.sidecars[0].volumes[0].persistentVolumeClaim.claimName=sapjco'

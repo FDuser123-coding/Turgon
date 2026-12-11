@@ -56,7 +56,7 @@ func TestLegacyPage(t *testing.T) {
 	}})
 
 	if rec := do(t, s, "GET", "/api/legacy", "", as("vera@example.com", "sales")); !strings.Contains(rec.Body.String(), `"aiAvailable":true`) ||
-		!strings.Contains(rec.Body.String(), `{"name":"gemini","provider":"gemini","model":"gemini-2.5-pro","host":"generativelanguage.googleapis.com","private":false}`) {
+		!strings.Contains(rec.Body.String(), `{"name":"gemini","provider":"gemini","model":"gemini-2.5-pro","host":"generativelanguage.googleapis.com","private":false,"credentials":""}`) {
 		t.Fatalf("%d %s", rec.Code, rec.Body)
 	}
 	if rec := do(t, s, "POST", "/api/legacy/analyze", legacyUpload(t, false), as("vera@example.com", "sales")); rec.Code != 403 {

@@ -534,3 +534,19 @@ details.file { border-top: 1px solid var(--hairline); padding: 6px 0; }
 details.file summary { display: flex; justify-content: space-between; align-items: center; gap: 10px; color: var(--text); }
 .draft { margin-top: 16px; }
 .propose { margin-top: 14px; }
+
+/* AI agents page */
+.agents { display: grid; gap: 14px; }
+.agent-facts { display: grid; grid-template-columns: max-content 1fr; gap: 6px 16px; margin: 12px 0 4px; }
+.agent-facts dt { color: var(--muted); font-size: 13px; }
+.agent-facts dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.agent-check { display: flex; flex-direction: column; gap: 6px; }
+.check-step { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: baseline; }
+.check-step .pill { flex: none; }
+.agent-actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; margin-top: 12px; }
+.agent-off { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; width: 100%; }
+.agent-off input { flex: 1 1 220px; min-width: 0; padding: 8px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); color: var(--text); font: inherit; }
+@media (max-width: 560px) {
+  .agent-facts { grid-template-columns: 1fr; gap: 2px; }
+  .agent-facts dd { margin-bottom: 8px; }
+}

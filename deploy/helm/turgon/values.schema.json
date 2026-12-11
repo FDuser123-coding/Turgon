@@ -128,6 +128,35 @@
               }
             }
           }
+        },
+        "legacyAgents": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "claude": { "type": "boolean" },
+            "existingSecret": { "type": "string" },
+            "agents": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["name", "provider", "model"],
+                "properties": {
+                  "name": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,39}$" },
+                  "provider": { "enum": ["anthropic", "openai", "azure-openai", "gemini", "vertex", "bedrock"] },
+                  "model": { "type": "string", "minLength": 1 },
+                  "baseURL": { "type": "string", "pattern": "^https?://" },
+                  "apiKeyEnv": { "type": "string", "pattern": "^[A-Z_][A-Z0-9_]*$" },
+                  "apiVersion": { "type": "string" },
+                  "project": { "type": "string" },
+                  "location": { "type": "string" },
+                  "region": { "type": "string" },
+                  "maxTokens": { "type": "integer", "minimum": 1 },
+                  "private": { "type": "boolean" }
+                }
+              }
+            }
+          }
         }
       }
     },

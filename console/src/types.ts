@@ -423,6 +423,38 @@ export interface LegacyAgent {
   private: boolean;
 }
 
+// AgentStep is one part of an agent test; took is in nanoseconds (Go's Duration).
+export interface AgentStep {
+  ok: boolean;
+  took: number;
+  error?: string;
+  detail?: string;
+}
+
+export interface AgentCheck {
+  agent: string;
+  at: string;
+  suggest: AgentStep;
+  translate: AgentStep;
+}
+
+// AgentView is an agent on the AI agents page.
+export interface AgentView extends LegacyAgent {
+  credentials: string;
+  unavailable?: string;
+  enabled: boolean;
+  changedBy?: string;
+  changedAt?: string;
+  reason?: string;
+  lastCheck?: AgentCheck;
+  usable: boolean;
+}
+
+export interface AgentList {
+  agents: AgentView[];
+  canChange: boolean;
+}
+
 export interface LegacyInfo {
   aiAvailable: boolean;
   agents: LegacyAgent[];

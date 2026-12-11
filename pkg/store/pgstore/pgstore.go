@@ -158,6 +158,17 @@ CREATE TABLE IF NOT EXISTS turgon_meta_snapshots (
 	catalog       jsonb NOT NULL
 );
 CREATE INDEX IF NOT EXISTS turgon_meta_snapshots_endpoint ON turgon_meta_snapshots (endpoint, id DESC);
+
+-- The console's AI agents for legacy code: whether an operator turned one
+-- off, and its last check.
+CREATE TABLE IF NOT EXISTS turgon_legacy_agents (
+	name       text PRIMARY KEY,
+	enabled    boolean NOT NULL DEFAULT true,
+	changed_by text NOT NULL DEFAULT '',
+	changed_at timestamptz,
+	reason     text NOT NULL DEFAULT '',
+	last_check jsonb
+);
 `
 
 // Migrate creates or upgrades Turgon's schema.

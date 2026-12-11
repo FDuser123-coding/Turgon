@@ -49,6 +49,11 @@ install -m 0755 bin/turgon bin/temporal "$root/opt/turgon/bin/"
 install -m 0644 systemd/turgon-appliance.service systemd/turgon-console.service systemd/turgon-temporal.service "$root/etc/systemd/system/"
 install -d -m 0750 -o "$owner" "$root/var/lib/turgon" "$root/var/lib/turgon/specs" "$root/var/lib/turgon/state" "$root/var/lib/turgon/temporal"
 
+# The AI agents for legacy code: an example to copy to legacy-agents.yaml and
+# name in TURGON_LEGACY_AGENTS (see turgon.env).
+install -m 0640 legacy-agents.yaml.example "$root/etc/turgon/legacy-agents.yaml.example"
+if [[ -z $root ]]; then chgrp turgon "$root/etc/turgon/legacy-agents.yaml.example"; fi
+
 env_file="$root/etc/turgon/turgon.env"
 if [[ -e $env_file ]]; then
   echo "keeping the existing $env_file"
