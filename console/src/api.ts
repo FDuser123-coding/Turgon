@@ -80,7 +80,13 @@ const liveApi = {
       body: JSON.stringify(r),
     }),
   steward: () => request<StewardItem[]>("/api/steward"),
-  onboardingTemplates: () => request<{ templates: OnboardingTemplate[]; checks: boolean }>("/api/onboarding/templates"),
+  onboardingTemplates: () => request<{ templates: OnboardingTemplate[]; checks: boolean; catalogRepo?: string }>("/api/onboarding/templates"),
+  onboardingPropose: (r: { yaml: string; template: string; recipe: string; note?: string }) =>
+    request<{ url: string; branch: string }>("/api/onboarding/propose", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(r),
+    }),
   onboardingCheck: (r: { yaml: string; secret: string }) =>
     request<{ results: CheckResult[] }>("/api/onboarding/check", {
       method: "POST",

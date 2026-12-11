@@ -364,7 +364,14 @@ export function createDemoApi() {
   };
 
   return {
-    onboardingTemplates: () => delay(demoOnboarding as unknown as { templates: OnboardingTemplate[]; checks: boolean }),
+    onboardingTemplates: () =>
+      delay({ ...(demoOnboarding as unknown as { templates: OnboardingTemplate[]; checks: boolean }), catalogRepo: "acme/turgon-catalog" }),
+    // The demo opens no pull request: it says which branch it would push.
+    onboardingPropose: (r: { yaml: string; template: string; recipe: string; note?: string }) => {
+      const name = /\bname:\s*(\S+)/.exec(r.yaml)?.[1] ?? "new";
+      audit(user.id, "onboarding.proposed", { connection: name, recipe: r.recipe, repo: "acme/turgon-catalog" }, 0);
+      return delay({ url: "", branch: `turgon/connect-${name}-${Math.floor(Date.now() / 1000)}` });
+    },
     // The demo calls no system: a test passes once the settings parse.
     onboardingCheck: (r: { yaml: string; secret: string }): Promise<{ results: CheckResult[] }> => {
       const name = /\bname:\s*(\S+)/.exec(r.yaml)?.[1];

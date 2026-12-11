@@ -29,4 +29,10 @@ test("a second Magento store is connected, tested and given a verified recipe", 
   await expect(page.locator("details.file summary")).toHaveCount(3);
   await expect(page.locator("details.file").last()).toContainText("magento-eu-orders-to-netsuite");
   await fits(page);
+
+  // Or proposed to the catalog's repository as a pull request.
+  await page.getByLabel("Note for the pull request").fill("For the EU shop");
+  await page.getByRole("button", { name: /Open a pull request on acme\/turgon-catalog/ }).click();
+  await expect(page.locator(".propose")).toContainText("Pull request opened");
+  await expect(page.locator(".propose")).toContainText("turgon/connect-magento-eu-");
 });

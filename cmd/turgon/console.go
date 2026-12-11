@@ -6,6 +6,7 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -19,6 +20,7 @@ func consoleCmd() *cobra.Command {
 	var tf temporalFlags
 	var listen, metricsAddr, authMode, devUser, approverGroup, stewardGroup, operatorGroup, viewerGroup, dbURL string
 	var legacyAI, onboardingCheck bool
+	var catalogRepo, catalogBase, catalogDir, githubAPI string
 	var oidcIssuer, oidcClientID, oidcGroupsClaim, publicURL, prometheusURL, alertsNamespace, alertmanagerURL string
 	var oidcScopes []string
 	var sessionTTL time.Duration
@@ -134,6 +136,13 @@ func consoleCmd() *cobra.Command {
 				}
 				cfg.Connectors, cfg.OnboardingChecks = reg, true
 			}
+			if catalogRepo != "" {
+				token := os.Getenv("TURGON_CATALOG_GITHUB_TOKEN")
+				if token == "" || !strings.Contains(catalogRepo, "/") {
+					return errors.New("--catalog-repo owner/name needs TURGON_CATALOG_GITHUB_TOKEN: a token with contents and pull requests write on that repository only")
+				}
+				cfg.CatalogRepo = &console.CatalogRepo{Repo: catalogRepo, Base: catalogBase, Dir: catalogDir, Token: token, API: githubAPI}
+			}
 			if legacyAI {
 				// The Legacy code page sends uploaded sources to the Claude API.
 				cfg.LegacyAdvisor = newAdvisor()
@@ -149,6 +158,10 @@ func consoleCmd() *cobra.Command {
 	tf.register(cmd)
 	cmd.Flags().StringVar(&metricsAddr, "metrics-listen", "", "serve Prometheus /metrics on this address, e.g. :9090")
 	cmd.Flags().StringVar(&listen, "listen", "127.0.0.1:8080", "address to listen on")
+	cmd.Flags().StringVar(&catalogRepo, "catalog-repo", os.Getenv("TURGON_CATALOG_REPO"), "GitHub repository (owner/name) the Connect a system page opens pull requests on with what it drafts; the token is TURGON_CATALOG_GITHUB_TOKEN")
+	cmd.Flags().StringVar(&catalogBase, "catalog-repo-base", "main", "the branch those pull requests target")
+	cmd.Flags().StringVar(&catalogDir, "catalog-repo-dir", "", "the catalog's directory in that repository (its connections/, mappings/ and recipes/ are under it), e.g. examples")
+	cmd.Flags().StringVar(&githubAPI, "github-api", "https://api.github.com", "GitHub's REST API; a GitHub Enterprise Server's is https://HOST/api/v3")
 	cmd.Flags().BoolVar(&onboardingCheck, "onboarding-check", false, "let operators test a new connection from the Connect a system page: the console then calls the system's host itself, from inside your network (sidecar connectors need TURGON_CONNECTORS)")
 	cmd.Flags().BoolVar(&legacyAI, "legacy-ai", false, "let the Legacy code page ask Claude to name operations and draft mappings (uploaded sources are sent to the Claude API; credentials from ANTHROPIC_API_KEY or ant auth login)")
 	cmd.Flags().StringVar(&prometheusURL, "prometheus-url", os.Getenv("TURGON_PROMETHEUS_URL"), "Prometheus to read Turgon's alerts from, shown with the recipes they concern, e.g. http://prometheus-operated.monitoring:9090")

@@ -2347,7 +2347,11 @@ The other pages are:
   system, and draft a first recipe from one the template is used in: the new connection takes the
   template's place, the mappings that read from it are copied, and the verifier checks the draft
   with the new connection in the catalog. You download the connection, mappings and recipe and
-  add them to the catalog; nothing is saved. Testing makes the console call the system's host
+  add them to the catalog, or, with `--catalog-repo owner/name` (and a token with contents and
+  pull requests write on that repository only, in `TURGON_CATALOG_GITHUB_TOKEN`), open a pull
+  request with them: a new branch, the files under `--catalog-repo-dir`, never one the base
+  branch already has, drafted again by the console so the pull request holds what the verifier
+  passed. Nothing is merged or deployed from the console. Testing makes the console call the system's host
   itself, from inside your network, so it runs only with `turgon console --onboarding-check`
   (sidecar connectors also need `TURGON_CONNECTORS`); operators only, audited, the secret never
   stored;
