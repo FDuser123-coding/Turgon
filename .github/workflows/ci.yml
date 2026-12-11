@@ -103,6 +103,10 @@ jobs:
       - run: npm run build
       - name: Vercel demo build lands in console/dist
         run: VERCEL=1 npm run build && test -f dist/index.html
+      - name: End-to-end tests of the demo (light, dark, phone)
+        run: |
+          npx playwright install --with-deps chromium
+          npm run e2e -- --trace off
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod

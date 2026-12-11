@@ -77,6 +77,9 @@ type Config struct {
 	// operator names).
 	Connectors       connector.Registry
 	OnboardingChecks bool
+	// CatalogRepo, when set, lets onboarding open a pull request with the
+	// drafted connection, mappings and recipe on the catalog's repository.
+	CatalogRepo *CatalogRepo
 	// Assets overrides the embedded web app; for tests and development.
 	Assets fs.FS
 }
@@ -127,6 +130,7 @@ func New(cfg Config) *Server {
 	s.mux.HandleFunc("GET /api/onboarding/templates", s.onboardingTemplates)
 	s.mux.HandleFunc("POST /api/onboarding/check", s.onboardingCheck)
 	s.mux.HandleFunc("POST /api/onboarding/draft", s.onboardingDraft)
+	s.mux.HandleFunc("POST /api/onboarding/propose", s.onboardingPropose)
 	s.mux.HandleFunc("GET /api/meta", s.metaOverview)
 	s.mux.HandleFunc("GET /api/meta/{endpoint}", s.metaDetail)
 	s.mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {

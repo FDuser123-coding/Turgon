@@ -529,3 +529,4 @@ ul.checks li.bad .check-mark { background: var(--bad-bg); color: var(--bad); }
 details.file { border-top: 1px solid var(--hairline); padding: 6px 0; }
 details.file summary { display: flex; justify-content: space-between; align-items: center; gap: 10px; color: var(--text); }
 .draft { margin-top: 16px; }
+.propose { margin-top: 14px; }

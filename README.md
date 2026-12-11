@@ -2347,7 +2347,11 @@ The other pages are:
   system, and draft a first recipe from one the template is used in: the new connection takes the
   template's place, the mappings that read from it are copied, and the verifier checks the draft
   with the new connection in the catalog. You download the connection, mappings and recipe and
-  add them to the catalog; nothing is saved. Testing makes the console call the system's host
+  add them to the catalog, or, with `--catalog-repo owner/name` (and a token with contents and
+  pull requests write on that repository only, in `TURGON_CATALOG_GITHUB_TOKEN`), open a pull
+  request with them: a new branch, the files under `--catalog-repo-dir`, never one the base
+  branch already has, drafted again by the console so the pull request holds what the verifier
+  passed. Nothing is merged or deployed from the console. Testing makes the console call the system's host
   itself, from inside your network, so it runs only with `turgon console --onboarding-check`
   (sidecar connectors also need `TURGON_CONNECTORS`); operators only, audited, the secret never
   stored;
@@ -3209,6 +3213,13 @@ Postgres, envtest and the race detector, `govulncheck`, and a restore drill.
   or comments on the one already open, with the advisory, where it was found and the fixed
   version. A new Go advisory (GO-2026-6859, fixed in Go 1.26.11) otherwise first showed as a
   failing pull request that had not caused it.
+- **Dependabot** (`.github/dependabot.yml`) keeps Go modules, the console's npm packages, the
+  connectors' Gradle dependencies, the Splink image's Python packages, the example plugin's
+  crates, the Dockerfiles' base images and the workflows' actions current: once a week, minor and
+  patch updates of an ecosystem in one PR, majors one by one. Turn on *Dependabot security
+  updates* (Settings → Code security) and an advisory in any of them becomes a PR that fixes it
+  as soon as it is published, instead of a red check on an unrelated change. The Go toolchain
+  itself (the `go` line of `go.mod`) is the nightly `vulncheck`'s.
 
 ## Layout
 

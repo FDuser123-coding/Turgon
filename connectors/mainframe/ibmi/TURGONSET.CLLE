@@ -24,11 +24,19 @@ PGM        PARM(&LIB &JOBS)
                SIZE(*MAX2GB) TEXT('Turgon replies')
   MONMSG     MSGID(CPF9870)
 
+  /* Replies nobody waits for any more (a call that missed its deadline) */
+  /* would stay on RPY: start each time with it empty.                    */
+  CLRDTAQ    DTAQ(&LIB/RPY)
+
   CHGVAR     VAR(&N) VALUE(&JOBS)
 LOOP:
   IF         COND(&I *LT &N) THEN(DO)
+    /* INQMSGRPY(*DFT): an exception in a program answers with its      */
+    /* default reply instead of waiting for the operator, so the         */
+    /* dispatcher answers TURGONERR and goes on.                         */
     SBMJOB     CMD(CALL PGM(&LIB/TURGONDSP) PARM(&LIB 'REQ' 'RPY')) +
-                 JOB(TURGONDSP) JOBQ(QSYSNOMAX) INLLIBL(*CURRENT)
+                 JOB(TURGONDSP) JOBQ(QSYSNOMAX) INLLIBL(*CURRENT) +
+                 INQMSGRPY(*DFT)
     CHGVAR     VAR(&I) VALUE(&I + 1)
     GOTO       CMDLBL(LOOP)
   ENDDO

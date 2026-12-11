@@ -32,6 +32,8 @@ public final class DataQueueProvider implements TransportProvider {
     public static final DateTimeFormatter DEADLINE = DateTimeFormatter.ofPattern("yyyyMMddHHmmss").withZone(ZoneOffset.UTC);
     /** A reply saying the call failed: this, then the message. */
     public static final String ERROR = "TURGONERR ";
+    /** The messages of a call to a program that does not exist (or cannot be resolved). */
+    static final java.util.regex.Pattern MISSING = java.util.regex.Pattern.compile("CPD0170|CPF0001|MCH3401|RNX0211|RNQ0211|not found");
     /** Bytes before the record in a request: key, program, deadline. */
     public static final int HEADER = 16 + 10 + 14;
 
@@ -71,8 +73,14 @@ public final class DataQueueProvider implements TransportProvider {
                 Object entry = Reflect.call(rep, "read", key, (int) timeout.toSeconds(), "EQ");
                 if (entry == null) {
                     // The dispatcher drops the request once its deadline
-                    // passes, so a late reply is rare; one that comes stays
-                    // under its own random key, never read.
+                    // passes; a call it started just before leaves a late
+                    // reply: cleared, best effort (one arriving after this
+                    // stays under its random key until TURGONSET purges).
+                    try {
+                        Reflect.call(rep, "clear", (Object) key);
+                    } catch (Exception ignored) {
+                        // the timeout is what the caller needs to know
+                    }
                     throw new Transport.NoReply("no reply from " + program + " within " + timeout.toSeconds() + "s on " + q.get("replyQueue"));
                 }
                 byte[] data = (byte[]) Reflect.call(entry, "getData");
@@ -80,6 +88,11 @@ public final class DataQueueProvider implements TransportProvider {
                 if (data.length >= err.length && Arrays.equals(Arrays.copyOf(data, err.length), err)) {
                     // The program did not run to its end: retried, and its
                     // key field lets it find what it did before.
+                    String why = new String(data, err.length, data.length - err.length, cs).strip();
+                    if (MISSING.matcher(why).find()) {
+                        // No such program: retrying cannot help.
+                        throw new dev.turgon.connector.sdk.ConnectorException.Rejected(program + " cannot be called on " + q.get("system") + ": " + why);
+                    }
                     throw new Transport.ProgramFailed(program + " failed on " + q.get("system") + ": " + new String(data, err.length, data.length - err.length, cs).strip());
                 }
                 return data;

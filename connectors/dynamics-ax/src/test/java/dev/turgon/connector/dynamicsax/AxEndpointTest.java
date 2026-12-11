@@ -82,7 +82,7 @@ class AxEndpointTest {
         assertEquals("SH-1001~2", AxEndpoint.purchaseOrder("SH-1001~2"));
         assertEquals("PO.4471", AxEndpoint.purchaseOrder("PO.4471"));
         // Query operators anywhere are hashed away.
-        for (String k : new String[] {"A*B", "*AB", "A..B", "A,B", "!AB"}) {
+        for (String k : new String[] {"A*B", "*AB", "A..B", "A,B", "!AB", "A\n*", "x\n..y", "(1==1)", "A\tB"}) {
             assertTrue(AxEndpoint.purchaseOrder(k).matches("[A-Za-z0-9_-]{1,20}"), k);
         }
         // Deleting an order already gone (a retried undo) succeeds.

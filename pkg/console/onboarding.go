@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"sort"
 	"strings"
@@ -117,7 +118,11 @@ func (s *Server) onboardingTemplates(w http.ResponseWriter, r *http.Request) {
 		out = append(out, t)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
-	writeJSON(w, http.StatusOK, map[string]any{"templates": out, "checks": s.cfg.OnboardingChecks})
+	repo := ""
+	if s.cfg.CatalogRepo != nil {
+		repo = s.cfg.CatalogRepo.Repo
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"templates": out, "checks": s.cfg.OnboardingChecks, "catalogRepo": repo})
 }
 
 // recipeEndpoints is the connections a recipe reads from or writes to.
@@ -251,14 +256,35 @@ func (s *Server) onboardingDraft(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid request: "+err.Error())
 		return
 	}
-	c, cat, ok := s.newConnection(w, req.YAML)
+	d, ok := s.draft(w, r, req, user.ID)
 	if !ok {
 		return
+	}
+	writeJSON(w, http.StatusOK, OnboardingDraft{Recipe: d.recipe, Mappings: d.mappings, Report: d.report})
+}
+
+// drafted is a connection's first recipe, drafted and verified.
+type drafted struct {
+	conn       *v1alpha1.Connection
+	connection string // the connection's YAML as the operator wrote it
+	recipeName string
+	recipe     string
+	mappings   map[string]string
+	report     *verifier.Report
+	base       string
+}
+
+// draft drafts and verifies a first recipe; it answers the request itself
+// when it fails.
+func (s *Server) draft(w http.ResponseWriter, r *http.Request, req OnboardingDraftRequest, by string) (*drafted, bool) {
+	c, cat, ok := s.newConnection(w, req.YAML)
+	if !ok {
+		return nil, false
 	}
 	base, err := cat.Recipe(req.Recipe)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "no recipe "+req.Recipe+" in the catalog")
-		return
+		return nil, false
 	}
 	uses := false
 	for _, ep := range recipeEndpoints(base) {
@@ -266,51 +292,128 @@ func (s *Server) onboardingDraft(w http.ResponseWriter, r *http.Request) {
 	}
 	if !uses {
 		writeError(w, http.StatusBadRequest, req.Recipe+" does not use "+req.Template)
-		return
+		return nil, false
 	}
 	rc := draftRecipe(base, req.Template, c.Metadata.Name)
 	mappings := map[string]string{}
+	copied := map[string]string{} // a mapping's ref: its copy's
 	for i := range rc.Spec.Steps {
 		ms := rc.Spec.Steps[i].Map
 		if ms == nil || !strings.HasPrefix(ms.From, c.Metadata.Name+".") {
 			continue
 		}
+		if ref, ok := copied[ms.Mapping]; ok {
+			ms.Mapping = ref // two steps through the same mapping: one copy
+			continue
+		}
 		orig, err := cat.Mapping(ms.Mapping)
 		if err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())
-			return
+			return nil, false
 		}
 		m := draftMapping(orig, req.Template, c.Metadata.Name)
 		if err := cat.Add(m); err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())
-			return
+			return nil, false
 		}
-		ms.Mapping = m.Metadata.Name + "@" + m.Metadata.Version
+		copied[ms.Mapping] = m.Metadata.Name + "@" + m.Metadata.Version
+		ms.Mapping = copied[ms.Mapping]
 		body, err := yaml.Marshal(m)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error())
-			return
+			return nil, false
 		}
 		mappings[m.Metadata.Name] = "# Copied in the console from " + orig.Metadata.Name + "@" + orig.Metadata.Version + " to read from " + c.Metadata.Name + ".\n" + string(body)
 	}
 	if err := cat.Add(rc); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
-		return
+		return nil, false
 	}
 	opts, err := s.verifierOptions(r.Context())
 	if err != nil {
 		writeError(w, http.StatusBadGateway, err.Error())
-		return
+		return nil, false
 	}
 	rep := verifier.New(cat, opts).Recipe(rc)
 	body, err := yaml.Marshal(rc)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
-		return
+		return nil, false
 	}
 	head := "# Drafted in the console from " + base.Metadata.Name + "@" + base.Metadata.Version + " for the connection " +
-		c.Metadata.Name + " (by " + user.ID + "): check its mappings and keys, then add it to the catalog.\n"
-	writeJSON(w, http.StatusOK, OnboardingDraft{Recipe: head + string(body), Mappings: mappings, Report: rep})
+		c.Metadata.Name + " (by " + by + "): check its mappings and keys, then add it to the catalog.\n"
+	return &drafted{conn: c, connection: req.YAML, recipeName: rc.Metadata.Name, recipe: head + string(body), mappings: mappings,
+		report: rep, base: base.Metadata.Name + "@" + base.Metadata.Version}, true
+}
+
+// OnboardingProposeRequest proposes a drafted connection and recipe to
+// the catalog repository as a pull request.
+type OnboardingProposeRequest struct {
+	OnboardingDraftRequest
+	Note string `json:"note,omitempty"`
+}
+
+func (s *Server) onboardingPropose(w http.ResponseWriter, r *http.Request) {
+	user := userFrom(r)
+	if !user.Has(RoleOperator) {
+		writeError(w, http.StatusForbidden, "only operators can propose catalog changes")
+		return
+	}
+	if s.cfg.CatalogRepo == nil {
+		writeError(w, http.StatusServiceUnavailable, "no catalog repository is configured (turgon console --catalog-repo): download the files instead")
+		return
+	}
+	if s.cfg.Recorder == nil {
+		writeError(w, http.StatusServiceUnavailable, "proposals are audited: start the console with --database-url")
+		return
+	}
+	var req OnboardingProposeRequest
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request: "+err.Error())
+		return
+	}
+	// The files are drafted again here, from the same request: what the
+	// pull request holds is what this console drafted and verified.
+	d, ok := s.draft(w, r, req.OnboardingDraftRequest, user.ID)
+	if !ok {
+		return
+	}
+	if !d.report.Deployable {
+		writeError(w, http.StatusConflict, "the verifier blocks the draft: fix what it says before proposing it")
+		return
+	}
+	name := d.conn.Metadata.Name
+	files := []CatalogFile{{Path: "connections/" + name + ".yaml", Content: d.connection}}
+	for n, m := range d.mappings {
+		files = append(files, CatalogFile{Path: "mappings/" + n + ".yaml", Content: m})
+	}
+	files = append(files, CatalogFile{Path: "recipes/" + d.recipeName + ".yaml", Content: d.recipe})
+	sort.Slice(files, func(i, j int) bool { return files[i].Path < files[j].Path })
+	var body strings.Builder
+	fmt.Fprintf(&body, "Proposed from the Turgon console's *Connect a system* by %s.\n\n", user.ID)
+	fmt.Fprintf(&body, "- connection `%s` (from the template `%s`)\n- recipe `%s`, drafted from `%s`; the verifier says %s, deployable\n", name, req.Template, d.recipeName, d.base, d.report.Level)
+	for n := range d.mappings {
+		fmt.Fprintf(&body, "- mapping `%s`, copied to read from `%s`\n", n, name)
+	}
+	if strings.TrimSpace(req.Note) != "" {
+		fmt.Fprintf(&body, "\n%s\n", strings.TrimSpace(req.Note))
+	}
+	body.WriteString("\nCheck the connection's settings, the mappings and the idempotency keys before merging. The connection was not stored with its secret.\n")
+	branch := fmt.Sprintf("turgon/connect-%s-%d", name, time.Now().Unix())
+	if _, err := s.record(user.ID, "onboarding.proposed", map[string]any{"connection": name, "recipe": d.recipeName, "repo": s.cfg.CatalogRepo.Repo, "branch": branch}); err != nil {
+		writeError(w, http.StatusBadGateway, "audit log: "+err.Error())
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
+	defer cancel()
+	url, err := s.cfg.CatalogRepo.Propose(ctx, branch, "Connect "+name+": "+d.recipeName, body.String(), files)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"url": url, "branch": branch})
 }
 
 // draftMapping copies a mapping to read from another connection.
@@ -318,8 +421,10 @@ func draftMapping(orig *v1alpha1.Mapping, from, to string) *v1alpha1.Mapping {
 	raw, _ := json.Marshal(orig)
 	var m v1alpha1.Mapping
 	_ = json.Unmarshal(raw, &m)
-	if strings.HasPrefix(m.Spec.From, from+".") {
-		m.Spec.From = to + m.Spec.From[len(from):]
+	for _, side := range []*string{&m.Spec.From, &m.Spec.To} {
+		if strings.HasPrefix(*side, from+".") {
+			*side = to + (*side)[len(from):]
+		}
 	}
 	name := strings.Replace(orig.Metadata.Name, from, to, 1)
 	if name == orig.Metadata.Name {

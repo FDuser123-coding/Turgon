@@ -9,7 +9,6 @@
 package legacy
 
 import (
-	"bufio"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -167,12 +166,11 @@ func Source(text string) string { return strings.TrimSpace(source(text)) }
 // source is the program's text without sequence numbers, comment lines
 // and the identification area (fixed format), or as written (free format).
 func source(text string) string {
+	lines := strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
+	fixed := fixedFormat(lines)
 	var b strings.Builder
-	sc := bufio.NewScanner(strings.NewReader(text))
-	sc.Buffer(make([]byte, 1<<20), 1<<20)
-	for sc.Scan() {
-		line := sc.Text()
-		if len(line) >= 7 && strings.TrimLeft(line[:6], "0123456789 ") == "" {
+	for _, line := range lines {
+		if fixed && len(line) >= 7 {
 			if c := line[6]; c == '*' || c == '/' {
 				continue
 			}
@@ -182,13 +180,62 @@ func source(text string) string {
 			}
 			line = line[7:end]
 		}
-		if t := strings.TrimSpace(line); strings.HasPrefix(t, "*>") {
+		if t := strings.TrimSpace(line); strings.HasPrefix(t, "*>") || (!fixed && strings.HasPrefix(t, "*")) {
 			continue
 		}
 		b.WriteString(line)
 		b.WriteByte('\n')
 	}
 	return b.String()
+}
+
+// fixedFormat is whether source is fixed format (columns 1-6 a sequence
+// area, 7 the indicator), decided for the whole text as the mainframe
+// connector decides it: some line has six digits in columns 1-6, or every
+// line leaves columns 1-6 blank with an indicator or blank in 7. An
+// indented free-format line ("    05 ORDER-NO PIC X(10).") must not lose
+// its level number to a sequence area.
+func fixedFormat(lines []string) bool {
+	any := false
+	for _, l := range lines {
+		if strings.TrimSpace(l) == "" {
+			continue
+		}
+		any = true
+		if len(l) >= 7 && isDigits(l[:6]) {
+			return true
+		}
+	}
+	if !any {
+		return false
+	}
+	for _, l := range lines {
+		if strings.TrimSpace(l) == "" {
+			continue
+		}
+		if len(l) < 8 || strings.TrimSpace(l[:6]) != "" || !strings.ContainsRune(" */-", rune(l[6])) {
+			return false
+		}
+	}
+	return true
+}
+
+func isDigits(s string) bool {
+	for _, c := range s {
+		if c < '0' || c > '9' {
+			return false
+		}
+	}
+	return s != ""
+}
+
+// SetInterface gives a program the record it works on from a copybook (a
+// batch program has none in its source), and guesses its fields again.
+func (p *Program) SetInterface(copybook string) {
+	p.Interface = Source(copybook)
+	p.Fields = fields(p.Interface)
+	p.StatusField, p.MessageField, p.KeyField, p.IDField = "", "", "", ""
+	guess(p)
 }
 
 func cobolProgram(file, text string, copybooks map[string]string) (Program, error) {

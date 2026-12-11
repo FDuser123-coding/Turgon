@@ -13,7 +13,9 @@ import java.util.function.UnaryOperator;
  * The rules connectors/mainframe/ibmi/TURGONDSP.RPGLE follows, in Java, over
  * the in-memory data queues: read a request, drop it past its deadline,
  * call its program with the record, answer the record it left (the
- * request's length) under the key, or TURGONERR and the message.
+ * request's length) under the key, or TURGONERR and the message. The RPG
+ * allows 30 seconds of clock skew past the deadline; this one, in the same
+ * process as the caller, none.
  */
 final class ReferenceDispatcher implements AutoCloseable {
     private final Thread thread;

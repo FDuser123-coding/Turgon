@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { useObjectURL } from "../hooks";
 import { api } from "../api";
 import { Empty, ErrorBanner, Pill } from "../components";
 import { humanize } from "../format";
@@ -13,6 +14,7 @@ const steps = ["Choose a system", "Configure it", "Test the connection", "First 
 export function Connect({ user }: { user: User }) {
   const [templates, setTemplates] = useState<OnboardingTemplate[] | null>(null);
   const [checks, setChecks] = useState(false);
+  const [repo, setRepo] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [step, setStep] = useState(0);
   const [query, setQuery] = useState("");
@@ -31,6 +33,7 @@ export function Connect({ user }: { user: User }) {
       (r) => {
         setTemplates(r.templates);
         setChecks(r.checks);
+        setRepo(r.catalogRepo ?? "");
       },
       (e: Error) => setError(e.message),
     );
@@ -42,6 +45,8 @@ export function Connect({ user }: { user: User }) {
 
   function choose(t: OnboardingTemplate) {
     const n = `${t.name}-2`;
+    // Another system's credential must never be sent to this one.
+    setSecret("");
     setTpl(t);
     setName(n);
     setYaml(rename(t.yaml, t.name, n));
@@ -136,14 +141,33 @@ export function Connect({ user }: { user: User }) {
             </label>
             <label className="grow">
               <span className="muted small">Secret ({tpl.secretRef ?? "the connection's"}), used for the test only, never stored</span>
-              <input type="password" autoComplete="off" value={secret} onChange={(e) => setSecret(e.target.value)} placeholder="API token, or user:password" />
+              <input
+                type="password"
+                autoComplete="off"
+                value={secret}
+                onChange={(e) => {
+                  setSecret(e.target.value);
+                  setResults(null); // a test of other credentials says nothing of these
+                }}
+                placeholder="API token, or user:password"
+              />
             </label>
           </div>
           <label className="stack">
             <span className="muted small">
               Settings, from <span className="mono">{tpl.name}</span>: set the URL or host and anything specific to your system
             </span>
-            <textarea className="mono yaml-edit" rows={18} spellCheck={false} value={yaml} onChange={(e) => setYaml(e.target.value)} />
+            <textarea
+              className="mono yaml-edit"
+              rows={18}
+              spellCheck={false}
+              value={yaml}
+              onChange={(e) => {
+                setYaml(e.target.value);
+                setResults(null);
+                setDraft(null);
+              }}
+            />
           </label>
           <div className="actions">
             <button className="btn btn-ok" type="button" onClick={() => setStep(2)}>
@@ -221,6 +245,9 @@ export function Connect({ user }: { user: User }) {
                 )}
               </div>
               {draft && <Draft draft={draft} connection={{ name, yaml }} />}
+              {draft && repo && draft.report.deployable && canOperate && tpl && (
+                <Propose repo={repo} request={{ yaml, template: tpl.name, recipe }} />
+              )}
             </>
           )}
         </div>
@@ -272,17 +299,63 @@ function Draft({ draft, connection }: { draft: OnboardingDraft; connection: { na
 }
 
 function FileCard({ name, text }: { name: string; text: string }) {
-  const url = useMemo(() => URL.createObjectURL(new Blob([text], { type: "application/yaml" })), [text]);
-  useEffect(() => () => URL.revokeObjectURL(url), [url]);
+  const url = useObjectURL(() => new Blob([text], { type: "application/yaml" }), [text]);
   return (
     <details className="file">
       <summary>
         <span className="mono">{name}</span>
-        <a className="btn btn-soft" href={url} download={name.split("/").pop()} onClick={(e) => e.stopPropagation()}>
+        <a className="btn btn-soft" href={url ?? undefined} download={name.split("/").pop()} onClick={(e) => e.stopPropagation()}>
           Download
         </a>
       </summary>
       <pre className="json yaml">{text}</pre>
     </details>
+  );
+}
+
+// Propose opens a pull request on the catalog's repository with what was
+// drafted: the console drafts it again server-side, so the pull request
+// holds exactly what the verifier passed.
+function Propose({ repo, request }: { repo: string; request: { yaml: string; template: string; recipe: string } }) {
+  const [note, setNote] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [done, setDone] = useState<{ url: string; branch: string } | null>(null);
+  async function propose() {
+    setBusy(true);
+    setError(null);
+    try {
+      setDone(await api.onboardingPropose({ ...request, note: note.trim() || undefined }));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+    setBusy(false);
+  }
+  if (done) {
+    return (
+      <div className="callout callout-ok propose">
+        <strong>Pull request opened</strong>{" "}
+        {done.url ? (
+          <a href={done.url} target="_blank" rel="noreferrer noopener">
+            {done.url}
+          </a>
+        ) : (
+          <span className="muted">(demo: nothing is pushed)</span>
+        )}
+        <div className="mono small">branch {done.branch}</div>
+      </div>
+    );
+  }
+  return (
+    <div className="propose">
+      <ErrorBanner error={error} />
+      <div className="decide">
+        <input aria-label="Note for the pull request" placeholder="Note for the reviewers (optional)" value={note} onChange={(e) => setNote(e.target.value)} maxLength={2000} />
+        <button className="btn btn-ok" type="button" disabled={busy} onClick={() => void propose()}>
+          {busy ? "Opening…" : `Open a pull request on ${repo}`}
+        </button>
+      </div>
+      <p className="muted small">The connection, mappings and recipe go on a new branch for review; nothing is merged or deployed. The secret is not included.</p>
+    </div>
   );
 }

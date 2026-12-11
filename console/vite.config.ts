@@ -14,5 +14,6 @@ export default defineConfig({
   define: { __TURGON_DEMO__: JSON.stringify(demo) },
   build: { outDir: vercel ? "dist" : "../pkg/console/dist", emptyOutDir: true },
   server: { proxy: { "/api": "http://127.0.0.1:8080" } },
-  test: { environment: "node" },
+  // Unit tests only: e2e/ is Playwright's (npm run e2e).
+  test: { environment: "node", include: ["src/**/*.test.{ts,tsx}"] },
 });
