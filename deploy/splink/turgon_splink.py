@@ -178,8 +178,15 @@ def smooth(start: dict, trained: dict, m_pairs: int, u_pairs: int) -> dict:
 
 
 def _linker(df, settings) -> Linker:
-    # Splink would log each training step at INFO to stdout otherwise.
-    return Linker(df, settings, db_api=DuckDBAPI(), set_up_basic_logging=False)
+    # Splink 5 takes its input registered with the database API first.
+    db = DuckDBAPI()
+    frames = [db.register(d) for d in df] if isinstance(df, (list, tuple)) else db.register(df)
+    # log_level None: Splink would set up logging at INFO, and log each
+    # training step to stdout, otherwise.
+    linker = Linker(frames, settings, log_level=None)
+    # match() scores a new record against these, in the same database.
+    linker.turgon_db, linker.turgon_records = db, frames
+    return linker
 
 
 def train(entity: str, links: list[Link], digest: str = "", prior: float = 0.05) -> EntityModel | None:
@@ -265,12 +272,17 @@ def match(model: EntityModel, attributes: dict, limit: int = 3) -> list[dict]:
         return []
     for c in model.columns:
         row.setdefault(c, None)
-    new = pd.DataFrame([row])
     with model.lock, warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        res = model.linker.inference.find_matches_to_new_records(
-            new, blocking_rules=_blocking(present), match_weight_threshold=-30
-        ).as_pandas_dataframe()
+        linker = model.linker
+        new = linker.turgon_db.register(pd.DataFrame([row]))
+        try:
+            res = linker.inference.predict_between(
+                new, linker.turgon_records, link_type="link_only",
+                blocking_rules_to_generate_predictions=_blocking(present), threshold_match_weight=-30,
+            ).as_pandas_dataframe()
+        finally:
+            new.drop_table_from_database_and_remove_from_cache(force_non_splink_table=True)
     best: dict[str, dict] = {}
     for _, r in res.iterrows():
         other = r["unique_id_l"] if r["unique_id_r"] == "__new__" else r["unique_id_r"]
