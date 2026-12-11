@@ -109,6 +109,9 @@ jobs:
           npm run e2e -- --trace off
       # A failed test leaves the page as it was (error-context.md): kept a
       # week, so a failure seen only on the runner can be read.
+      - name: Show what a failed end-to-end test saw
+        if: failure()
+        run: find test-results -name error-context.md -exec sh -c 'echo "== $1"; cat "$1"' _ {} \; || true
       - name: Keep what a failed end-to-end test saw
         if: failure()
         uses: actions/upload-artifact@v4
