@@ -139,7 +139,9 @@ func TestOneWorkerSubscribesPerEvent(t *testing.T) {
 		t.Fatalf("%d subscriptions", n)
 	}
 	stopFirst()
-	waitFor(t, "the standby to take over", func() bool { return sf.Subscribers() == 1 })
+	// The standby's own stream, not the first one still closing: a change
+	// published to that one is never delivered.
+	waitFor(t, "the standby to take over", func() bool { return len(sf.Fetches()) == 2 && sf.Subscribers() == 1 })
 	putDeal(sf, wonDeal, 10)
 	sf.PublishChange(sftest.Change{Type: "UPDATE", RecordIDs: []string{wonDeal}, Fields: map[string]any{"StageName": "Closed Won"}})
 	wait(t, delivered)
