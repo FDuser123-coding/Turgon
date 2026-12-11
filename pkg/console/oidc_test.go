@@ -190,6 +190,8 @@ func TestOIDCSessionsCannotBeForged(t *testing.T) {
 func TestOIDCRedirectsStayOnTheConsole(t *testing.T) {
 	for next, want := range map[string]string{
 		"//evil.example/x": "/", "https://evil.example": "/", "/\\evil.example": "/", "/auth/logout": "/", "/audit?x=1": "/audit?x=1",
+		"/\t/evil.example": "/", "/\n/evil.example": "/", "/x\\y": "/", "/\x7f/evil.example": "/",
+		"/runs/abc#top": "/runs/abc#top",
 	} {
 		if got := safeNext(next); got != want {
 			t.Errorf("safeNext(%q) = %q, want %q", next, got, want)

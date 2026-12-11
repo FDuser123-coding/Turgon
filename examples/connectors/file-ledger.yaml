@@ -1,0 +1,48 @@
+# An append-only ledger file a legacy batch system reads (one JSON line per
+# record), and the lines other systems append to it: the reference
+# connector of the C++ connector SDK (connectors-cpp/file-ledger), in a
+# sidecar next to the worker. Its connection names the file:
+#   config: {path: /var/lib/ledger/orders.jsonl}
+apiVersion: turgon.dev/v1alpha1
+kind: ConnectorManifest
+metadata:
+  name: file-ledger
+  version: 0.1.0
+spec:
+  system: "Append-only JSON-lines ledger file"
+  runtime: cpp
+  auth:
+    # The ledger needs no credentials; the reference is where a real
+    # connector's would be read from.
+    methods: [none]
+    secretRef: openbao://file-ledger/unused
+  discovery: []
+  interfaces:
+    read:
+      - kind: file
+    write:
+      # The dry run validates the record and says which line it would be.
+      - kind: file
+        simulation: preview
+    events:
+      - kind: file-tail
+  entities: [LedgerEntry]
+  events:
+    - name: Appended
+      entity: LedgerEntry
+      interface: file-tail
+  operations:
+    # A line the batch system reads cannot be taken back: a person approves.
+    - name: append
+      entity: LedgerEntry
+      direction: write
+      interface: file
+      risk: high
+    - name: get
+      entity: LedgerEntry
+      direction: read
+      interface: file
+      risk: read
+  limits:
+    maxConcurrentCalls: 1
+    requestsPerSecond: 20

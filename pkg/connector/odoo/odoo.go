@@ -498,7 +498,11 @@ const idBits = 31
 func position(t time.Time, id int64) int64 { return t.Unix()<<idBits | id }
 
 func cursor(after int64) (time.Time, int64) {
-	if after < 1<<40 { // milliseconds: that second was read in full
+	// Milliseconds stay below 1<<45 until the year 3084; a position is at
+	// least (seconds << 31), above 1<<60 for any date after 1987. (1<<40
+	// was November 2004 in milliseconds: every real cursor of an earlier
+	// version read as a position in 1970, and the whole model again.)
+	if after < 1<<45 { // milliseconds: that second was read in full
 		return time.UnixMilli(after).UTC().Truncate(time.Second), 1<<idBits - 1
 	}
 	return time.Unix(after>>idBits, 0).UTC(), after & (1<<idBits - 1)

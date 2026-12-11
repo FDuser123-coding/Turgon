@@ -204,8 +204,17 @@ func (o *OIDCAuth) ServeAuth(w http.ResponseWriter, r *http.Request) {
 }
 
 // safeNext keeps redirects on this site: a path, never //host or a URL.
+// safeNext keeps the post-login redirect on this console: a path that starts
+// with a single "/", with no backslash or control character anywhere
+// (browsers strip tabs and newlines, and read "\" as "/", so "/\t/evil.com"
+// would otherwise leave the site), and that parses with no scheme or host.
 func safeNext(next string) string {
-	if !strings.HasPrefix(next, "/") || strings.HasPrefix(next, "//") || strings.HasPrefix(next, "/\\") || strings.HasPrefix(next, "/auth/") {
+	if !strings.HasPrefix(next, "/") || strings.HasPrefix(next, "//") || strings.HasPrefix(next, "/auth/") ||
+		strings.ContainsAny(next, "\\") || strings.IndexFunc(next, func(r rune) bool { return r < 0x20 || r == 0x7f }) >= 0 {
+		return "/"
+	}
+	u, err := url.Parse(next)
+	if err != nil || u.Scheme != "" || u.Host != "" || u.User != nil || !strings.HasPrefix(u.Path, "/") || strings.HasPrefix(u.Path, "//") {
 		return "/"
 	}
 	return next

@@ -29,6 +29,17 @@ var activityRetry = &temporal.RetryPolicy{
 	NonRetryableErrorTypes: []string{ErrTypeDenied, ErrTypeRejected, ErrTypeInvalid, ErrTypeUnresolved, ErrTypeMapping},
 }
 
+// commitRetry retries a commit past the idempotency claim's lease (five
+// minutes): a worker that died mid-commit leaves the write claimed, and
+// retries answer "in flight" until the lease lets this run claim it again.
+// With activityRetry's eight attempts (about two minutes) the run failed,
+// and compensated, though the write might have landed.
+var commitRetry = func() *temporal.RetryPolicy {
+	r := *activityRetry
+	r.MaximumAttempts = 14 // 1+2+...+32 s, then a minute each: about eight minutes
+	return &r
+}()
+
 // localStepsVersion gates running map and resolve steps as local
 // activities, which older runs' histories recorded as activities.
 const localStepsVersion = "local-map-resolve"
@@ -67,6 +78,11 @@ const unlinkFirstVersion = "unlink-before-undo"
 // (it may have stored the link before failing), which runs that failed
 // that way before it replay without.
 const failedLinkVersion = "unlink-failed-link"
+
+// duplicateOwnerVersion gates compensating a write Commit found already
+// done only when this run did it (an earlier attempt whose answer was
+// lost): another run's write is not this run's to undo.
+const duplicateOwnerVersion = "duplicate-owner"
 
 // MemoSkipped is the memo field holding why a run was skipped, so a list
 // of runs shows it without reading each run's result.
@@ -373,7 +389,12 @@ func IntegrationWorkflow(ctx workflow.Context, in RunInput) (res RunResult, err 
 
 			var out writeguard.Outcome
 			cin := CommitInput{Request: prep.Request, Approval: approval}
-			err := workflow.ExecuteActivity(ctx, a.CommitWrite, cin).Get(ctx, &out)
+			ownerChecked := workflow.GetVersion(ctx, duplicateOwnerVersion, workflow.DefaultVersion, 1) == 1
+			if ownerChecked {
+				exec := workflow.GetInfo(ctx).WorkflowExecution
+				cin.Run = exec.ID + "/" + exec.RunID
+			}
+			err := workflow.ExecuteActivity(workflow.WithRetryPolicy(ctx, *commitRetry), a.CommitWrite, cin).Get(ctx, &out)
 			if stepKey != "" {
 				if workflow.GetVersion(ctx, ledgerReleaseVersion, workflow.DefaultVersion, 1) == 1 {
 					held = append(held, stepKey) // closed when the run ends
@@ -386,6 +407,14 @@ func IntegrationWorkflow(ctx workflow.Context, in RunInput) (res RunResult, err 
 			}
 			rec.Status, rec.Result = out.Status, out.Result
 			result.Writes = append(result.Writes, rec)
+			if ownerChecked && out.Status == writeguard.StatusDuplicate && out.Run != cin.Run {
+				// Another run wrote it first: used, but not ours to compensate.
+				doc = withOutput(doc, st.Write.Output, out.Result)
+				if _, err := link(st.Write, out.Result); err != nil {
+					return fail(err)
+				}
+				continue
+			}
 			done = append(done, committedWrite{step: st.Name, request: prep.Request, result: out.Result})
 			doc = withOutput(doc, st.Write.Output, out.Result)
 			lin, err := link(st.Write, out.Result)

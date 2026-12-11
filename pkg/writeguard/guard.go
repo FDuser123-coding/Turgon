@@ -143,6 +143,12 @@ type Outcome struct {
 	Preview  json.RawMessage  `json:"preview,omitempty"`
 	Approval *policy.Approval `json:"approval,omitempty"`
 	Reasons  []string         `json:"reasons,omitempty"`
+	// Unaudited marks a write that landed but whose audit record could not
+	// be written: a retry records it, instead of writing again.
+	Unaudited bool `json:"unaudited,omitempty"`
+	// Run is the run that committed the write (CommitFor), so a duplicate
+	// tells a retry of the same run from another run that wrote first.
+	Run string `json:"run,omitempty"`
 }
 
 type target struct {
@@ -312,6 +318,13 @@ func (g *Guard) Prepare(ctx context.Context, req Request) (Prepared, error) {
 	if err != nil {
 		return Prepared{}, err
 	}
+	if prior != nil && prior.Unaudited {
+		done, err := g.recordLate(actor, req, storeKey(req), *prior)
+		if err != nil {
+			return Prepared{}, err
+		}
+		return Prepared{Duplicate: &done}, nil
+	}
 	if prior != nil {
 		dup := *prior
 		dup.Status = StatusDuplicate
@@ -415,12 +428,17 @@ func AmountAt(doc any, path string) (float64, bool) {
 // reported NeedsApproval. Policy is evaluated again with the approval, so a
 // decision can never be carried over from a different request.
 func (g *Guard) Commit(ctx context.Context, req Request, approval *policy.Approval) (Outcome, error) {
-	out, err := g.commitRequest(ctx, req, approval)
+	return g.CommitFor(ctx, req, approval, "")
+}
+
+// CommitFor is Commit on behalf of a run, which the stored outcome keeps.
+func (g *Guard) CommitFor(ctx context.Context, req Request, approval *policy.Approval, run string) (Outcome, error) {
+	out, err := g.commitRequest(ctx, req, approval, run)
 	metrics.Writes.WithLabelValues(req.Target, req.Operation, string(out.Status)).Inc()
 	return out, err
 }
 
-func (g *Guard) commitRequest(ctx context.Context, req Request, approval *policy.Approval) (Outcome, error) {
+func (g *Guard) commitRequest(ctx context.Context, req Request, approval *policy.Approval, run string) (Outcome, error) {
 	t, err := g.target(req)
 	if err != nil {
 		return Outcome{Status: StatusFailed}, err
@@ -438,6 +456,13 @@ func (g *Guard) commitRequest(ctx context.Context, req Request, approval *policy
 		return Outcome{Status: StatusFailed}, err
 	}
 	if prior != nil {
+		if prior.Unaudited {
+			done, err := g.recordLate(actor, req, key, *prior)
+			if err != nil {
+				return Outcome{Status: StatusFailed}, err
+			}
+			return done, nil
+		}
 		out := *prior
 		out.Status = StatusDuplicate
 		_, aerr := g.cfg.Audit.Record(actor, "writeback.duplicate", map[string]any{"target": req.Target, "operation": req.Operation, "key": req.IdempotencyKey})
@@ -475,15 +500,23 @@ func (g *Guard) commitRequest(ctx context.Context, req Request, approval *policy
 		return Outcome{Status: StatusDenied, Approval: approval, Reasons: dec.Reasons}, ErrDenied
 	}
 
-	result, err := g.commit(ctx, t, actor, req.Operation, req.IdempotencyKey, req)
-	if err != nil {
+	result, landed, err := g.commit(ctx, t, actor, req.Operation, req.IdempotencyKey, req)
+	if !landed {
 		return Outcome{Status: StatusFailed, Approval: approval}, err
 	}
-	out := Outcome{Status: StatusCommitted, Result: result, Approval: approval}
-	if err := g.cfg.Store.Complete(key, out); err != nil {
+	// The target has the write: from here the claim is never released, or a
+	// retry would write it again.
+	committed = true
+	out := Outcome{Status: StatusCommitted, Result: result, Approval: approval, Unaudited: err != nil, Run: run}
+	if cerr := g.cfg.Store.Complete(key, out); cerr != nil {
+		// The claim stays in flight: retries wait for its lease rather than
+		// write again at once.
+		return out, cerr
+	}
+	if err != nil {
+		// Its audit record failed: the retry records it (see Unaudited).
 		return out, err
 	}
-	committed = true
 
 	if c, ok := t.Target.(Confirmer); ok {
 		if err := c.Confirm(ctx, req.Operation, result); err != nil {
@@ -492,6 +525,24 @@ func (g *Guard) commitRequest(ctx context.Context, req Request, approval *policy
 		}
 	}
 	return out, nil
+}
+
+// recordLate writes the audit record of a write that landed when its
+// record could not be written, and marks it recorded. The write is not
+// repeated.
+func (g *Guard) recordLate(actor string, req Request, key string, prior Outcome) (Outcome, error) {
+	if _, err := g.cfg.Audit.Record(actor, "writeback.committed", map[string]any{
+		"target": req.Target, "operation": req.Operation, "key": req.IdempotencyKey, "reason": req.Reason,
+		"result": prior.Result, "late": true,
+	}); err != nil {
+		return Outcome{Status: StatusFailed}, err
+	}
+	done := prior
+	done.Unaudited = false
+	if err := g.cfg.Store.Complete(key, done); err != nil {
+		return Outcome{Status: StatusFailed}, err
+	}
+	return done, nil
 }
 
 // Execute runs one governed write in-process: Prepare, ask the configured
@@ -524,24 +575,29 @@ func (g *Guard) Execute(ctx context.Context, req Request) (Outcome, error) {
 	return out, err
 }
 
-// commit runs a write through the governor and breaker, then meters and audits it.
-func (g *Guard) commit(ctx context.Context, t *target, actor, op, key string, req Request) (json.RawMessage, error) {
-	if err := t.brk.allow(); err != nil {
-		return nil, fmt.Errorf("writeguard: %s: %w", req.Target, err)
-	}
+// commit runs a write through the governor and breaker, then meters and
+// audits it. landed says whether the target took the write: an error with
+// landed true is the audit record's, after the write.
+func (g *Guard) commit(ctx context.Context, t *target, actor, op, key string, req Request) (result json.RawMessage, landed bool, err error) {
+	// The governor's slot first: a half-open breaker's trial must reach the
+	// target, or the breaker would wait for its outcome for ever.
 	release, err := t.gov.acquire(ctx)
 	if err != nil {
-		return nil, err
+		return nil, false, err
+	}
+	if err := t.brk.allow(); err != nil {
+		release()
+		return nil, false, fmt.Errorf("writeguard: %s: %w", req.Target, err)
 	}
 	start := time.Now()
-	result, err := t.Target.Commit(ctx, op, key, req.Payload)
+	result, err = t.Target.Commit(ctx, op, key, req.Payload)
 	release()
 	metrics.WriteDuration.WithLabelValues(req.Target, op).Observe(time.Since(start).Seconds())
 	defer func() { metrics.BreakerOpen.WithLabelValues(req.Target).Set(b2f(t.brk.isOpen())) }()
 	if err != nil {
 		t.brk.failure()
 		_, _ = g.cfg.Audit.Record(actor, "writeback.failed", map[string]any{"target": req.Target, "operation": op, "key": key, "error": err.Error()})
-		return nil, fmt.Errorf("writeguard: commit %s.%s: %w", req.Target, op, err)
+		return nil, false, fmt.Errorf("writeguard: commit %s.%s: %w", req.Target, op, err)
 	}
 	t.brk.success()
 	if t.Metered {
@@ -553,7 +609,7 @@ func (g *Guard) commit(ctx context.Context, t *target, actor, op, key string, re
 		"target": req.Target, "operation": op, "key": key, "reason": req.Reason,
 		"result": result, "metered": t.Metered,
 	})
-	return result, err
+	return result, true, err
 }
 
 // Compensate undoes a committed write given the result it returned.
@@ -587,16 +643,32 @@ func (g *Guard) compensate(ctx context.Context, req Request, result json.RawMess
 		return err
 	}
 	if prior != nil {
+		if prior.Unaudited {
+			if _, err := g.cfg.Audit.Record("turgon/saga", "writeback.committed", map[string]any{
+				"target": req.Target, "operation": creq.Operation, "key": creq.IdempotencyKey, "reason": creq.Reason,
+				"result": prior.Result, "late": true,
+			}); err != nil {
+				return err
+			}
+			done := *prior
+			done.Unaudited = false
+			return g.cfg.Store.Complete(key, done)
+		}
 		return nil
 	}
-	res, err := g.commit(ctx, t, "turgon/saga", creq.Operation, creq.IdempotencyKey, creq)
-	if err != nil {
+	res, landed, err := g.commit(ctx, t, "turgon/saga", creq.Operation, creq.IdempotencyKey, creq)
+	if !landed {
 		metrics.Writes.WithLabelValues(req.Target, creq.Operation, string(StatusFailed)).Inc()
 		_ = g.cfg.Store.Abort(key)
 		return err
 	}
 	metrics.Writes.WithLabelValues(req.Target, creq.Operation, "compensated").Inc()
-	return g.cfg.Store.Complete(key, Outcome{Status: StatusCommitted, Result: res})
+	// The compensation landed: kept as done even when its audit record
+	// failed, so a retry does not undo twice.
+	if cerr := g.cfg.Store.Complete(key, Outcome{Status: StatusCommitted, Result: res, Unaudited: err != nil}); cerr != nil {
+		return cerr
+	}
+	return err
 }
 
 func b2f(b bool) float64 {

@@ -278,11 +278,31 @@ func TestInboxKeepsEachDeliveryOnceInOrder(t *testing.T) {
 		t.Fatalf("after first: %+v", rest)
 	}
 
-	if n, err := s.PruneInbox(ctx, time.Now().Add(-time.Hour)); err != nil || n != 0 {
+	readers := map[string][]string{"stripe-billing/Invoice.Paid": {"a#inbox", "b#inbox"}}
+	if n, err := s.PruneInbox(ctx, time.Now().Add(-time.Hour), readers); err != nil || n != 0 {
 		t.Fatalf("pruned recent deliveries: %d %v", n, err)
 	}
-	if n, err := s.PruneInbox(ctx, time.Now().Add(time.Hour)); err != nil || n != 4 {
+	later := time.Now().Add(time.Hour)
+	// Old enough, but no reader has passed them (one has no cursor yet).
+	if err := s.SetCursor(ctx, "a#inbox", got[2].Position); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := s.PruneInbox(ctx, later, readers); err != nil || n != 0 {
+		t.Fatalf("pruned what a reader never read: %d %v", n, err)
+	}
+	// The slower reader passed the first two: only those go.
+	if err := s.SetCursor(ctx, "b#inbox", got[1].Position); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := s.PruneInbox(ctx, later, readers); err != nil || n != 2 {
 		t.Fatalf("prune: %d %v", n, err)
+	}
+	if left, _ := s.Inbox(ctx, "stripe-billing/Invoice.Paid", "Invoice.Paid", 0, 10); len(left) != 1 || left[0].ID != "evt_3" {
+		t.Fatalf("left: %+v", left)
+	}
+	// A source no reader here names (another spec's) is left alone.
+	if left, _ := s.Inbox(ctx, "shopify-store/Order.Created", "Order.Created", 0, 10); len(left) != 1 {
+		t.Fatalf("another source was pruned: %+v", left)
 	}
 }
 

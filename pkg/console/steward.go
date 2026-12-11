@@ -230,14 +230,14 @@ func (s *Server) stewardLink(w http.ResponseWriter, r *http.Request) {
 	}
 	// The record's attributes come from the run, not the request, so later
 	// matches learn from what the source system said.
-	if err := s.cfg.Xref.Link(r.Context(), l.Entity, l.System, l.Ref, l.Master, attrs); err != nil {
-		writeError(w, http.StatusBadGateway, "state database: "+err.Error())
-		return
-	}
 	if _, err := s.record(user.ID, "xref.linked", map[string]any{
 		"entity": l.Entity, "system": l.System, "ref": l.Ref, "master": l.Master, "note": l.Note, "runs": waiting,
 	}); err != nil {
 		writeError(w, http.StatusBadGateway, "audit log: "+err.Error())
+		return
+	}
+	if err := s.cfg.Xref.Link(r.Context(), l.Entity, l.System, l.Ref, l.Master, attrs); err != nil {
+		writeError(w, http.StatusBadGateway, "state database: "+err.Error())
 		return
 	}
 	res := LinkResult{Retried: []string{}}

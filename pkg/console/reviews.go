@@ -78,15 +78,15 @@ func (s *Server) reviewField(w http.ResponseWriter, r *http.Request) {
 	}
 	rv := verifier.Review{Mapping: req.Mapping, Target: req.Target, Expression: req.Expression,
 		Decision: req.Decision, Reviewer: user.ID, Note: req.Note, At: time.Now().UTC()}
-	if err := s.cfg.Reviews.Put(r.Context(), rv); err != nil {
-		writeError(w, http.StatusBadGateway, "state database: "+err.Error())
-		return
-	}
 	if _, err := s.record(user.ID, "mapping.reviewed", map[string]any{
 		"mapping": rv.Mapping, "target": rv.Target, "expression": rv.Expression,
 		"expressionSha256": verifier.ExpressionDigest(rv.Expression), "decision": rv.Decision, "note": rv.Note,
 	}); err != nil {
 		writeError(w, http.StatusBadGateway, "audit log: "+err.Error())
+		return
+	}
+	if err := s.cfg.Reviews.Put(r.Context(), rv); err != nil {
+		writeError(w, http.StatusBadGateway, "state database: "+err.Error())
 		return
 	}
 	writeJSON(w, http.StatusOK, rv)

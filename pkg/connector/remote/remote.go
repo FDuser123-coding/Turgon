@@ -389,17 +389,33 @@ func (x *instance) Export(ctx context.Context, name string, each func(map[string
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	stream, err := call(ctx, x, func(ctx context.Context) (grpc.ServerStreamingClient[pb.ExportRecord], error) {
-		return x.client.Export(ctx, &pb.ExportRequest{Instance: x.id, Name: name})
-	})
+	open := func() (grpc.ServerStreamingClient[pb.ExportRecord], error) {
+		return call(ctx, x, func(ctx context.Context) (grpc.ServerStreamingClient[pb.ExportRecord], error) {
+			return x.client.Export(ctx, &pb.ExportRequest{Instance: x.id, Name: name})
+		})
+	}
+	stream, err := open()
 	if err != nil {
 		return 0, x.wrap("export", err)
 	}
-	n := 0
+	n, reopened := 0, false
 	for {
 		rec, err := stream.Recv()
 		if errors.Is(err, io.EOF) {
 			return n, nil
+		}
+		// A streaming call's status arrives with its first answer: an
+		// instance the sidecar forgot (it restarted) is configured again
+		// and the export opened once more, as call does for unary calls.
+		if status.Code(err) == codes.Aborted && n == 0 && !reopened {
+			reopened = true
+			if _, cerr := x.client.Configure(x.out(ctx), x.configure); cerr != nil {
+				return 0, x.wrap("configure", cerr)
+			}
+			if stream, err = open(); err != nil {
+				return 0, x.wrap("export", err)
+			}
+			continue
 		}
 		if err != nil {
 			return n, x.wrap("export", err)

@@ -54,6 +54,12 @@ func TestOnboarding(t *testing.T) {
 	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"ok":true`) || strings.Contains(rec.Body.String(), `"ok":false`) {
 		t.Fatalf("%d %s", rec.Code, rec.Body)
 	}
+	// A second document after the connection would reach the catalog
+	// pull request without having been checked.
+	extra := conn + "\n---\napiVersion: turgon.dev/v1alpha1\nkind: Recipe\nmetadata:\n  name: smuggled\n"
+	if rec = do(t, s, "POST", "/api/onboarding/check", body(OnboardingCheckRequest{YAML: extra, Secret: "magento-eu-token"}), op); rec.Code != 400 {
+		t.Fatalf("two documents: %d %s", rec.Code, rec.Body)
+	}
 	rec = do(t, s, "POST", "/api/onboarding/check", body(OnboardingCheckRequest{YAML: conn, Secret: "wrong"}), op)
 	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"ok":false`) {
 		t.Fatalf("wrong secret: %d %s", rec.Code, rec.Body)

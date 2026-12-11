@@ -352,9 +352,29 @@ func (s *Store) Inbox(ctx context.Context, source, name string, after int64, lim
 
 // PruneInbox deletes deliveries received before a time. Their runs have
 // long started; keeping them for a while drops late redeliveries.
-func (s *Store) PruneInbox(ctx context.Context, before time.Time) (int64, error) {
-	tag, err := s.pool.Exec(ctx, `DELETE FROM turgon_inbox WHERE received_at < $1`, before)
-	return tag.RowsAffected(), err
+//
+// readers names, by inbox source, the cursors that read it: a delivery is
+// deleted only once every one of them has passed it (an event whose run
+// keeps failing to start holds its source's deliveries), and sources not
+// named are left alone (another spec's worker reads them).
+func (s *Store) PruneInbox(ctx context.Context, before time.Time, readers map[string][]string) (int64, error) {
+	var total int64
+	for source, cursors := range readers {
+		if len(cursors) == 0 {
+			continue
+		}
+		tag, err := s.pool.Exec(ctx, `
+			DELETE FROM turgon_inbox
+			WHERE source = $1 AND received_at < $2
+			  AND seq <= (SELECT CASE WHEN count(*) = $4 THEN min(position) ELSE 0 END
+			              FROM turgon_cursors WHERE name = ANY($3))`,
+			source, before, cursors, len(cursors))
+		if err != nil {
+			return total, err
+		}
+		total += tag.RowsAffected()
+	}
+	return total, nil
 }
 
 // Xref looks up the master ID for a record in a source system.

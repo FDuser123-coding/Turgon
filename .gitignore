@@ -14,3 +14,4 @@ node_modules/
 /turgon
 .scratch/
 dist/
+connectors-cpp/build/

@@ -164,6 +164,9 @@ type PrepareOutput struct {
 type CommitInput struct {
 	Request  writeguard.Request `json:"request"`
 	Approval *policy.Approval   `json:"approval,omitempty"`
+	// Run is the run committing (workflow ID/run ID): the stored outcome
+	// keeps it, so the run knows a duplicate as its own earlier attempt.
+	Run string `json:"run,omitempty"`
 }
 
 // LinkInput records a written record as a cross-reference: (Entity,

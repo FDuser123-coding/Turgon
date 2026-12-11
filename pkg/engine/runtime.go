@@ -257,6 +257,23 @@ type NewStarter interface {
 	StartNew(ctx context.Context, id string, in RunInput) error
 }
 
+// InboxReaders names, for each inbox source this dispatcher reads (webhook
+// or subscription events), the cursors that read it: what pruning the
+// inbox must wait for.
+func (d *Dispatcher) InboxReaders() map[string][]string {
+	out := map[string][]string{}
+	for _, wf := range d.Runtime.Spec.Spec.Workflows {
+		_, hooked := d.Runtime.Webhooks[wf.Trigger.Endpoint][wf.Trigger.Event]
+		streamed := d.Runtime.Streams[wf.Trigger.Endpoint][wf.Trigger.Event]
+		if !hooked && !streamed {
+			continue
+		}
+		src := InboxSource(wf.Trigger.Endpoint, wf.Trigger.Event)
+		out[src] = append(out[src], wf.Name+"@"+wf.Trigger.Endpoint+"/"+wf.Trigger.Event+"#inbox")
+	}
+	return out
+}
+
 // RunID is the workflow ID for an event.
 func RunID(workflow string, ev connector.Event) string {
 	return workflow + "/" + ev.ID
@@ -611,7 +628,15 @@ func (d *Dispatcher) drain(ctx context.Context, wf compiler.Workflow, cursor str
 			continue
 		}
 		in := RunInput{SpecDigest: d.Runtime.Spec.Metadata.Digest, Workflow: wf, Event: ev, ApprovalTimeout: d.ApprovalTimeout}
-		if err := d.Starter.Start(ctx, RunID(wf.Name, ev), in); err != nil {
+		// An event read again (a crash before the cursor moved, two
+		// replicas polling at once) never starts a run that already ran:
+		// one that failed (an approval rejected) stays failed, and is
+		// started again only by a person's retry.
+		start := d.Starter.Start
+		if ns, ok := d.Starter.(NewStarter); ok {
+			start = ns.StartNew
+		}
+		if err := start(ctx, RunID(wf.Name, ev), in); err != nil {
 			return started, fmt.Errorf("%s: start %s: %w", cursor, ev.ID, err) // keep the cursor before it
 		}
 		started++

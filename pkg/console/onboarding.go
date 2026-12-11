@@ -6,11 +6,13 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"sort"
 	"strings"
 	"time"
 
+	yamlv3 "go.yaml.in/yaml/v3"
 	"sigs.k8s.io/yaml"
 
 	"github.com/fduser123-coding/turgon/apis/v1alpha1"
@@ -148,6 +150,13 @@ func recipeEndpoints(rc *v1alpha1.Recipe) []string {
 // newConnection reads the connection an operator wrote, and the catalog
 // with it added; it answers the request itself when either fails.
 func (s *Server) newConnection(w http.ResponseWriter, text string) (*v1alpha1.Connection, *catalog.Catalog, bool) {
+	// The text goes into the catalog pull request as written, so it must
+	// be the one document that was checked: a second one after "---" would
+	// reach the catalog unverified.
+	if n, err := yamlDocuments(text); err != nil || n != 1 {
+		writeError(w, http.StatusBadRequest, "the connection must be exactly one YAML document")
+		return nil, nil, false
+	}
 	var c v1alpha1.Connection
 	if err := yaml.UnmarshalStrict([]byte(text), &c); err != nil {
 		writeError(w, http.StatusBadRequest, "not a connection: "+err.Error())
@@ -470,4 +479,19 @@ func draftRecipe(base *v1alpha1.Recipe, from, to string) *v1alpha1.Recipe {
 	rc.Metadata.Name = name
 	rc.Metadata.Version = "0.1.0"
 	return &rc
+}
+
+// yamlDocuments counts the YAML documents in text.
+func yamlDocuments(text string) (int, error) {
+	dec := yamlv3.NewDecoder(strings.NewReader(text))
+	n := 0
+	for {
+		var node yamlv3.Node
+		if err := dec.Decode(&node); err == io.EOF {
+			return n, nil
+		} else if err != nil {
+			return n, err
+		}
+		n++
+	}
 }

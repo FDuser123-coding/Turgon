@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -107,5 +108,71 @@ func TestPositionTimeMillisAndAFullPageOfOneTimestamp(t *testing.T) {
 	}
 	if asked != "2026-09-24T10:00:00.125" {
 		t.Fatalf("asked since %q", asked)
+	}
+}
+
+// Without maxItems, a page whose items all share one timestamp is asked for
+// again with a bigger limit, so the cursor never moves past items of that
+// timestamp it has not read.
+func TestAFullPageOfOneTimestampIsReadWhole(t *testing.T) {
+	var limits []string
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		l := r.URL.Query().Get("top")
+		limits = append(limits, l)
+		n, _ := strconv.Atoi(l)
+		var items []string
+		for i := 0; i < 5 && i < n; i++ {
+			items = append(items, fmt.Sprintf(`{"id":"r%d","m":"2026-09-24T10:00:00Z"}`, i))
+		}
+		fmt.Fprintf(w, `{"d":{"results":[%s]}}`, strings.Join(items, ","))
+	}))
+	defer api.Close()
+	c, err := New(Config{BaseURL: api.URL, Auth: Auth{Type: "none"}, Events: map[string]Event{"Changed": {
+		Path: "/x", Params: map[string]string{"top": "{{limit}}"}, Items: "d.results", Position: "m", PositionFormat: "rfc3339",
+	}}}, "", http.DefaultClient)
+	if err != nil {
+		t.Fatal(err)
+	}
+	evs, err := c.Poll(context.Background(), "Changed", 0, 2)
+	if err != nil || len(evs) != 5 {
+		t.Fatalf("read %d of the 5 items of one timestamp (asked %v): %v", len(evs), limits, err)
+	}
+	if more, err := c.Poll(context.Background(), "Changed", evs[4].Position, 2); err != nil || len(more) != 0 {
+		t.Fatalf("after: %+v %v", more, err)
+	}
+}
+
+// A credential in a custom header never follows a redirect to another
+// host; within the API's own origin, redirects are followed.
+func TestCredentialsDoNotFollowRedirectsElsewhere(t *testing.T) {
+	var leaked string
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		leaked = r.Header.Get("X-Api-Key")
+		fmt.Fprint(w, `{"id":"x"}`)
+	}))
+	defer other.Close()
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/moved/1":
+			http.Redirect(w, r, "/customers/1", http.StatusFound)
+		case "/customers/1":
+			fmt.Fprint(w, `{"id":"1"}`)
+		default:
+			http.Redirect(w, r, other.URL+"/steal", http.StatusFound)
+		}
+	}))
+	defer api.Close()
+	c, err := New(Config{BaseURL: api.URL, Auth: Auth{Type: "header", Header: "X-Api-Key"},
+		Operations: map[string]Operation{"get": {Method: "GET", Path: "/elsewhere/{{id}}"}, "same": {Method: "GET", Path: "/moved/{{id}}"}}},
+		"s3cr3t", http.DefaultClient)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = c.Read(context.Background(), "get", "1")
+	if leaked != "" {
+		t.Fatalf("the key reached another host: %q", leaked)
+	}
+	if rec, err := c.Read(context.Background(), "same", "1"); err != nil || !strings.Contains(string(rec), `"1"`) {
+		t.Fatalf("a same-origin redirect: %s %v", rec, err)
 	}
 }

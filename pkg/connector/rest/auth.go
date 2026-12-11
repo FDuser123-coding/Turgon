@@ -204,6 +204,29 @@ func noRedirects(client *http.Client) *http.Client {
 	return &c
 }
 
+// sameOrigin copies client for API requests: it follows a redirect only
+// within the origin it started at. Go drops Authorization and cookies when
+// a redirect leaves the host, but not a custom credential header
+// (X-Api-Key, X-Shopify-Access-Token...), and a 307 or 308 would send a
+// write's body along: a redirect elsewhere is answered, not followed.
+func sameOrigin(client *http.Client) *http.Client {
+	if client == nil {
+		client = http.DefaultClient
+	}
+	c := *client
+	c.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		first := via[0].URL
+		if req.URL.Scheme != first.Scheme || req.URL.Host != first.Host {
+			return http.ErrUseLastResponse
+		}
+		if len(via) >= 10 {
+			return errors.New("stopped after 10 redirects")
+		}
+		return nil
+	}
+	return &c
+}
+
 // invalidate drops the token req was sent with, after the API refused it.
 // A request that carried an older token (another one refreshed it since)
 // leaves the current one alone. A nil req drops whatever is current.
