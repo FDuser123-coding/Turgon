@@ -2,6 +2,9 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -24,9 +27,11 @@ func (cannedAdvisor) Translate(context.Context, legacy.Program) (*legacy.Transla
 // turgon legacy analyze drafts a connection, the advisor's mappings and a
 // report; translate writes a connector module, never over existing files.
 func TestLegacyCommands(t *testing.T) {
-	old := newAdvisor
-	newAdvisor = func() legacy.Advisor { return cannedAdvisor{} }
-	t.Cleanup(func() { newAdvisor = old })
+	old := openAgent
+	openAgent = func(context.Context, string, string) (legacy.Agent, error) {
+		return legacy.Agent{AgentInfo: legacy.AgentInfo{Name: "claude", Provider: "anthropic", Model: "claude-opus-5-5", Host: "api.anthropic.com"}, Advisor: cannedAdvisor{}}, nil
+	}
+	t.Cleanup(func() { openAgent = old })
 	src := filepath.Join("..", "..", "pkg", "legacy", "testdata", "src")
 	dir := t.TempDir()
 
@@ -48,7 +53,7 @@ func TestLegacyCommands(t *testing.T) {
 
 	mod := filepath.Join(dir, "legacy-pricecalc")
 	out, err = run(t, "legacy", "translate", src, "--program", "pricecalc", "--out", mod, "--ai")
-	if err != nil || !strings.Contains(out, "translated by Claude") {
+	if err != nil || !strings.Contains(out, "translated by claude") {
 		t.Fatalf("%v\n%s", err, out)
 	}
 	if _, err := os.Stat(filepath.Join(mod, "REVIEW.md")); err != nil {
@@ -65,5 +70,47 @@ func TestLegacyCommands(t *testing.T) {
 	out, err = run(t, "legacy", "translate", src, "--program", "NIGHTLY", "--copybook", cpy, "--out", filepath.Join(dir, "legacy-nightly"))
 	if err != nil || !strings.Contains(out, "scaffolded") {
 		t.Fatalf("%v\n%s", err, out)
+	}
+}
+
+// An agents file picks another provider: here an OpenAI-compatible server
+// in the network (as vLLM or Ollama serve), which gets the program and
+// answers with the schema it was given.
+func TestLegacyAgentsFile(t *testing.T) {
+	var asked []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Model          string `json:"model"`
+			ResponseFormat struct {
+				JSONSchema struct {
+					Name string `json:"name"`
+				} `json:"json_schema"`
+			} `json:"response_format"`
+		}
+		if r.URL.Path != "/v1/chat/completions" || json.NewDecoder(r.Body).Decode(&req) != nil {
+			http.Error(w, "unexpected", 400)
+			return
+		}
+		asked = append(asked, req.Model+":"+req.ResponseFormat.JSONSchema.Name)
+		answer := `{"body": "rec.put(\"RC\", \"00\");", "imports": [], "cases": [], "unclear": []}`
+		json.NewEncoder(w).Encode(map[string]any{"choices": []any{map[string]any{"finish_reason": "stop", "message": map[string]any{"content": answer}}}})
+	}))
+	defer srv.Close()
+	dir := t.TempDir()
+	agents := filepath.Join(dir, "agents.yaml")
+	os.WriteFile(agents, []byte("agents:\n  - name: claude\n    provider: anthropic\n    model: claude-opus-5-5\n  - name: local\n    provider: openai\n    model: qwen-coder\n    private: true\n    baseURL: "+srv.URL+"/v1\n"), 0o600)
+	src := filepath.Join("..", "..", "pkg", "legacy", "testdata", "src")
+	out, err := run(t, "legacy", "translate", src, "--program", "pricecalc", "--out", filepath.Join(dir, "mod"), "--agents", agents, "--agent", "local")
+	if err != nil || !strings.Contains(out, "translated by local") {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if len(asked) != 1 || asked[0] != "qwen-coder:translation" {
+		t.Fatalf("asked: %v", asked)
+	}
+	if _, err := run(t, "legacy", "translate", src, "--program", "pricecalc", "--out", filepath.Join(dir, "mod2"), "--agents", agents, "--agent", "nope"); err == nil || !strings.Contains(err.Error(), "no agent nope") {
+		t.Fatalf("unknown agent: %v", err)
+	}
+	if _, err := run(t, "legacy", "translate", src, "--program", "pricecalc", "--out", filepath.Join(dir, "mod3"), "--agent", "local"); err == nil || !strings.Contains(err.Error(), "needs --agents") {
+		t.Fatalf("no file: %v", err)
 	}
 }

@@ -438,9 +438,13 @@ ul.chips button { border: 0; background: none; color: var(--muted); cursor: poin
 .form-row input, .form-row select {
   padding: 8px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); color: var(--text); font: inherit;
 }
-.ai-toggle { display: flex; gap: 10px; align-items: flex-start; padding: 12px 14px; border-radius: 12px; background: var(--accent-soft); margin: 6px 0 4px; }
-.ai-toggle.off { background: var(--sunken); opacity: 0.8; }
-.ai-toggle span { display: flex; flex-direction: column; gap: 2px; }
+.agent-pick { display: flex; flex-direction: column; gap: 8px; padding: 12px 14px; border-radius: 12px; background: var(--accent-soft); margin: 6px 0 4px; }
+.agent-pick.none, .agent-pick.off { background: var(--sunken); }
+.agent-pick.off { opacity: 0.8; }
+.agent-pick-row { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; justify-content: space-between; }
+.agent-pick-row select { min-width: 0; max-width: 100%; padding: 8px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); color: var(--text); font: inherit; }
+.agent-where { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
+.agent-where .pill { flex: none; }
 .actions { display: flex; justify-content: flex-end; margin-top: 12px; }
 pre.yaml { max-height: 480px; white-space: pre; }
 ul.fields { list-style: none; padding: 0; margin: 0 0 6px; }

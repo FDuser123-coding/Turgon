@@ -1968,8 +1968,12 @@ is a draft for a person.
 turgon legacy analyze ./src --system zos-orders --transport mq --out drafts
 # With Claude naming the operations and drafting mappings (origin ai: they wait for review).
 turgon legacy analyze ./src --system zos-orders --out drafts --ai
+# Or another agent: here a model served by Ollama in your own network.
+turgon legacy analyze ./src --system zos-orders --out drafts --agents deploy/legacy/agents.yaml --agent local-qwen
 # A program no transport can call: its logic as a Java connector module, with tests.
 turgon legacy translate ./src --program PRICECALC --out connectors/legacy-pricecalc --ai
+# The same tools for other AI agents (Copilot, Cursor, Claude Code...): MCP on stdio.
+turgon legacy serve
 ```
 
 - **analyze** reads COBOL programs (`.cbl`), copy members (`.cpy`), SQL DDL and RPG. For each
@@ -1987,16 +1991,43 @@ turgon legacy translate ./src --program PRICECALC --out connectors/legacy-pricec
   `pkg/legacy/testdata`, built and tested in CI.
 - **In the console**, the **Legacy code** page does the same: an operator uploads the sources
   and gets the programs found, the connection and the report. With `turgon console --legacy-ai`
-  it can ask Claude for mappings, and a data steward approves or rejects each proposed field and
+  (Claude) or `--legacy-agents FILE` (any of the agents below) the operator picks an agent from
+  a menu, which says where the sources go: to which provider and host, or that they stay in your
+  network. The agent proposes mappings, and a data steward approves or rejects each proposed field and
   downloads the mapping with the approved fields marked: only a mapping the console drafted,
   unchanged (it signs its drafts; replicas sharing `TURGON_CONSOLE_SESSION_KEY` accept each
   other's). **Translate** on a program shows the module `turgon legacy translate` writes, its
   tests and review checklist, and downloads it as a zip. Uploads, translations and reviews go to
-  the audit log, which records sources being sent to Claude before they leave.
+  the audit log, which records the sources being sent (`legacy.sent-to-agent`: the agent, its
+  provider, model and host) before they leave.
 - **`--ai`** sends the programs' source to the Claude API (Claude Opus 5.5) with the
-  environment's credentials (`ant auth login`, or `ANTHROPIC_API_KEY`). Its answers come through
-  a tool with a strict schema; mappings it proposes carry origin `ai`, so the verifier queues
-  them for review; translations list what they could not follow.
+  environment's credentials (`ant auth login`, or `ANTHROPIC_API_KEY`). **`--agents FILE`**
+  (or `TURGON_LEGACY_AGENTS`) lists other agents, and `--agent NAME` picks one
+  (`deploy/legacy/agents.yaml` shows each kind):
+
+  | provider | what | credentials |
+  |---|---|---|
+  | `anthropic` | Claude on the Claude API | `ANTHROPIC_API_KEY` or `ant auth login` |
+  | `openai` | any OpenAI-compatible server with structured outputs: OpenAI, Mistral, and models in your own network with vLLM or Ollama (`private: true`) | `apiKeyEnv`, or none |
+  | `azure-openai` | Azure OpenAI (`baseURL` is the resource's endpoint) | `apiKeyEnv` (sent as `api-key`) |
+  | `gemini` | Gemini with a Google AI Studio key | `apiKeyEnv` |
+  | `vertex` | Gemini on Vertex AI (`project`, `location`) | Google Cloud application default credentials |
+  | `bedrock` | Amazon Bedrock's Converse API (`region`); the model must support tool use | the environment's AWS credentials |
+
+  Keys are never in the file: `apiKeyEnv` names the variable holding one. A plain-`http`
+  `baseURL` is accepted only for an agent marked `private`. Every agent answers through a
+  strict JSON schema (a strict tool, `response_format` `json_schema`, Gemini's response schema,
+  or a Bedrock tool); mappings it proposes carry origin `ai`, so the verifier queues them for
+  review; translations list what they could not follow.
+- **`turgon legacy serve`** offers `legacy_analyze` and `legacy_translate` to other AI agents,
+  which are then the ones reading the programs. Without `--listen` it speaks MCP on stdin and
+  stdout, for an agent that starts it as a local tool (calls are audited as the local user, to
+  `--audit-log`); with `--listen` it serves MCP over HTTP and A2A at `/a2a` (agent card at
+  `/a2a/.well-known/agent-card.json`) to agents authenticated as `turgon mcp`'s are. The agent
+  calls `legacy_analyze` to get the programs, their records and logic and the drafted connection,
+  then again with its `suggestions` (operations and field mappings, checked against the programs
+  and compiled as JSONata) to get the mappings drafted; `legacy_translate` gives the scaffold and
+  then, with its `translation`, the module with its test cases. Nothing is saved or deployed.
 
 ### Webhooks: events in seconds, polling as the safety net
 
@@ -3243,7 +3274,8 @@ Postgres, envtest and the race detector, `govulncheck`, and a restore drill.
 | `pkg/connector/rest` | §7.1 | Generic HTTP JSON API connector configured per connection: cursor-polled list or search events (ascending, or newest-first paged back to the cursor), also received as signed webhooks (Stripe, Shopify, generic HMAC), reads, templated JSON or form-encoded writes, captured updates with preview, confirmation and restore; bearer, API-key header, basic and OAuth 2.0 client-credentials auth; `shoptest/`, `stripetest/`, `hubspottest/`, `magentotest/`, `sfcctest/` and `navtest/` fake the Shopify Admin, Stripe, HubSpot CRM, Magento, Commerce Cloud and Dynamics NAV APIs |
 | `pkg/connector/remote`, `proto/` | §7.1 | The connector protocol (gRPC) and its Go client: connectors running in a sidecar, configured per endpoint with resolved secrets, reconfigured after a sidecar restart |
 | `connectors/` | §7.1 | Camel/Java connectors: `sdk` (the protocol's server, Camel routes per operation), `sap-ecc` (BAPIs over RFC through SAP JCo), `sap-ecc-fake` (an in-memory ECC), `powerbi-export` (Power BI push datasets as an Entra service principal), `powerbi-fake` (a fake Entra and Power BI), `shopify` (the GraphQL Admin API), `shopify-fake` (a fake store), `stripe` (invoices and paid-invoice events), `stripe-fake` (a fake account), `dynamics-ax` (AX 2012 through AIF SOAP), `dynamics-ax-fake`, `mainframe` (CICS, IMS and IBM i programs with copybook records, over MQ or data queues), `mainframe-fake`, `legacy-pricecalc` (a module `turgon legacy translate` writes) |
-| `pkg/legacy` | §7.1, §7.4 | `turgon legacy`: reads COBOL, copybooks, SQL DDL and RPG; drafts mainframe connections, mappings (origin `ai`, with Claude) and a report; translates programs into Java connector modules for review |
+| `pkg/legacy` | §7.1, §7.4 | `turgon legacy`: reads COBOL, copybooks, SQL DDL and RPG; drafts mainframe connections, mappings (origin `ai`, from an AI agent: Claude, OpenAI-compatible, Gemini, Vertex AI, Bedrock) and a report; translates programs into Java connector modules for review |
+| `pkg/legacytools` | §7.4 | `turgon legacy serve`: the legacy tools for other AI agents, over MCP (stdio or HTTP) and A2A |
 | `pkg/connector/salesforce` | §7.1, §13 | Native Salesforce connector: OAuth JWT bearer or client credentials, SOQL polling on `SystemModstamp`, updates that record previous values, restore for compensation; `sftest/` is a fake org for tests |
 | `pkg/store/pgstore` | §7.2, §7.3, §8 | Turgon's state in Postgres: idempotency records with leases, source cursors, identity cross-references, the webhook inbox, metadata snapshots |
 | `pkg/meta` | §7.2 | The metadata graph: catalogs of what each system holds, their digests, drift between snapshots, and what uses each field |
@@ -3375,8 +3407,9 @@ tested with records built as Confluent's converters build them, not yet against 
 (Avro was). Managed subscriptions are tested against the fake org's Pub/Sub
 and Tooling APIs, not yet against a real org. The Camel/Java connectors are SAP ECC, Power BI, Shopify, Stripe, Dynamics AX and mainframe.
 Magento, Commerce Cloud, Dynamics NAV, Dynamics AX and the mainframe transports (MQ's DPL bridge,
-IBM i data queues) are tested against fakes, not yet real systems. `turgon legacy --ai` is tested
-against a stand-in Messages API, not yet with Claude itself; its analysis reads COBOL and copybooks
+IBM i data queues) are tested against fakes, not yet real systems. `turgon legacy`'s agents are tested
+against stand-ins of the Messages API, the OpenAI chat completions API, the Gemini API and Bedrock's
+Converse API, not yet against the services themselves; its analysis reads COBOL and copybooks
 in depth, RPG and PL/I only on the surface. SAP ECC is
 tested against a fake ECC and a JCo stand-in, not yet against a real SAP system or gateway. It reads
 IDocs as SAP pushes them and polls change pointers through `RFC_READ_TABLE`. Power BI is tested against a fake Entra and push

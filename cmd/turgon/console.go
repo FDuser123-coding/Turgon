@@ -13,6 +13,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/fduser123-coding/turgon/pkg/console"
+	"github.com/fduser123-coding/turgon/pkg/legacy"
 	"github.com/fduser123-coding/turgon/pkg/store/pgstore"
 )
 
@@ -20,7 +21,7 @@ func consoleCmd() *cobra.Command {
 	var tf temporalFlags
 	var listen, metricsAddr, authMode, devUser, approverGroup, stewardGroup, operatorGroup, viewerGroup, dbURL string
 	var legacyAI, onboardingCheck bool
-	var catalogRepo, catalogBase, catalogDir, githubAPI string
+	var catalogRepo, catalogBase, catalogDir, githubAPI, legacyAgents string
 	var oidcIssuer, oidcClientID, oidcGroupsClaim, publicURL, prometheusURL, alertsNamespace, alertmanagerURL string
 	var oidcScopes []string
 	var sessionTTL time.Duration
@@ -143,9 +144,29 @@ func consoleCmd() *cobra.Command {
 				}
 				cfg.CatalogRepo = &console.CatalogRepo{Repo: catalogRepo, Base: catalogBase, Dir: catalogDir, Token: token, API: githubAPI}
 			}
+			// The Legacy code page sends uploaded sources to the agent an
+			// operator picks among these.
+			var agentCfgs []legacy.AgentConfig
 			if legacyAI {
-				// The Legacy code page sends uploaded sources to the Claude API.
-				cfg.LegacyAdvisor = newAdvisor()
+				agentCfgs = append(agentCfgs, legacy.ClaudeAgent())
+			}
+			if legacyAgents != "" {
+				more, err := legacy.LoadAgents(legacyAgents)
+				if err != nil {
+					return err
+				}
+				for _, c := range more {
+					if legacyAI && c.Name == "claude" {
+						return fmt.Errorf("%s: agent claude is also --legacy-ai's: rename it, or leave --legacy-ai out", legacyAgents)
+					}
+				}
+				agentCfgs = append(agentCfgs, more...)
+			}
+			if cfg.LegacyAgents, err = legacy.OpenAgents(cmd.Context(), agentCfgs); err != nil {
+				return err
+			}
+			for _, a := range cfg.LegacyAgents {
+				fmt.Fprintf(cmd.ErrOrStderr(), "legacy code agent %s: %s %s at %s\n", a.Name, a.Provider, a.Model, a.Host)
 			}
 			s := console.New(cfg)
 			fmt.Fprintf(cmd.ErrOrStderr(), "turgon console on http://%s (auth: %s)\n", listen, authMode)
@@ -163,7 +184,8 @@ func consoleCmd() *cobra.Command {
 	cmd.Flags().StringVar(&catalogDir, "catalog-repo-dir", "", "the catalog's directory in that repository (its connections/, mappings/ and recipes/ are under it), e.g. examples")
 	cmd.Flags().StringVar(&githubAPI, "github-api", "https://api.github.com", "GitHub's REST API; a GitHub Enterprise Server's is https://HOST/api/v3")
 	cmd.Flags().BoolVar(&onboardingCheck, "onboarding-check", false, "let operators test a new connection from the Connect a system page: the console then calls the system's host itself, from inside your network (sidecar connectors need TURGON_CONNECTORS)")
-	cmd.Flags().BoolVar(&legacyAI, "legacy-ai", false, "let the Legacy code page ask Claude to name operations and draft mappings (uploaded sources are sent to the Claude API; credentials from ANTHROPIC_API_KEY or ant auth login)")
+	cmd.Flags().BoolVar(&legacyAI, "legacy-ai", false, "let the Legacy code page ask Claude to name operations, draft mappings and translate programs (uploaded sources are sent to the Claude API; credentials from ANTHROPIC_API_KEY or ant auth login)")
+	cmd.Flags().StringVar(&legacyAgents, "legacy-agents", os.Getenv("TURGON_LEGACY_AGENTS"), "agents file: the AI agents the Legacy code page lets operators pick (OpenAI-compatible servers, Gemini, Vertex AI, Bedrock, Claude); the sources go to the one picked, audited first")
 	cmd.Flags().StringVar(&prometheusURL, "prometheus-url", os.Getenv("TURGON_PROMETHEUS_URL"), "Prometheus to read Turgon's alerts from, shown with the recipes they concern, e.g. http://prometheus-operated.monitoring:9090")
 	cmd.Flags().StringVar(&alertmanagerURL, "alertmanager-url", os.Getenv("TURGON_ALERTMANAGER_URL"), "Alertmanager to show silences from and let operators silence an alert in (audited; needs --prometheus-url and --database-url), e.g. http://alertmanager-operated.monitoring:9093")
 	cmd.Flags().StringVar(&alertsNamespace, "alerts-namespace", os.Getenv("POD_NAMESPACE"), "with --prometheus-url, show only the alerts of this Kubernetes namespace (their namespace label); default the console's own")

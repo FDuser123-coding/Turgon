@@ -1,7 +1,22 @@
 import demoLegacy from "./demo-legacy.json";
 import demoOnboarding from "./demo-onboarding.json";
 import type { CheckResult, OnboardingDraft, OnboardingTemplate } from "./types";
-import type { LegacyAnalyzeRequest, LegacyDrafts, LegacyModule } from "./types";
+import type { LegacyAgent, LegacyAnalyzeRequest, LegacyDrafts, LegacyModule, LegacyTranslateRequest } from "./types";
+
+// The agents the demo console offers: Claude, a model in the customer's
+// own network (Ollama), and Gemini.
+const demoAgents: LegacyAgent[] = [
+  { name: "claude", provider: "anthropic", model: "claude-opus-5-5", host: "api.anthropic.com", private: false },
+  { name: "local-qwen", provider: "openai", model: "qwen2.5-coder:32b", host: "ollama.internal:11434", private: true },
+  { name: "gemini", provider: "gemini", model: "gemini-2.5-pro", host: "generativelanguage.googleapis.com", private: false },
+];
+
+function demoAgent(ai: boolean, name?: string): LegacyAgent | null {
+  if (!ai && !name) return null;
+  const a = name ? demoAgents.find((x) => x.name === name) : demoAgents[0];
+  if (!a) throw new Error(`no AI agent ${name} on this console`);
+  return a;
+}
 import demoIntegrations from "./demo-integrations.json";
 import demoMeta from "./demo-meta.json";
 
@@ -391,20 +406,26 @@ export function createDemoApi() {
         return Promise.reject(new Error("the demo drafts recipes for a second Magento store only: choose Magento store"));
       return delay(drafts[r.recipe]!);
     },
-    legacyInfo: () => delay({ aiAvailable: true }),
+    legacyInfo: () => delay({ aiAvailable: true, agents: demoAgents }),
     // The demo analyzes only its sample sources (pkg/legacy/testdata), with
     // the answer the real console gave for them.
     legacyAnalyze: (r: LegacyAnalyzeRequest): Promise<LegacyDrafts> => {
-      audit(user.id, "legacy.analyzed", { system: r.system, files: r.files.map((f) => f.name), sentToClaude: r.ai }, 0);
+      const a = demoAgent(r.ai, r.agent);
+      const files = r.files.map((f) => f.name);
+      if (a) audit(user.id, "legacy.sent-to-agent", { agent: a.name, provider: a.provider, model: a.model, host: a.host, private: a.private, system: r.system, files, for: "suggest" }, 0);
+      audit(user.id, "legacy.analyzed", { system: r.system, files, sentTo: a?.name ?? "" }, 0);
       const d = structuredClone(demoLegacy.drafts) as LegacyDrafts;
-      if (!r.ai) d.mappings = [];
-      d.ai = r.ai;
+      if (!a) d.mappings = [];
+      d.ai = !!a;
+      d.agent = a?.name;
       return delay(d);
     },
-    legacyTranslate: (r: { program: string; ai: boolean; files: { name: string; content: string }[]; copybook?: string }): Promise<LegacyModule> => {
+    legacyTranslate: (r: LegacyTranslateRequest): Promise<LegacyModule> => {
       if (r.program.toUpperCase() !== "PRICECALC") return Promise.reject(new Error("the demo translates the sample PRICECALC only"));
-      audit(user.id, "legacy.translated", { program: r.program, sentToClaude: r.ai }, 0);
-      return delay(demoLegacy.module as LegacyModule);
+      const a = demoAgent(r.ai, r.agent);
+      if (a) audit(user.id, "legacy.sent-to-agent", { agent: a.name, provider: a.provider, model: a.model, host: a.host, private: a.private, program: r.program, for: "translate" }, 0);
+      audit(user.id, "legacy.translated", { program: r.program, sentTo: a?.name ?? "" }, 0);
+      return delay({ ...(demoLegacy.module as LegacyModule), agent: a?.name });
     },
     legacyMapping: (r: { yaml: string; signature?: string; decisions: Record<string, "approved" | "rejected">; note?: string }) => {
       const m = demoLegacy.drafts.mappings.find((x) => x.yaml === r.yaml);
