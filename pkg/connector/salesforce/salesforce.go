@@ -70,7 +70,10 @@ type Operation struct {
 	// ExternalIDField is the Salesforce field marked External ID that an
 	// upsert matches on, e.g. ERP_Customer_Number__c; KeyField is the
 	// payload field holding its value (upsert only). Matching on the ERP's
-	// own number makes a retried or repeated write find its record.
+	// own number makes a retried or repeated write find its record. An
+	// upsert's Fields may set a lookup through the related record's
+	// external ID, as "Account__r.ERP_Customer_Number__c": Salesforce finds
+	// the account itself.
 	ExternalIDField string `json:"externalIdField,omitempty"`
 	KeyField        string `json:"keyField,omitempty"`
 	// Fields maps Salesforce field names to payload fields (update), or to
@@ -139,8 +142,15 @@ func (c Config) validate() error {
 				return fmt.Errorf("operation %s: upsert needs externalIdField, keyField and fields", name)
 			}
 			for f := range op.Fields {
-				if !identRE.MatchString(f) || strings.EqualFold(f, op.ExternalIDField) {
-					return fmt.Errorf("operation %s: invalid field %q (the external ID is set from keyField)", name, f)
+				rel, ext, related := strings.Cut(f, ".")
+				var ok bool
+				if related { // Account__r.ERP_Customer_Number__c: one level
+					ok = identRE.MatchString(rel) && identRE.MatchString(ext)
+				} else {
+					ok = identRE.MatchString(f) && !strings.EqualFold(f, op.ExternalIDField)
+				}
+				if !ok {
+					return fmt.Errorf("operation %s: invalid field %q (the external ID is set from keyField; a lookup is Relationship.ExternalIdField)", name, f)
 				}
 			}
 		case "restore":
@@ -235,7 +245,10 @@ func (e *APIError) permanent() bool {
 	case "REQUEST_LIMIT_EXCEEDED", "UNABLE_TO_LOCK_ROW", "SERVER_UNAVAILABLE", "INVALID_SESSION_ID":
 		return false
 	}
-	return e.Status == http.StatusBadRequest || e.Status == http.StatusNotFound || e.Status == http.StatusForbidden
+	// 300: an upsert's external ID matches several records, which no
+	// retry changes.
+	return e.Status == http.StatusBadRequest || e.Status == http.StatusNotFound || e.Status == http.StatusForbidden ||
+		e.Status == http.StatusMultipleChoices
 }
 
 // do sends an API request with a JSON body and decodes a JSON response,
@@ -457,7 +470,9 @@ func externalKey(v any) string {
 func (c *Conn) byExternal(ctx context.Context, plan UpdateResult) (id string, current map[string]any, err error) {
 	names := make([]string, 0, len(plan.Applied)+1)
 	for f := range plan.Applied {
-		names = append(names, f)
+		if !strings.Contains(f, ".") { // a lookup set by a related external ID is not read back
+			names = append(names, f)
+		}
 	}
 	sort.Strings(names)
 	var rec map[string]any
@@ -614,10 +629,18 @@ func (c *Conn) upsert(ctx context.Context, plan UpdateResult) (json.RawMessage, 
 	}
 	var resp struct {
 		ID      string `json:"id"`
-		Created bool   `json:"created"`
+		Created *bool  `json:"created"`
 	}
 	path := fmt.Sprintf("%s/sobjects/%s/%s/%s", c.base(), plan.SObject, plan.ExternalIDField, url.PathEscape(plan.ExternalID))
-	if err := c.do(ctx, http.MethodPatch, path, plan.Applied, &resp); err != nil {
+	body := map[string]any{}
+	for f, v := range plan.Applied {
+		if rel, ext, ok := strings.Cut(f, "."); ok {
+			body[rel] = map[string]any{ext: v}
+			continue
+		}
+		body[f] = v
+	}
+	if err := c.do(ctx, http.MethodPatch, path, body, &resp); err != nil {
 		return nil, err
 	}
 	plan.ID = id
@@ -627,11 +650,21 @@ func (c *Conn) upsert(ctx context.Context, plan UpdateResult) (json.RawMessage, 
 	if !idRE.MatchString(plan.ID) {
 		return nil, fmt.Errorf("salesforce: upsert of %s %s returned no record ID", plan.SObject, plan.ExternalID)
 	}
-	// Created when no record had the external ID before the call; otherwise
-	// restore puts back the values this upsert replaced.
-	plan.Created = id == ""
+	// Salesforce says whether this call created the record: two runs
+	// upserting the same external ID at once both read nothing first, but
+	// only one creates it, and only its undo may delete it. (Older APIs
+	// answer an update with 204 and no body: nothing was created.)
+	plan.Created = resp.Created != nil && *resp.Created
+	if resp.Created == nil && resp.ID != "" && id == "" {
+		plan.Created = true
+	}
 	if !plan.Created {
 		plan.Previous = previous
+		if plan.Previous == nil {
+			// Created between the read and the write by someone else:
+			// restore has nothing of ours to put back.
+			plan.Previous = map[string]any{}
+		}
 	}
 	return json.Marshal(plan)
 }
@@ -645,6 +678,13 @@ func (c *Conn) Confirm(ctx context.Context, _ string, result json.RawMessage) er
 	if len(r.Applied) == 0 {
 		return nil // a restore that deleted the record an upsert created
 	}
+	plain := map[string]any{}
+	for f, v := range r.Applied {
+		if !strings.Contains(f, ".") {
+			plain[f] = v
+		}
+	}
+	r.Applied = plain
 	now, err := c.record(ctx, r.SObject, r.ID, r.Applied)
 	if err != nil {
 		return err

@@ -1,6 +1,7 @@
 // Command faketse serves the fake TeamSystem Enterprise Web API for demos
 // and load tests. On standard input, "customer <code> <city> <name...>"
-// creates or changes a customer.
+// creates or changes a customer, and "invoice <number> <customer> <total>
+// [paid]" posts (or pays) a sales invoice.
 package main
 
 import (
@@ -10,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/fduser123-coding/turgon/pkg/connector/rest/tsetest"
 )
@@ -32,7 +34,17 @@ func main() {
 				fmt.Fprintf(os.Stderr, "customer %s saved\n", f[1])
 				continue
 			}
-			fmt.Fprintln(os.Stderr, "usage: customer <code> <city> <name...>")
+			if (len(f) == 4 || len(f) == 5) && f[0] == "invoice" {
+				status := "posted"
+				if len(f) == 5 {
+					status = f[4]
+				}
+				s.PutInvoice(tsetest.Invoice{Number: f[1], CustomerCode: f[2], Total: f[3], Currency: "EUR", Status: status,
+					Date: time.Now().Format("2006-01-02"), DueDate: time.Now().AddDate(0, 0, 30).Format("2006-01-02")})
+				fmt.Fprintf(os.Stderr, "invoice %s %s\n", f[1], status)
+				continue
+			}
+			fmt.Fprintln(os.Stderr, "usage: customer <code> <city> <name...> | invoice <number> <customer> <total> [paid]")
 		}
 	}()
 	if err := http.ListenAndServe(*addr, s); err != nil {

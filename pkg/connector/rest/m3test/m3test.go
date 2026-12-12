@@ -1,6 +1,7 @@
 // Package m3test is a fake Infor M3 for tests: the ION API's token
 // endpoint (resource owner password grant) and the M3 REST API's MI
-// transactions for customers (CRS610MI), as
+// transactions for customers (CRS610MI) and customer orders (OIS100MI's
+// batch entry, EXPORTMI to find an order by its customer reference), as
 // examples/connections/infor-m3.yaml expects them. Like M3, a refused
 // transaction still answers 200, with results[0].errorMessage.
 package m3test
@@ -9,11 +10,26 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 )
+
+// Order is a confirmed customer order.
+type Order struct {
+	ORNO, CUNO, CUOR, ORTP string
+	Lines                  []map[string]string
+	STAT                   string
+}
+
+// Items are the item numbers the fake knows.
+var Items = map[string]bool{"A00001": true, "A00002": true, "BMSMN0001": true}
+
+var exportQuery = regexp.MustCompile(`^OAORNO from OOHEAD where OACUOR = '([^']*)'$`)
 
 // Tenant is the fake's tenant, in its URLs as in Infor CloudSuite's.
 const Tenant = "ACME_PRD"
@@ -27,12 +43,37 @@ type Server struct {
 	tokens    map[string]bool
 	customers map[string]map[string]string // CUNO -> fields
 	Calls     map[string]int               // "CRS610MI/Add" -> count
+	batches   map[string]*Order            // unconfirmed, by batch number
+	orders    map[string]*Order            // confirmed, by order number
+	next      int
+	// FailLine makes AddBatchLine refuse this item.
+	FailLine string
+}
+
+// Orders returns copies of the confirmed orders.
+func (s *Server) Orders() []Order {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []Order
+	for _, o := range s.orders {
+		out = append(out, *o)
+	}
+	return out
+}
+
+// Batches counts orders entered but never confirmed.
+func (s *Server) Batches() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.batches)
 }
 
 // New starts a fake accepting one ION API client and service account.
 func New(clientID, clientSecret, user, password string) *Server {
 	s := &Server{clientID: clientID, clientSecret: clientSecret, user: user, pw: password,
-		tokens: map[string]bool{}, customers: map[string]map[string]string{}, Calls: map[string]int{}}
+		tokens: map[string]bool{}, customers: map[string]map[string]string{}, Calls: map[string]int{},
+		batches: map[string]*Order{}, orders: map[string]*Order{}, next: 1}
+	s.customers["C10001"] = map[string]string{"CUNO": "C10001", "CUNM": "Lovelace GmbH", "STAT": "20"}
 	s.srv = httptest.NewServer(s)
 	return s
 }
@@ -85,8 +126,70 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cuno := q.Get("CUNO")
-	name := strings.TrimPrefix(tx, "CRS610MI/")
+	name := tx[strings.IndexByte(tx, '/')+1:]
 	switch tx {
+	case "OIS100MI/AddBatchHead":
+		switch {
+		case s.customers[cuno] == nil:
+			reply(w, name, nil, "Customer "+cuno+" does not exist", "CUNO")
+		case q.Get("ORTP") == "":
+			reply(w, name, nil, "Order type must be entered", "ORTP")
+		default:
+			id := fmt.Sprintf("B%07d", s.next)
+			s.next++
+			s.batches[id] = &Order{ORNO: id, CUNO: cuno, CUOR: q.Get("CUOR"), ORTP: q.Get("ORTP")}
+			reply(w, name, []map[string]string{{"ORNO": id}}, "", "")
+		}
+	case "OIS100MI/AddBatchLine":
+		b := s.batches[q.Get("ORNO")]
+		qty, err := strconv.ParseFloat(q.Get("ORQA"), 64)
+		switch {
+		case b == nil:
+			reply(w, name, nil, "Order number "+q.Get("ORNO")+" does not exist", "ORNO")
+		case !Items[q.Get("ITNO")] || q.Get("ITNO") == s.FailLine:
+			reply(w, name, nil, "Item number "+q.Get("ITNO")+" does not exist", "ITNO")
+		case err != nil || qty <= 0:
+			reply(w, name, nil, "Quantity "+q.Get("ORQA")+" is invalid", "ORQA")
+		default:
+			b.Lines = append(b.Lines, map[string]string{"ITNO": q.Get("ITNO"), "ORQA": q.Get("ORQA")})
+			reply(w, name, []map[string]string{}, "", "")
+		}
+	case "OIS100MI/Confirm":
+		b := s.batches[q.Get("ORNO")]
+		if b == nil || len(b.Lines) == 0 {
+			reply(w, name, nil, "Order "+q.Get("ORNO")+" has no lines to confirm", "ORNO")
+			return
+		}
+		delete(s.batches, b.ORNO)
+		b.ORNO = fmt.Sprintf("10%08d", s.next)
+		s.next++
+		b.STAT = "22"
+		s.orders[b.ORNO] = b
+		reply(w, name, []map[string]string{{"ORNO": b.ORNO, "STAT": b.STAT}}, "", "")
+	case "OIS100MI/DltHead":
+		o := s.orders[q.Get("ORNO")]
+		switch {
+		case o == nil:
+			reply(w, name, nil, "Order number "+q.Get("ORNO")+" does not exist", "ORNO")
+		case o.STAT >= "33":
+			reply(w, name, nil, "Order "+o.ORNO+" is delivered and cannot be deleted", "ORNO")
+		default:
+			delete(s.orders, o.ORNO)
+			reply(w, name, []map[string]string{}, "", "")
+		}
+	case "EXPORTMI/Select":
+		m := exportQuery.FindStringSubmatch(q.Get("QERY"))
+		if m == nil {
+			reply(w, name, nil, "Query not supported by the fake: "+q.Get("QERY"), "QERY")
+			return
+		}
+		recs := []map[string]string{}
+		for _, o := range s.orders {
+			if o.CUOR == m[1] {
+				recs = append(recs, map[string]string{"REPL": o.ORNO})
+			}
+		}
+		reply(w, name, recs, "", "")
 	case "CRS610MI/GetBasicData":
 		c := s.customers[cuno]
 		if c == nil {

@@ -19,6 +19,7 @@ import (
 
 	"github.com/fduser123-coding/turgon/apis/v1alpha1"
 	"github.com/fduser123-coding/turgon/pkg/audit"
+	"github.com/fduser123-coding/turgon/pkg/audit/anchorstore"
 	"github.com/fduser123-coding/turgon/pkg/catalog"
 	"github.com/fduser123-coding/turgon/pkg/compiler"
 	"github.com/fduser123-coding/turgon/pkg/signing"
@@ -299,7 +300,7 @@ restoring a backup. Compare the printed head with one recorded elsewhere
 					log := pgstore.NewAuditLog(pool)
 					hashAt = func(seq uint64) (string, bool, error) { return log.HashAt(cmd.Context(), seq) }
 				}
-				n, err := checkAnchorsFile(anchorsFile, pubKeyFile, head, hashAt)
+				n, err := checkAnchorsFile(cmd.Context(), anchorsFile, pubKeyFile, head, hashAt)
 				if err != nil {
 					return err
 				}
@@ -314,14 +315,14 @@ restoring a backup. Compare the printed head with one recorded elsewhere
 		},
 	}
 	verify.Flags().StringVar(&dbURL, "database-url", os.Getenv("TURGON_DATABASE_URL"), "Postgres URL of Turgon's state, for the shared log")
-	verify.Flags().StringVar(&anchorsFile, "anchors", "", "anchors file written by 'turgon audit anchor': also check the log still holds every anchored entry")
+	verify.Flags().StringVar(&anchorsFile, "anchors", "", "anchors written by 'turgon audit anchor' (a file or s3://bucket/prefix): also check the log still holds every anchored entry")
 	verify.Flags().StringVar(&pubKeyFile, "public-key", "", "PEM bundle of the anchoring public keys (with --anchors)")
 	cmd.AddCommand(verify, auditAnchorCmd())
 	return cmd
 }
 
 // checkAnchorsFile verifies an anchors file against a verified log.
-func checkAnchorsFile(anchorsFile, pubKeyFile string, head uint64, hashAt func(uint64) (string, bool, error)) (int, error) {
+func checkAnchorsFile(ctx context.Context, anchorsFile, pubKeyFile string, head uint64, hashAt func(uint64) (string, bool, error)) (int, error) {
 	if pubKeyFile == "" {
 		return 0, fmt.Errorf("--anchors needs --public-key, the anchoring key's public half")
 	}
@@ -337,12 +338,11 @@ func checkAnchorsFile(anchorsFile, pubKeyFile string, head uint64, hashAt func(u
 	for _, k := range pubs {
 		keys[signing.KeyID(k)] = k
 	}
-	f, err := os.Open(anchorsFile)
+	store, err := anchorstore.Open(ctx, anchorsFile)
 	if err != nil {
 		return 0, err
 	}
-	defer f.Close()
-	anchors, err := audit.ReadAnchors(f)
+	anchors, err := store.List(ctx)
 	if err != nil {
 		return 0, err
 	}
@@ -412,23 +412,11 @@ Create a key with 'turgon keygen'.`,
 				seq, hash = last.Seq, last.Hash
 			}
 			a := audit.SignAnchor(seq, hash, time.Now(), signing.KeyID(priv.Public().(ed25519.PublicKey)), priv)
-			line, err := json.Marshal(a)
+			store, err := anchorstore.Open(cmd.Context(), out)
 			if err != nil {
 				return err
 			}
-			f, err := os.OpenFile(out, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o644)
-			if err != nil {
-				return err
-			}
-			if _, err := f.Write(append(line, '\n')); err != nil {
-				f.Close()
-				return err
-			}
-			if err := f.Sync(); err != nil {
-				f.Close()
-				return err
-			}
-			if err := f.Close(); err != nil {
+			if err := store.Append(cmd.Context(), a); err != nil {
 				return err
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "anchored entry %d (%s) with key %s\n", a.Seq, a.Hash, a.Key)
@@ -437,7 +425,7 @@ Create a key with 'turgon keygen'.`,
 	}
 	c.Flags().StringVar(&dbURL, "database-url", os.Getenv("TURGON_DATABASE_URL"), "Postgres URL of Turgon's state")
 	c.Flags().StringVar(&keyFile, "key", "", "PEM Ed25519 private key that signs anchors")
-	c.Flags().StringVar(&out, "out", "", "anchors file to append to")
+	c.Flags().StringVar(&out, "out", "", "where anchors go: a file to append to, or s3://bucket/prefix for one object each (AWS_ENDPOINT_URL_S3 for MinIO or Google Cloud Storage)")
 	return c
 }
 

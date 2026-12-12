@@ -170,6 +170,8 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		s.delete(w, parts[4], parts[5])
 	// sobjects/{SObject}/{ExternalIdField}/{value}: read or upsert by an
 	// external ID field.
+	case parts[3] == "sobjects" && len(parts) == 7 && s.ambiguous(parts[4], parts[5], parts[6]):
+		writeErr(w, http.StatusMultipleChoices, "MULTIPLE_CHOICES", "more than one record has "+parts[5]+" = "+parts[6])
 	case parts[3] == "sobjects" && len(parts) == 7 && r.Method == http.MethodGet:
 		if id, ok := s.byExternal(parts[4], parts[5], parts[6]); ok {
 			s.read(w, parts[4], id, r.URL.Query().Get("fields"))
@@ -419,6 +421,19 @@ func (s *Server) delete(w http.ResponseWriter, sobject, id string) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// ambiguous reports an external ID held by several records.
+func (s *Server) ambiguous(sobject, field, value string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := 0
+	for _, rec := range s.records[sobject] {
+		if fmt.Sprint(rec[field]) == value {
+			n++
+		}
+	}
+	return n > 1
+}
+
 func (s *Server) byExternal(sobject, field, value string) (string, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -451,6 +466,28 @@ func (s *Server) upsert(w http.ResponseWriter, r *http.Request, sobject, field, 
 		if status, code, msg := s.FailPatch(sobject, value, fields); status != 0 {
 			writeErr(w, status, code, msg)
 			return
+		}
+	}
+	// A lookup set through the related record's external ID
+	// ({"Account__r": {"ERP_Customer_Number__c": "C1"}}) becomes the
+	// lookup field (Account__c) holding that record's ID.
+	for k, v := range fields {
+		ref, ok := v.(map[string]any)
+		if !ok || len(ref) != 1 {
+			continue
+		}
+		target, lookupField := "Account", strings.TrimSuffix(k, "__r")+"__c"
+		if !strings.HasSuffix(k, "__r") {
+			target, lookupField = k, k+"Id"
+		}
+		for extField, extValue := range ref {
+			rid, found := s.byExternal(target, extField, fmt.Sprint(extValue))
+			if !found {
+				writeErr(w, http.StatusBadRequest, "INVALID_FIELD", fmt.Sprintf("Foreign key external ID: %v not found for field %s in entity %s", extValue, extField, target))
+				return
+			}
+			delete(fields, k)
+			fields[lookupField] = rid
 		}
 	}
 	id, exists := s.byExternal(sobject, field, value)

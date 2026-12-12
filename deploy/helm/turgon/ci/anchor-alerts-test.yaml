@@ -1,0 +1,38 @@
+# promtool test rules: the audit anchor staleness alert, on the rules the
+# chart renders with audit.anchor enabled (written to /tmp/anchor-rules.yaml
+# by CI). Release "turgon" in namespace "default".
+rule_files: [/tmp/anchor-rules.yaml]
+evaluation_interval: 1m
+tests:
+  # The job last succeeded at t=0 and never again: fresh for 120 minutes,
+  # then stale, firing 15 minutes after.
+  - interval: 1m
+    input_series:
+      - series: 'kube_cronjob_status_last_successful_time{namespace="default", cronjob="turgon-audit-anchor"}'
+        values: '0+0x200'
+    alert_rule_test:
+      - eval_time: 100m
+        alertname: TurgonAuditAnchorStale
+        exp_alerts: []
+      - eval_time: 140m
+        alertname: TurgonAuditAnchorStale
+        exp_alerts:
+          - exp_labels: { severity: warning }
+            exp_annotations:
+              runbook_url: "https://github.com/FDuser123-coding/Turgon/blob/main/docs/runbooks/TurgonAuditAnchorStale.md"
+              summary: "No audit anchor written for over 120 minutes"
+              description: "Entries added since the last anchor are not yet pinned outside the database: a rewrite of them would go unnoticed. Check the turgon-audit-anchor jobs' logs: the bucket's credentials, its endpoint, or the database."
+  # A job that never succeeded fires too.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="other"}'
+        values: '1x30'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: TurgonAuditAnchorStale
+        exp_alerts:
+          - exp_labels: { severity: warning, namespace: default, cronjob: turgon-audit-anchor }
+            exp_annotations:
+              runbook_url: "https://github.com/FDuser123-coding/Turgon/blob/main/docs/runbooks/TurgonAuditAnchorStale.md"
+              summary: "No audit anchor written for over 120 minutes"
+              description: "Entries added since the last anchor are not yet pinned outside the database: a rewrite of them would go unnoticed. Check the turgon-audit-anchor jobs' logs: the bucket's credentials, its endpoint, or the database."

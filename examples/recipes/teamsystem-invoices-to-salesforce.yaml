@@ -1,0 +1,29 @@
+# Sales invoices posted in TeamSystem Enterprise, and later paid, appear in
+# Salesforce on the customer's account, matched on the invoice number: sales
+# sees what was invoiced and what is still open.
+apiVersion: turgon.dev/v1alpha1
+kind: Recipe
+metadata:
+  name: teamsystem-invoices-to-salesforce
+  version: 1.0.0
+  description: "A sales invoice posted or paid in TeamSystem Enterprise becomes, or updates, its Invoice__c record on the customer's Salesforce account."
+spec:
+  trigger:
+    source: teamsystem-enterprise
+    event: Invoice.Changed
+  steps:
+    - map:
+        from: teamsystem-enterprise.Invoice
+        to: model.Invoice
+        mapping: teamsystem-invoice-to-sf-invoice@1
+    - write:
+        target: salesforce-prod
+        operation: upsert-invoice
+        # Each change is applied once: the invoice and when it changed.
+        idempotencyKey: "{{ source.number }}@{{ source.modifiedAt }}"
+        simulate: true
+  policies: [writeback-default]
+  capacity:
+    peakPerSecond: 2
+  slo:
+    p95Latency: 10s

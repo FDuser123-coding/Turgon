@@ -56,7 +56,10 @@ test should start from the scope at the end.
   a schedule from somewhere the database's administrators cannot write, and keep the file there
   (a WORM bucket, another system, the SIEM). `turgon audit verify --anchors FILE --public-key
   PUB` then fails if the log was rewritten or cut short after any anchor, even by someone who
-  could switch off the append-only triggers and rebuild the chain.
+  could switch off the append-only triggers and rebuild the chain. Anchors can go to an
+  S3-compatible bucket (`--out s3://bucket/prefix`, one object each); with Object Lock in
+  compliance mode they cannot be removed even by someone holding the key. The chart's
+  `audit.anchor` runs it as a CronJob and alerts (`TurgonAuditAnchorStale`) when it stops.
 - **Audit log owner**: Turgon's migration now leaves `turgon_audit` alone when another role
   owns it, so the table can belong to a separate role:
 
@@ -72,6 +75,8 @@ test should start from the scope at the end.
 - **Egress**: the chart now closes egress by default and refuses to render until
   `networkPolicy.egressRules` lists what Turgon may reach (or `allowAllEgress` is set). Keep
   `--onboarding-check` off where connection tests are not needed.
+- **Operator egress**: with egress closed, the operator still reaches the Kubernetes API (443 and
+  6443), narrowed by `networkPolicy.apiServer`.
 - **Session revocation** (`--auth oidc` with `--database-url`): signing out revokes the session
   on every replica, so a copied cookie stops working; `turgon console revoke-sessions --user U
   --by ME` signs a user out everywhere, audited. Sign-out is a POST, so a link on another site

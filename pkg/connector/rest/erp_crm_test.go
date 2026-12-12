@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -130,14 +131,31 @@ func TestInforM3Customers(t *testing.T) {
 	if _, err := c.Commit(ctx, "create-customer", "C10043", json.RawMessage(`{"customerNumber": "C10043", "name": "", "vatNumber": "", "city": "", "country": "IT"}`)); !errors.Is(err, writeguard.ErrInvalid) || !strings.Contains(err.Error(), "must be entered") {
 		t.Fatalf("refusal: %v", err)
 	}
-	// The undo blocks the customer, from a fresh result or a retry's.
-	for _, r := range [][]byte{res, again} {
-		if _, err := c.Commit(ctx, "block-customer", "C10042#compensate", r); err != nil {
-			t.Fatal(err)
-		}
+	// The undo of the write that added the customer blocks it.
+	if _, err := c.Commit(ctx, "block-customer", "C10042#compensate", res); err != nil {
+		t.Fatal(err)
 	}
 	if m3.Customer("C10042")["STAT"] != "90" {
 		t.Fatalf("not blocked: %v", m3.Customer("C10042"))
+	}
+	// A write that found the customer already there (it may predate the
+	// run) leaves it alone when undone.
+	if !strings.Contains(string(again), `"turgonPreexisting":true`) {
+		t.Fatalf("retry result %s", again)
+	}
+	other := `{"customerNumber": "C20001", "name": "Already in M3", "vatNumber": "", "city": "Bergamo", "country": "IT"}`
+	if _, err := c.Commit(ctx, "create-customer", "seed", json.RawMessage(other)); err != nil {
+		t.Fatal(err)
+	}
+	found, err := c.Commit(ctx, "create-customer", "run-2", json.RawMessage(other))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out, err := c.Commit(ctx, "block-customer", "run-2#compensate", found); err != nil || !strings.Contains(string(out), "skipped") {
+		t.Fatalf("undo of a found customer: %s %v", out, err)
+	}
+	if m3.Customer("C20001")["STAT"] != "20" {
+		t.Fatalf("a customer that was already there was blocked: %v", m3.Customer("C20001"))
 	}
 }
 
@@ -178,5 +196,111 @@ func TestSageX3SalesOrders(t *testing.T) {
 	}
 	if _, err := c.Commit(ctx, "delete-sales-order", "006000000000001AAA#compensate", res); err != nil || len(x3.Orders()) != 0 {
 		t.Fatalf("undo: %v, %d left", err, len(x3.Orders()))
+	}
+}
+
+// Query parameters: numbers are sent as written (1000000, not 1e+06), and a
+// failed request's error leaves the record values in the query out.
+func TestQueryParametersFormattingAndRedaction(t *testing.T) {
+	var got string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = r.URL.RawQuery
+		w.Write([]byte(`{}`))
+	}))
+	cfg := rest.Config{BaseURL: srv.URL, Auth: rest.Auth{Type: "none"}, Operations: map[string]rest.Operation{
+		"add": {Method: http.MethodPost, Path: "/Add", BodyFormat: "query", Fields: map[string]string{"CUNM": "name"}, Constants: map[string]any{"CRLM": 1000000.0}},
+	}}
+	c, err := rest.New(cfg, "", http.DefaultClient)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if _, err := c.Commit(ctx, "add", "k", json.RawMessage(`{"name": "Mario Rossi"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(got, "CRLM=1000000") || !strings.Contains(got, "CUNM=Mario+Rossi") {
+		t.Fatalf("query %q", got)
+	}
+	srv.Close() // now the request fails in transport
+	_, err = c.Commit(ctx, "add", "k2", json.RawMessage(`{"name": "Mario Rossi"}`))
+	if err == nil || strings.Contains(err.Error(), "Mario") || strings.Contains(err.Error(), "CUNM") {
+		t.Fatalf("error %v", err)
+	}
+}
+
+// The catalog's Infor M3 connection enters a customer order in steps
+// (header, a line each, confirmation), finds it by its reference on a
+// retry, reports a refused line, and deletes the order as the undo.
+func TestInforM3CustomerOrders(t *testing.T) {
+	m3 := m3test.New("ci", "cs", "saak", "sask")
+	t.Cleanup(m3.Close)
+	cfg := exampleConfig(t, "infor-m3", func(s string) string {
+		s = strings.ReplaceAll(s, "https://mingle-ionapi.eu1.inforcloudsuite.com/ACME_PRD/M3/m3api-rest/v2/execute", m3.BaseURL())
+		return strings.ReplaceAll(s, "https://mingle-sso.eu1.inforcloudsuite.com:443/ACME_PRD/as/token.oauth2", m3.TokenURL())
+	})
+	c, err := rest.New(cfg, `{"clientId": "ci", "clientSecret": "cs", "username": "saak", "password": "sask"}`, http.DefaultClient)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	order := `{"customerNumber": "C10001", "orderDate": "20261212", "m3Lines": [{"ITNO": "A00001", "ORQA": "3"}, {"ITNO": "A00002", "ORQA": "1.5"}]}`
+	preview, err := c.Simulate(ctx, "create-sales-order", json.RawMessage(order))
+	if err != nil || strings.Count(string(preview), `"step":"lines"`) != 2 || !strings.Contains(string(preview), "{{steps.head.ORNO}}") {
+		t.Fatalf("preview %s %v", preview, err)
+	}
+	res, err := c.Commit(ctx, "create-sales-order", "006000000000001AAA", json.RawMessage(order))
+	if err != nil {
+		t.Fatal(err)
+	}
+	orders := m3.Orders()
+	if len(orders) != 1 || len(orders[0].Lines) != 2 || orders[0].CUOR != "006000000000001AAA" || orders[0].ORTP != "A01" || m3.Batches() != 0 {
+		t.Fatalf("orders %+v, batches %d", orders, m3.Batches())
+	}
+	if !strings.Contains(string(res), `"orderNumber":"`+orders[0].ORNO+`"`) {
+		t.Fatalf("result %s", res)
+	}
+	// A retry finds the order by its reference: no second order.
+	again, err := c.Commit(ctx, "create-sales-order", "006000000000001AAA", json.RawMessage(order))
+	if err != nil || len(m3.Orders()) != 1 || !strings.Contains(string(again), `"orderNumber":"`+orders[0].ORNO+`"`) {
+		t.Fatalf("retry %s %v", again, err)
+	}
+	// A refused line stops the write: the batch stays unconfirmed.
+	m3.FailLine = "A00002"
+	if _, err := c.Commit(ctx, "create-sales-order", "006000000000002AAA", json.RawMessage(order)); !errors.Is(err, writeguard.ErrInvalid) || !strings.Contains(err.Error(), "step lines refused") {
+		t.Fatalf("refused line: %v", err)
+	}
+	if len(m3.Orders()) != 1 || m3.Batches() != 1 {
+		t.Fatalf("after a refused line: %d orders, %d batches", len(m3.Orders()), m3.Batches())
+	}
+	// The undo deletes the order, from the result or from a retry's.
+	if _, err := c.Commit(ctx, "delete-sales-order", "006000000000001AAA#compensate", again); err != nil || len(m3.Orders()) != 0 {
+		t.Fatalf("undo: %v, %d left", err, len(m3.Orders()))
+	}
+}
+
+// The catalog's TeamSystem connection reads sales invoices by their last
+// change: posted, then paid, two events.
+func TestTeamSystemInvoiceChanges(t *testing.T) {
+	tse := tsetest.New("tse-token", "production", "1")
+	t.Cleanup(tse.Close)
+	cfg := exampleConfig(t, "teamsystem-enterprise", func(s string) string {
+		return strings.ReplaceAll(s, "https://tse.acme.it/api/v1", tse.URL())
+	})
+	c, err := rest.New(cfg, "tse-token", http.DefaultClient)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	inv := tsetest.Invoice{Number: "FV2026/0042", CustomerCode: "C0001", Date: "2026-12-10", DueDate: "2027-01-09", Total: "1220.50", Currency: "EUR", Status: "posted"}
+	tse.PutInvoice(inv)
+	evs, err := c.Poll(ctx, "Invoice.Changed", 0, 10)
+	if err != nil || len(evs) != 1 || !strings.Contains(string(evs[0].Payload), `"total":"1220.50"`) {
+		t.Fatalf("posted: %v %v", evs, err)
+	}
+	inv.Status = "paid"
+	tse.PutInvoice(inv)
+	more, err := c.Poll(ctx, "Invoice.Changed", evs[0].Position, 10)
+	if err != nil || len(more) != 1 || !strings.Contains(string(more[0].Payload), `"status":"paid"`) || more[0].ID == evs[0].ID {
+		t.Fatalf("paid: %v %v", more, err)
 	}
 }

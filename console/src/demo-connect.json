@@ -1520,7 +1520,102 @@
     ]
    }
   },
-  "infor-m3": {},
+  "infor-m3": {
+   "salesforce-won-deals-to-m3": {
+    "recipe": "zzdemo-salesforce-won-deals-to-m3",
+    "from": "salesforce-won-deals-to-m3@1.0.0",
+    "description": "An opportunity won in Salesforce becomes an Infor M3 customer order; the M3 number is written back, and the order is deleted if that fails.",
+    "deployable": true,
+    "level": "L1",
+    "fields": [
+     {
+      "mapping": "sf-opportunity-to-order",
+      "target": "externalId",
+      "expression": "Id",
+      "status": "matched"
+     },
+     {
+      "mapping": "sf-opportunity-to-order",
+      "target": "customerRef",
+      "expression": "AccountId",
+      "status": "matched"
+     },
+     {
+      "mapping": "sf-opportunity-to-order",
+      "target": "orderDate",
+      "expression": "$substring(CloseDate, 0, 10)",
+      "status": "matched"
+     },
+     {
+      "mapping": "sf-opportunity-to-order",
+      "target": "netValue",
+      "expression": "Amount",
+      "status": "matched"
+     },
+     {
+      "mapping": "sf-opportunity-to-order",
+      "target": "currency",
+      "expression": "CurrencyIsoCode",
+      "status": "matched"
+     },
+     {
+      "mapping": "sf-opportunity-to-order",
+      "target": "lines",
+      "expression": "OpportunityLineItems.records.{ 'material': Product2.ProductCode, 'quantity': Quantity }[]",
+      "status": "matched"
+     },
+     {
+      "mapping": "sales-order-to-m3-order",
+      "target": "customerNumber",
+      "expression": "customerId",
+      "status": "matched"
+     },
+     {
+      "mapping": "sales-order-to-m3-order",
+      "target": "orderDate",
+      "expression": "$replace(orderDate, '-', '')",
+      "status": "matched"
+     },
+     {
+      "mapping": "sales-order-to-m3-order",
+      "target": "m3Lines",
+      "expression": "lines.{ 'ITNO': $lookup({ 'M-1': 'A00001', 'M-2': 'A00002' }, material), 'ORQA': $string(quantity) }[]",
+      "status": "matched"
+     },
+     {
+      "mapping": "sales-order-to-m3-order",
+      "target": "externalId",
+      "expression": "externalId",
+      "status": "matched"
+     },
+     {
+      "mapping": "m3-order-to-opportunity-link",
+      "target": "opportunityId",
+      "expression": "externalId",
+      "status": "matched"
+     },
+     {
+      "mapping": "m3-order-to-opportunity-link",
+      "target": "erpOrderNumber",
+      "expression": "$string(erpOrder.orderNumber)",
+      "status": "matched"
+     }
+    ],
+    "findings": [],
+    "writes": [
+     {
+      "target": "zzdemo",
+      "operation": "create-sales-order",
+      "approval": "required"
+     },
+     {
+      "target": "salesforce-prod",
+      "operation": "update-opportunity",
+      "approval": "required"
+     }
+    ]
+   }
+  },
   "magento-store": {
    "magento-store-orders-to-business-central": {
     "recipe": "zzdemo-orders-to-business-central",
@@ -6106,6 +6201,71 @@
      }
     ]
    },
+   "teamsystem-invoices-to-salesforce": {
+    "recipe": "zzdemo-teamsystem-invoices-to-salesforce",
+    "from": "teamsystem-invoices-to-salesforce@1.0.0",
+    "description": "A sales invoice posted or paid in TeamSystem Enterprise becomes, or updates, its Invoice__c record on the customer's Salesforce account.",
+    "deployable": true,
+    "level": "L1",
+    "fields": [
+     {
+      "mapping": "zzdemo-teamsystem-invoice-to-sf-invoice",
+      "target": "invoiceNumber",
+      "expression": "$replace(number, '/', '-')",
+      "status": "matched"
+     },
+     {
+      "mapping": "zzdemo-teamsystem-invoice-to-sf-invoice",
+      "target": "name",
+      "expression": "number",
+      "status": "matched"
+     },
+     {
+      "mapping": "zzdemo-teamsystem-invoice-to-sf-invoice",
+      "target": "customerNumber",
+      "expression": "customerCode",
+      "status": "matched"
+     },
+     {
+      "mapping": "zzdemo-teamsystem-invoice-to-sf-invoice",
+      "target": "invoiceDate",
+      "expression": "date",
+      "status": "matched"
+     },
+     {
+      "mapping": "zzdemo-teamsystem-invoice-to-sf-invoice",
+      "target": "dueDate",
+      "expression": "dueDate",
+      "status": "matched"
+     },
+     {
+      "mapping": "zzdemo-teamsystem-invoice-to-sf-invoice",
+      "target": "total",
+      "expression": "$number(total)",
+      "status": "matched"
+     },
+     {
+      "mapping": "zzdemo-teamsystem-invoice-to-sf-invoice",
+      "target": "currency",
+      "expression": "currency",
+      "status": "matched"
+     },
+     {
+      "mapping": "zzdemo-teamsystem-invoice-to-sf-invoice",
+      "target": "status",
+      "expression": "status = 'paid' ? 'Paid' : 'Open'",
+      "status": "matched"
+     }
+    ],
+    "findings": [],
+    "writes": [
+     {
+      "target": "salesforce-prod",
+      "operation": "upsert-invoice",
+      "approval": "required"
+     }
+    ]
+   },
    "zucchetti-payroll-to-teamsystem-journal": {
     "recipe": "zzdemo-zucchetti-payroll-to-teamsystem-journal",
     "from": "zucchetti-payroll-to-teamsystem-journal@1.0.0",
@@ -6524,7 +6684,7 @@
    "description": "Infor M3, through the ION API and MI transactions (paths to verify against your tenant).",
    "grants": [
     "Read customers (CRS610MI)",
-    "Add and block customers (each waits for approval at first)"
+    "Add and block customers, enter customer orders (OIS100MI; each waits for approval at first)"
    ],
    "fields": [
     {
@@ -6560,7 +6720,21 @@
     }
    ],
    "checkable": false,
-   "recipes": []
+   "recipes": [
+    {
+     "name": "salesforce-won-deals-to-m3",
+     "description": "An opportunity won in Salesforce becomes an Infor M3 customer order; the M3 number is written back, and the order is deleted if that fails.",
+     "trigger": "salesforce-prod.Opportunity.ClosedWon",
+     "writes": [
+      "infor-m3.create-sales-order",
+      "salesforce-prod.update-opportunity"
+     ],
+     "others": [
+      "salesforce",
+      "salesforce-prod"
+     ]
+    }
+   ]
   },
   {
    "template": "magento-store",
@@ -7725,7 +7899,7 @@
    "group": "erp",
    "description": "TeamSystem Enterprise, through its Web API (paths to verify against your installation).",
    "grants": [
-    "Read journal entries and customers",
+    "Read journal entries, customers and sales invoices",
     "Post journal entries (each waits for approval at first)"
    ],
    "fields": [
@@ -7766,6 +7940,17 @@
      ],
      "others": [
       "dynamics-crm"
+     ]
+    },
+    {
+     "name": "teamsystem-invoices-to-salesforce",
+     "description": "A sales invoice posted or paid in TeamSystem Enterprise becomes, or updates, its Invoice__c record on the customer's Salesforce account.",
+     "trigger": "teamsystem-enterprise.Invoice.Changed",
+     "writes": [
+      "salesforce-prod.upsert-invoice"
+     ],
+     "others": [
+      "salesforce-prod"
      ]
     },
     {

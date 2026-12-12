@@ -387,7 +387,8 @@ networkPolicy:
   # and egressRules are allowed, and the chart refuses to render with
   # egressRules empty. Set allowAllEgress true to allow everything.
   # In egressRules list Temporal, an external state database, every
-  # connected system and the secret
+  # connected system, the console's OpenID Connect provider (with
+  # console.auth.mode oidc), the audit anchors' object store, and the secret
   # manager (OpenBao, the cloud's endpoint; on GKE also the metadata server,
   # 169.254.169.254:80, which Workload Identity tokens come from), and, for
   # A2A push notifications, the agents' receivers (443), the hosts logic
@@ -400,6 +401,35 @@ networkPolicy:
   #   - to: [{ ipBlock: { cidr: 10.20.0.0/16 } }]     # the ERP's network
   #     ports: [{ protocol: TCP, port: 443 }]
   egressRules: []
+  # With operator.enabled, the operator may reach the Kubernetes API on 443
+  # and 6443; "to" entries here narrow where, e.g. [{ ipBlock: { cidr: 10.0.0.1/32 } }].
+  apiServer: []
+
+# The shared audit log's head, signed on a schedule and written outside the
+# cluster (turgon audit anchor): one object per anchor in an S3-compatible
+# bucket. Turn on Object Lock (compliance mode, a retention longer than you
+# keep the log) on the bucket, so no one can remove an anchor, not even with
+# the key or the cluster. Check the log against them with
+#   turgon audit verify --database-url ... --anchors s3://... --public-key anchor.pub
+audit:
+  anchor:
+    enabled: false
+    schedule: "*/30 * * * *"
+    # s3://bucket/prefix. For MinIO or Google Cloud Storage (S3
+    # interoperability), set AWS_ENDPOINT_URL_S3 in env.
+    out: ""
+    # A Secret whose key anchor.key holds the Ed25519 private key
+    # (turgon keygen --out anchor). Keep the public half off the cluster.
+    keySecret: ""
+    # Credentials for the bucket: a Secret with AWS_ACCESS_KEY_ID and
+    # AWS_SECRET_ACCESS_KEY (envFrom), or a service account bound to a
+    # cloud identity that may only put and read objects (serviceAccountName).
+    env: []                # e.g. [{ name: AWS_REGION, value: eu-south-1 }]
+    envFrom: []            # e.g. [{ secretRef: { name: turgon-anchor-bucket } }]
+    serviceAccountName: ""
+    # With monitoring.rules, TurgonAuditAnchorStale fires when no anchor job
+    # succeeded for this long (needs kube-state-metrics).
+    staleAfterMinutes: 120
 
 podSecurityContext:
   runAsNonRoot: true
