@@ -130,6 +130,8 @@ var (
 	byKey  = regexp.MustCompile(`^salesorders\(turgon_externalref='((?:[^']|'')+)'\)$`)
 	byID   = regexp.MustCompile(`^(salesorders|accounts)\(([0-9a-f-]{36})\)$`)
 	bindRE = regexp.MustCompile(`^/accounts\(([0-9a-f-]{36})\)$`)
+	// An account upserted by the accountnumber alternate key.
+	accountKey = regexp.MustCompile(`^accounts\(accountnumber='((?:[^']|'')+)'\)$`)
 )
 
 func (d *Dataverse) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -156,6 +158,8 @@ func (d *Dataverse) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		reply(w, http.StatusOK, map[string]any{"UserId": "11111111-2222-3333-4444-555555555555", "BusinessUnitId": "b", "OrganizationId": "o"})
 	case res == "salesorders" && r.Method == http.MethodGet:
 		d.list(w, r)
+	case accountKey.MatchString(res) && r.Method == http.MethodPatch:
+		d.upsertAccount(w, r, strings.ReplaceAll(accountKey.FindStringSubmatch(res)[1], "''", "'"))
 	case byKey.MatchString(res) && r.Method == http.MethodPatch:
 		d.upsert(w, r, strings.ReplaceAll(byKey.FindStringSubmatch(res)[1], "''", "'"))
 	case byID.MatchString(res):
@@ -172,6 +176,20 @@ func (d *Dataverse) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		switch r.Method {
 		case http.MethodGet:
 			reply(w, http.StatusOK, selected(rec, r.URL.Query().Get("$select")))
+		case http.MethodPatch:
+			if m[1] != "accounts" {
+				w.WriteHeader(http.StatusMethodNotAllowed)
+				return
+			}
+			var in map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+				fail(w, http.StatusBadRequest, "0x80048d19", "Error identified in Payload provided by the user for Entity :'accounts'")
+				return
+			}
+			for k, v := range in {
+				rec[k] = v
+			}
+			w.WriteHeader(http.StatusNoContent)
 		case http.MethodDelete:
 			if m[1] != "salesorders" {
 				w.WriteHeader(http.StatusMethodNotAllowed)
@@ -355,4 +373,54 @@ func (d *Dataverse) OrderIDs() []string {
 	}
 	sort.Strings(ids)
 	return ids
+}
+
+// upsertAccount creates the account with the account number, or updates
+// the one that has it, answering 204 with its URL as Dataverse does.
+func (d *Dataverse) upsertAccount(w http.ResponseWriter, r *http.Request, number string) {
+	var in map[string]any
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+		fail(w, http.StatusBadRequest, "0x80048d19", "Error identified in Payload provided by the user for Entity :'accounts'")
+		return
+	}
+	if _, set := in["accountnumber"]; set {
+		fail(w, http.StatusBadRequest, "0x80048d19", "accountnumber is the key: it cannot be set in the body")
+		return
+	}
+	var id string
+	for aid, a := range d.accounts {
+		if a["accountnumber"] == number {
+			id = aid
+		}
+	}
+	if id == "" {
+		if name, _ := in["name"].(string); name == "" {
+			fail(w, http.StatusBadRequest, "0x80040200", "Attribute 'name' of entity 'account' is required")
+			return
+		}
+		id = guid()
+		d.accounts[id] = map[string]any{"accountid": id, "accountnumber": number, "statecode": 0}
+	}
+	for k, v := range in {
+		d.accounts[id][k] = v
+	}
+	d.accounts[id]["modifiedon"] = d.now().UTC().Format(time.RFC3339)
+	w.Header().Set("OData-EntityId", fmt.Sprintf("https://%s%s/accounts(%s)", r.Host, API, id))
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// Account returns a copy of the account with the account number.
+func (d *Dataverse) Account(number string) map[string]any {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for _, a := range d.accounts {
+		if a["accountnumber"] == number {
+			out := map[string]any{}
+			for k, v := range a {
+				out[k] = v
+			}
+			return out
+		}
+	}
+	return nil
 }

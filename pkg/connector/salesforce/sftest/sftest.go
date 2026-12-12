@@ -43,13 +43,14 @@ type Server struct {
 	// FailPatch, if set, can reject an update with a Salesforce error code.
 	FailPatch func(sobject, id string, fields map[string]any) (status int, code, msg string)
 
-	mu      sync.Mutex
-	records map[string]map[string]map[string]any // sobject -> id -> record
-	tokens  map[string]bool
-	cursors map[string][]map[string]any
-	nextID  int
-	Logins  int
-	Patches int
+	mu       sync.Mutex
+	records  map[string]map[string]map[string]any // sobject -> id -> record
+	upserted int                                  // numbers the records upserts create
+	tokens   map[string]bool
+	cursors  map[string][]map[string]any
+	nextID   int
+	Logins   int
+	Patches  int
 
 	// JobPolls is how many status checks a Bulk API job takes to complete
 	// (default 2); FailJobs, if set, fails every job with this message.
@@ -165,6 +166,18 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		s.read(w, parts[4], parts[5], r.URL.Query().Get("fields"))
 	case parts[3] == "sobjects" && len(parts) == 6 && r.Method == http.MethodPatch:
 		s.patch(w, r, parts[4], parts[5])
+	case parts[3] == "sobjects" && len(parts) == 6 && r.Method == http.MethodDelete:
+		s.delete(w, parts[4], parts[5])
+	// sobjects/{SObject}/{ExternalIdField}/{value}: read or upsert by an
+	// external ID field.
+	case parts[3] == "sobjects" && len(parts) == 7 && r.Method == http.MethodGet:
+		if id, ok := s.byExternal(parts[4], parts[5], parts[6]); ok {
+			s.read(w, parts[4], id, r.URL.Query().Get("fields"))
+		} else {
+			writeErr(w, http.StatusNotFound, "NOT_FOUND", "The requested resource does not exist")
+		}
+	case parts[3] == "sobjects" && len(parts) == 7 && r.Method == http.MethodPatch:
+		s.upsert(w, r, parts[4], parts[5], parts[6])
 	default:
 		writeErr(w, http.StatusNotFound, "NOT_FOUND", "unknown path")
 	}
@@ -393,6 +406,88 @@ func (s *Server) patch(w http.ResponseWriter, r *http.Request, sobject, id strin
 	rec["SystemModstamp"] = time.Now().UTC().Format("2006-01-02T15:04:05.000+0000")
 	s.Patches++
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) delete(w http.ResponseWriter, sobject, id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.records[sobject][id]; !ok {
+		writeErr(w, http.StatusNotFound, "ENTITY_IS_DELETED", "entity is deleted")
+		return
+	}
+	delete(s.records[sobject], id)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) byExternal(sobject, field, value string) (string, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var found []string
+	for id, rec := range s.records[sobject] {
+		if fmt.Sprint(rec[field]) == value {
+			found = append(found, id)
+		}
+	}
+	if len(found) != 1 {
+		return "", false
+	}
+	return found[0], true
+}
+
+// upsert creates the record with field = value, or updates the one that
+// has it, as Salesforce's upsert by external ID does: 201 with the new ID,
+// or 200 with created false.
+func (s *Server) upsert(w http.ResponseWriter, r *http.Request, sobject, field, value string) {
+	var fields map[string]any
+	if err := json.NewDecoder(r.Body).Decode(&fields); err != nil {
+		writeErr(w, http.StatusBadRequest, "JSON_PARSER_ERROR", err.Error())
+		return
+	}
+	if _, set := fields[field]; set {
+		writeErr(w, http.StatusBadRequest, "INVALID_FIELD", "the external ID field cannot be set in the body")
+		return
+	}
+	if s.FailPatch != nil {
+		if status, code, msg := s.FailPatch(sobject, value, fields); status != 0 {
+			writeErr(w, status, code, msg)
+			return
+		}
+	}
+	id, exists := s.byExternal(sobject, field, value)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	w.Header().Set("Content-Type", "application/json")
+	if exists {
+		rec := s.records[sobject][id]
+		for k, v := range fields {
+			rec[k] = v
+		}
+		rec["SystemModstamp"] = time.Now().UTC().Format("2006-01-02T15:04:05.000+0000")
+		s.Patches++
+		_ = json.NewEncoder(w).Encode(map[string]any{"id": id, "success": true, "created": false, "errors": []any{}})
+		return
+	}
+	s.upserted++
+	id = fmt.Sprintf("001UP%013d", s.upserted)
+	rec := map[string]any{"Id": id, field: value}
+	for k, v := range fields {
+		rec[k] = v
+	}
+	rec["SystemModstamp"] = time.Now().UTC().Format("2006-01-02T15:04:05.000+0000")
+	if s.records[sobject] == nil {
+		s.records[sobject] = map[string]map[string]any{}
+	}
+	s.records[sobject][id] = rec
+	s.Patches++
+	w.WriteHeader(http.StatusCreated)
+	_ = json.NewEncoder(w).Encode(map[string]any{"id": id, "success": true, "created": true, "errors": []any{}})
+}
+
+// Count returns how many records of an sObject exist.
+func (s *Server) Count(sobject string) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.records[sobject])
 }
 
 // SetReadOnly takes away the integration user's edit access to a field

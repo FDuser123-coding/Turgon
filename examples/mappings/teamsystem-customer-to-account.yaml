@@ -1,0 +1,14 @@
+# A TeamSystem Enterprise customer, as the account Dynamics 365 keeps for it.
+apiVersion: turgon.dev/v1alpha1
+kind: Mapping
+metadata:
+  name: teamsystem-customer-to-account
+  version: 1.0.0
+spec:
+  from: teamsystem-enterprise.Customer
+  to: model.Customer
+  fields:
+    - { target: customerNumber, expression: "code",      origin: human, confidence: 1.0 }
+    - { target: name,           expression: "name",      origin: human, confidence: 1.0 }
+    - { target: vatNumber,      expression: "vatNumber", origin: human, confidence: 1.0 }
+    - { target: city,           expression: "city",      origin: human, confidence: 1.0 }

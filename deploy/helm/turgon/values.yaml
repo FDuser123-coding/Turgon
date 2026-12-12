@@ -383,14 +383,22 @@ networkPolicy:
   # Who may reach the workers' webhook port. Empty allows any pod in the
   # namespace; list your ingress controller's pods to narrow it.
   webhooksFrom: []
-  # Egress. With allowAllEgress false, only DNS and egressRules are allowed:
-  # list Temporal, the state database, every connected system and the secret
+  # Egress. Closed by default: only DNS, the chart's own database and Splink,
+  # and egressRules are allowed, and the chart refuses to render with
+  # egressRules empty. Set allowAllEgress true to allow everything.
+  # In egressRules list Temporal, an external state database, every
+  # connected system and the secret
   # manager (OpenBao, the cloud's endpoint; on GKE also the metadata server,
   # 169.254.169.254:80, which Workload Identity tokens come from), and, for
   # A2A push notifications, the agents' receivers (443), the hosts logic
   # plugins are granted, Prometheus if console.prometheusURL is set, and the
   # hosts of console.legacyAgents (443, or a private server's port).
-  allowAllEgress: true
+  allowAllEgress: false
+  # e.g.
+  #   - to: [{ namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: temporal } } }]
+  #     ports: [{ protocol: TCP, port: 7233 }]
+  #   - to: [{ ipBlock: { cidr: 10.20.0.0/16 } }]     # the ERP's network
+  #     ports: [{ protocol: TCP, port: 443 }]
   egressRules: []
 
 podSecurityContext:

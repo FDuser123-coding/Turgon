@@ -1,0 +1,17 @@
+# A sales order in Sage X3's shape: the sold-to customer is the master
+# record's ID (the X3 customer code), lines go to the SORDERQ group. X3
+# prices the lines from its own price lists (no GROPRI sent).
+apiVersion: turgon.dev/v1alpha1
+kind: Mapping
+metadata:
+  name: sales-order-to-sage-x3-order
+  version: 1.0.0
+spec:
+  from: model.SalesOrder
+  to: model.SalesOrder
+  fields:
+    - { target: customerCode, expression: "customerId", origin: human, confidence: 1.0 }
+    - { target: orderDate,    expression: "orderDate",  origin: human, confidence: 1.0 }
+    - { target: x3Lines,      expression: "lines.{ 'ITMREF': material, 'QTY': quantity }[]", origin: human, confidence: 0.95 }
+    - { target: externalId,   expression: "externalId", origin: human, confidence: 1.0 }
+    - { target: netValue,     expression: "netValue",   origin: human, confidence: 1.0 }

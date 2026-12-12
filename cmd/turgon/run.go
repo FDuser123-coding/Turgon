@@ -57,6 +57,46 @@ type temporalFlags struct {
 	tls                           bool
 	caFile, certFile, keyFile     string
 	serverName                    string
+	// database is Turgon's state database, where payloads too large for
+	// Temporal are kept (default TURGON_DATABASE_URL).
+	database string
+}
+
+// lazyPayloads opens the state database the first time a large payload is
+// stored or read.
+type lazyPayloads struct {
+	url   string
+	once  sync.Once
+	store *pgstore.Store
+	err   error
+}
+
+func (l *lazyPayloads) open(ctx context.Context) (*pgstore.Store, error) {
+	l.once.Do(func() {
+		pool, err := pgxpool.New(context.Background(), l.url)
+		if err != nil {
+			l.err = fmt.Errorf("state database: %w", err)
+			return
+		}
+		l.store = pgstore.New(pool)
+	})
+	return l.store, l.err
+}
+
+func (l *lazyPayloads) PutPayload(ctx context.Context, key string, data []byte) error {
+	st, err := l.open(ctx)
+	if err != nil {
+		return err
+	}
+	return st.PutPayload(ctx, key, data)
+}
+
+func (l *lazyPayloads) GetPayload(ctx context.Context, key string) ([]byte, error) {
+	st, err := l.open(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return st.GetPayload(ctx, key)
 }
 
 func (f *temporalFlags) register(cmd *cobra.Command) {
@@ -90,13 +130,22 @@ func (f *temporalFlags) dial() (client.Client, error) {
 	if apiKey != "" {
 		opts.Credentials = client.NewAPIKeyStaticCredentials(apiKey)
 	}
+	var codec *engine.Codec
 	if keys := os.Getenv("TURGON_PAYLOAD_KEYS"); keys != "" {
-		codec, err := engine.NewCodec(keys)
-		if err != nil {
+		var err error
+		if codec, err = engine.NewCodec(keys); err != nil {
 			return nil, err
 		}
-		engine.EncryptPayloads(codec)
 	}
+	// Payloads too large for Temporal are kept in the state database: every
+	// command that starts, runs or reads runs needs it to reach them.
+	var payloads engine.PayloadStore
+	if db := f.database; db != "" {
+		payloads = &lazyPayloads{url: db}
+	} else if db := os.Getenv("TURGON_DATABASE_URL"); db != "" {
+		payloads = &lazyPayloads{url: db}
+	}
+	engine.ConfigurePayloads(codec, payloads)
 	// The SDK's metrics, and those workflows record, go to /metrics.
 	opts.MetricsHandler = metrics.Temporal()
 	opts.DataConverter = engine.DataConverter()
@@ -183,7 +232,7 @@ func runCmd() *cobra.Command {
 	var specPath, dbURL, auditPath string
 	var poll, approvalTimeout, reconcile time.Duration
 	var healthAddr, webhookAddr, consoleURL, pollers string
-	var secretsRefresh time.Duration
+	var secretsRefresh, payloadRetention time.Duration
 	cmd := &cobra.Command{
 		Use:   "run",
 		Short: "Run a compiled runtime spec: Temporal worker plus event dispatcher",
@@ -236,6 +285,7 @@ func runCmd() *cobra.Command {
 			if err != nil {
 				return fmt.Errorf("notifications: %w", err)
 			}
+			tf.database = dbURL
 			c, err := tf.dial()
 			if err != nil {
 				return fmt.Errorf("temporal: %w", err)
@@ -439,6 +489,15 @@ func runCmd() *cobra.Command {
 					if _, err := store.PruneInbox(ctx, time.Now().Add(-inboxRetention), gen.d.InboxReaders()); err != nil && ctx.Err() == nil {
 						fmt.Fprintf(out, "turgon: prune inbox: %v\n", err)
 					}
+					// Large payloads no run has read for longer than any
+					// run lasts, nor Temporal keeps its history.
+					if _, err := store.PrunePayloads(ctx, time.Now().Add(-payloadRetention)); err != nil && ctx.Err() == nil {
+						fmt.Fprintf(out, "turgon: prune payloads: %v\n", err)
+					}
+					// Console session revocations of sessions expired anyway.
+					if _, err := store.PruneRevocations(ctx, time.Now()); err != nil && ctx.Err() == nil {
+						fmt.Fprintf(out, "turgon: prune session revocations: %v\n", err)
+					}
 					pruned = time.Now()
 				}
 				select {
@@ -466,6 +525,7 @@ func runCmd() *cobra.Command {
 	cmd.Flags().StringVar(&consoleURL, "console-url", os.Getenv("TURGON_CONSOLE_URL"), "the console's URL, linked from notifications, e.g. https://turgon.example.com")
 	cmd.Flags().DurationVar(&reconcile, "reconcile", engine.DefaultReconcile, "how often events received by webhook are also polled, for missed deliveries")
 	cmd.Flags().DurationVar(&approvalTimeout, "approval-timeout", engine.DefaultApprovalTimeout, "reject approvals nobody answers within this time")
+	cmd.Flags().DurationVar(&payloadRetention, "payload-retention", 60*24*time.Hour, "how long a large payload kept outside Temporal (over 256 KiB) stays after a run last read it: longer than any run lasts (approvals included) and than the Temporal namespace keeps history")
 	cmd.Flags().DurationVar(&secretsRefresh, "secrets-refresh", 5*time.Minute, "with OpenBao or a cloud secret manager, how often secrets are read again; a changed one reconnects the connectors (0: never; SIGHUP reconnects at once)")
 	return cmd
 }

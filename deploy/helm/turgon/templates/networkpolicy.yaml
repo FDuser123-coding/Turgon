@@ -16,9 +16,21 @@ spec:
     {{- if .Values.networkPolicy.allowAllEgress }}
     - {}
     {{- else }}
+    {{- if not .Values.networkPolicy.egressRules }}
+    {{- fail "networkPolicy.allowAllEgress is false (the default), so Turgon pods may reach only what networkPolicy.egressRules lists: add at least Temporal (port 7233) and every connected system, or set networkPolicy.allowAllEgress=true" }}
+    {{- end }}
     - ports:
         - { protocol: UDP, port: 53 }
         - { protocol: TCP, port: 53 }
+    {{- if .Values.database.cloudNativePG.enabled }}
+    # The state database the chart created.
+    - ports:
+        - { protocol: TCP, port: 5432 }
+      to:
+        - podSelector:
+            matchLabels:
+              cnpg.io/cluster: {{ printf "%s-db" (include "turgon.fullname" .) }}
+    {{- end }}
     {{- if .Values.splink.enabled }}
     # The workers ask the Splink service to score records.
     - ports:

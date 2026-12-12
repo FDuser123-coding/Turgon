@@ -99,11 +99,20 @@ export function App() {
               <span className="who-id">{user.id}</span>
             </span>
           )}
-          {user?.logout && (
-            <a className="muted small signout" href={user.logout}>
-              Sign out
-            </a>
-          )}
+          {user?.logout &&
+            (user.logout.startsWith("/auth/") ? (
+              // The console's own sign-out revokes the session: a POST, so a
+              // link on another site cannot sign people out.
+              <form method="post" action={user.logout} className="signout-form">
+                <button type="submit" className="muted small signout">
+                  Sign out
+                </button>
+              </form>
+            ) : (
+              <a className="muted small signout" href={user.logout}>
+                Sign out
+              </a>
+            ))}
         </div>
       </aside>
       <div className="content">

@@ -268,3 +268,23 @@ func TestEventMeshIDFromData(t *testing.T) {
 		t.Fatalf("event %s: %s", evs[0].ID, evs[0].Payload)
 	}
 }
+
+// Business partner events name the partner (BusinessPartner); the read
+// takes the customer with that number (keyFrom), so the payload is the
+// customer master as it stands.
+func TestEventMeshCustomerChangesReadTheCustomer(t *testing.T) {
+	s4, _, conn := meshSetup(t, map[string]sap.Subscription{"Customer.Changed": {
+		Queue: queue, Idle: "100ms",
+		Types: []string{saptest.BusinessPartnerCreated, saptest.BusinessPartnerChanged},
+		Read: &sap.Read{Service: "API_BUSINESS_PARTNER", EntitySet: "A_Customer", Key: "Customer", KeyFrom: "BusinessPartner",
+			Select: []string{"Customer", "CustomerName", "VATRegistration", "DeletionIndicator"}},
+	}})
+	s4.PutCustomer("17100042", map[string]any{"CustomerName": "Officine Rossi S.p.A.", "VATRegistration": "IT01234567890"})
+	s4.PutCustomer("17100042", map[string]any{"CustomerName": "Officine Rossi S.p.A. (Brescia)"})
+	evs := collect(t, conn, "Customer.Changed", 2)
+	var p map[string]any
+	json.Unmarshal(evs[1].Payload, &p)
+	if p["Customer"] != "17100042" || p["CustomerName"] != "Officine Rossi S.p.A. (Brescia)" || p["VATRegistration"] != "IT01234567890" {
+		t.Fatalf("payload = %s", evs[1].Payload)
+	}
+}

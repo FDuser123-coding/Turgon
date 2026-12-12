@@ -180,3 +180,20 @@ func (a *AuditLog) Refusals(ctx context.Context, target string, since time.Time)
 	}
 	return out, rows.Err()
 }
+
+// HashAt returns the stored hash of entry seq, for checking anchors.
+func (a *AuditLog) HashAt(ctx context.Context, seq uint64) (string, bool, error) {
+	var line string
+	err := a.pool.QueryRow(ctx, `SELECT line FROM turgon_audit WHERE seq = $1`, int64(seq)).Scan(&line)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	var e audit.Entry
+	if err := json.Unmarshal([]byte(line), &e); err != nil {
+		return "", false, fmt.Errorf("%w: row %d is not a valid entry", audit.ErrTampered, seq)
+	}
+	return e.Hash, true, nil
+}

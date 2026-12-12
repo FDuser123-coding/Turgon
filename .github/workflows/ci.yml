@@ -82,6 +82,9 @@ jobs:
           go run ./cmd/turgon verify -c examples shop-orders-to-erp
           go run ./cmd/turgon verify -c examples shop-order-rows-to-erp
           go run ./cmd/turgon verify -c examples salesforce-won-deals-to-erp-cdc
+          go run ./cmd/turgon verify -c examples s4-customers-to-salesforce
+          go run ./cmd/turgon verify -c examples teamsystem-customers-to-dynamics
+          go run ./cmd/turgon verify -c examples salesforce-won-deals-to-sage-x3
           go run ./cmd/turgon compile -c examples eu-distributor-core -o /dev/null
           go run ./cmd/turgon compile -c examples shop-orders-to-erp -o /dev/null
           go run ./cmd/turgon compile -c examples salesforce-won-deals-to-erp -o /dev/null
@@ -169,6 +172,7 @@ jobs:
           set -o pipefail
           args=(--set database.cloudNativePG.enabled=true --set 'console.auth.trustedProxies={10.0.0.0/8}'
                 --set console.auth.approverGroup=turgon-approvers --set console.auth.stewardGroup=turgon-stewards --set console.auth.operatorGroup=turgon-operators --set networkPolicy.allowAllEgress=false
+                --set 'networkPolicy.egressRules[0].to[0].ipBlock.cidr=10.0.0.0/8' --set 'networkPolicy.egressRules[0].ports[0].port=7233'
                 --set-file specs.shop-orders-to-erp=/tmp/shop.json --set-file specs.salesforce-won-deals-to-erp=/tmp/sf.json
                 --set agents.enabled=true --set 'agents.writes={shop-orders-to-erp}' --set agents.gateway.rateLimit=100/1m
                 --set agents.gateway.issuer=https://login.example.com --set agents.gateway.jwksURL=https://login.example.com/jwks
@@ -180,6 +184,11 @@ jobs:
           helm lint deploy/helm/turgon "${args[@]}"
           helm template turgon deploy/helm/turgon --kube-version 1.31.0 "${args[@]}" > /tmp/rendered.yaml
           grep -q -- '--a2a-stream-limit=1h' /tmp/rendered.yaml
+          # Egress is closed by default: the chart's own database is reachable,
+          # and a render that lists no egress rules is refused.
+          grep -B2 -A6 'port: 5432' /tmp/rendered.yaml | grep -q 'cnpg.io/cluster: turgon-db'
+          if helm template turgon deploy/helm/turgon --kube-version 1.31.0 --set database.cloudNativePG.enabled=true > /tmp/egress.txt 2>&1; then exit 1; fi
+          grep -q 'networkPolicy.allowAllEgress is false' /tmp/egress.txt
           # Proxy mode: only the labelled proxy reaches the console, and no
           # ingress exposes it unless the ingress authenticates.
           grep -q 'turgon.dev/console-proxy: "true"' /tmp/rendered.yaml

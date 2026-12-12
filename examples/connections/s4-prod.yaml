@@ -25,6 +25,7 @@ spec:
     - { name: SalesOrder.Rejected, entity: SalesOrder, interface: odata-poll }
     - { name: SalesOrder.Overdue, entity: SalesOrder, interface: odata-poll }
     - { name: SalesOrder.Deleted, entity: SalesOrder, interface: event-mesh }
+    - { name: Customer.Changed, entity: Customer, interface: event-mesh }
   operations:
     - { name: create-sales-order, entity: SalesOrder, direction: write, interface: odata, risk: high, compensation: delete-sales-order }
     - { name: delete-sales-order, entity: SalesOrder, direction: write, interface: odata, risk: high }
@@ -105,6 +106,20 @@ spec:
         types: [sap.s4.beh.salesorder.v1.SalesOrder.Deleted.v1]
         match: { SalesOrderType: OR }
         id: SalesOrder
+      # Customers created or changed (BP), on a queue subscribed to
+      # .../BusinessPartner/Created/v1 and .../Changed/v1. The event names the
+      # business partner; the customer with that number is read, so the
+      # payload is the customer master as it stands. Partners that are not
+      # customers (suppliers, contacts) have no A_Customer and are dropped.
+      Customer.Changed:
+        queue: acme/s4/turgon/businesspartners
+        types: [sap.s4.beh.businesspartner.v1.BusinessPartner.Created.v1, sap.s4.beh.businesspartner.v1.BusinessPartner.Changed.v1]
+        read:
+          service: API_BUSINESS_PARTNER
+          entitySet: A_Customer
+          key: Customer
+          keyFrom: BusinessPartner
+          select: [Customer, CustomerName, CustomerFullName, VATRegistration, Industry, DeletionIndicator]
     # A message is lost if the queue was not subscribed yet, was deleted, or
     # set it aside after its redelivery limit: every 6 hours the orders
     # Turgon linked are looked up, 50 at a time, and one gone two rounds

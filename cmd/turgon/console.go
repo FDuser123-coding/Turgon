@@ -41,6 +41,7 @@ func consoleCmd() *cobra.Command {
 			"Operators (--operator-group) retry failed runs, each retry audited with its reason.",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			var auth console.Authenticator
+			var oidcAuth *console.OIDCAuth
 			switch authMode {
 			case "dev":
 				if devUser == "" {
@@ -77,10 +78,11 @@ func consoleCmd() *cobra.Command {
 				if err != nil {
 					return err
 				}
-				auth = o
+				auth, oidcAuth = o, o
 			default:
 				return fmt.Errorf("--auth must be dev, proxy or oidc, got %q", authMode)
 			}
+			tf.database = dbURL
 			c, err := tf.dial()
 			if err != nil {
 				return fmt.Errorf("temporal: %w", err)
@@ -105,6 +107,13 @@ func consoleCmd() *cobra.Command {
 				cfg.Ledger, cfg.Waker = pgstore.New(pool), runs
 				cfg.Sweeps = pgstore.New(pool)
 				cfg.AgentStates = pgstore.New(pool).Agents()
+				if oidcAuth != nil {
+					// Sign-out and 'turgon console revoke-sessions' revoke
+					// sessions server-side, on every replica.
+					oidcAuth.SetRevocations(pgstore.New(pool))
+				}
+			} else if oidcAuth != nil {
+				fmt.Fprintln(cmd.ErrOrStderr(), "turgon console: without --database-url, signing out only clears the browser's cookie: a copied session cookie keeps working until it expires")
 			}
 			for _, a := range auditLogs {
 				if a != "postgres" {
@@ -224,5 +233,46 @@ func consoleCmd() *cobra.Command {
 	cmd.Flags().StringVar(&stewardGroup, "steward-group", "", "group whose members resolve records in the data-steward queue")
 	cmd.Flags().StringVar(&operatorGroup, "operator-group", "", "group whose members retry failed runs")
 	cmd.Flags().StringVar(&viewerGroup, "viewer-group", "", "group required to view the console (default: any authenticated user)")
+	cmd.AddCommand(revokeSessionsCmd())
 	return cmd
+}
+
+func revokeSessionsCmd() *cobra.Command {
+	var dbURL, user, by string
+	c := &cobra.Command{
+		Use:   "revoke-sessions",
+		Short: "Sign a user out of the console everywhere, now (--auth oidc)",
+		Long: `Revokes every console session of --user signed in until now, on every
+replica: for someone who left, or whose laptop was lost. They can sign in
+again unless the identity provider stops them too, so disable the account
+there as well. Recorded in the shared audit log.`,
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if dbURL == "" || user == "" || by == "" {
+				return errors.New("--database-url, --user and --by are all required")
+			}
+			pool, err := pgxpool.New(cmd.Context(), dbURL)
+			if err != nil {
+				return err
+			}
+			defer pool.Close()
+			if err := pgstore.Migrate(cmd.Context(), pool); err != nil {
+				return err
+			}
+			now := time.Now()
+			// Audited first: a revocation nobody can trace is not allowed.
+			if _, err := pgstore.NewAuditLog(pool).Record(by, "console.sessions.revoked", map[string]any{"user": user, "before": now.UTC()}); err != nil {
+				return err
+			}
+			if err := pgstore.New(pool).RevokeUserSessions(cmd.Context(), user, now); err != nil {
+				return err
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "revoked the console sessions of %s signed in before %s\n", user, now.UTC().Format(time.RFC3339))
+			return nil
+		},
+	}
+	c.Flags().StringVar(&dbURL, "database-url", os.Getenv("TURGON_DATABASE_URL"), "Postgres URL of Turgon's state")
+	c.Flags().StringVar(&user, "user", "", "the user, as the console shows them (their email)")
+	c.Flags().StringVar(&by, "by", "", "who is revoking, for the audit log")
+	return c
 }

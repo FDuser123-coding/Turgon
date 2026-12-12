@@ -3,13 +3,16 @@
 package main
 
 import (
+	"bufio"
 	"context"
+	"crypto/ed25519"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/spf13/cobra"
@@ -18,6 +21,7 @@ import (
 	"github.com/fduser123-coding/turgon/pkg/audit"
 	"github.com/fduser123-coding/turgon/pkg/catalog"
 	"github.com/fduser123-coding/turgon/pkg/compiler"
+	"github.com/fduser123-coding/turgon/pkg/signing"
 	"github.com/fduser123-coding/turgon/pkg/spec"
 	"github.com/fduser123-coding/turgon/pkg/store/pgstore"
 	"github.com/fduser123-coding/turgon/pkg/verifier"
@@ -241,7 +245,7 @@ func compileCmd() *cobra.Command {
 
 func auditCmd() *cobra.Command {
 	cmd := &cobra.Command{Use: "audit", Short: "Work with audit logs"}
-	var dbURL string
+	var dbURL, anchorsFile, pubKeyFile string
 	verify := &cobra.Command{
 		Use:   "verify [FILE]",
 		Short: "Check an audit log's hash chain: a file, or the shared log in Postgres",
@@ -274,17 +278,167 @@ restoring a backup. Compare the printed head with one recorded elsewhere
 			default:
 				return fmt.Errorf("give a log FILE, or --database-url for the shared log")
 			}
+			anchored := ""
+			if anchorsFile != "" {
+				var head uint64
+				if last != nil {
+					head = last.Seq
+				}
+				var hashAt func(uint64) (string, bool, error)
+				if len(args) == 1 {
+					var err error
+					if hashAt, err = fileHashes(args[0]); err != nil {
+						return err
+					}
+				} else {
+					pool, err := pgxpool.New(cmd.Context(), dbURL)
+					if err != nil {
+						return err
+					}
+					defer pool.Close()
+					log := pgstore.NewAuditLog(pool)
+					hashAt = func(seq uint64) (string, bool, error) { return log.HashAt(cmd.Context(), seq) }
+				}
+				n, err := checkAnchorsFile(anchorsFile, pubKeyFile, head, hashAt)
+				if err != nil {
+					return err
+				}
+				anchored = fmt.Sprintf(", %d anchors honoured", n)
+			}
 			if last == nil {
-				fmt.Fprintln(cmd.OutOrStdout(), "empty log")
+				fmt.Fprintf(cmd.OutOrStdout(), "empty log%s\n", anchored)
 				return nil
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "ok: %d entries, head %s\n", last.Seq, last.Hash)
+			fmt.Fprintf(cmd.OutOrStdout(), "ok: %d entries, head %s%s\n", last.Seq, last.Hash, anchored)
 			return nil
 		},
 	}
 	verify.Flags().StringVar(&dbURL, "database-url", os.Getenv("TURGON_DATABASE_URL"), "Postgres URL of Turgon's state, for the shared log")
-	cmd.AddCommand(verify)
+	verify.Flags().StringVar(&anchorsFile, "anchors", "", "anchors file written by 'turgon audit anchor': also check the log still holds every anchored entry")
+	verify.Flags().StringVar(&pubKeyFile, "public-key", "", "PEM bundle of the anchoring public keys (with --anchors)")
+	cmd.AddCommand(verify, auditAnchorCmd())
 	return cmd
+}
+
+// checkAnchorsFile verifies an anchors file against a verified log.
+func checkAnchorsFile(anchorsFile, pubKeyFile string, head uint64, hashAt func(uint64) (string, bool, error)) (int, error) {
+	if pubKeyFile == "" {
+		return 0, fmt.Errorf("--anchors needs --public-key, the anchoring key's public half")
+	}
+	pemData, err := os.ReadFile(pubKeyFile)
+	if err != nil {
+		return 0, err
+	}
+	pubs, err := signing.ParsePublicKeys(pemData)
+	if err != nil {
+		return 0, err
+	}
+	keys := map[string]ed25519.PublicKey{}
+	for _, k := range pubs {
+		keys[signing.KeyID(k)] = k
+	}
+	f, err := os.Open(anchorsFile)
+	if err != nil {
+		return 0, err
+	}
+	defer f.Close()
+	anchors, err := audit.ReadAnchors(f)
+	if err != nil {
+		return 0, err
+	}
+	return len(anchors), audit.CheckAnchors(anchors, keys, head, hashAt)
+}
+
+// fileHashes indexes a verified log file's hashes by sequence number.
+func fileHashes(path string) (func(uint64) (string, bool, error), error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	hashes := map[uint64]string{}
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 0, 64<<10), 16<<20)
+	for sc.Scan() {
+		var e audit.Entry
+		if json.Unmarshal(sc.Bytes(), &e) == nil {
+			hashes[e.Seq] = e.Hash
+		}
+	}
+	if err := sc.Err(); err != nil {
+		return nil, err
+	}
+	return func(seq uint64) (string, bool, error) { h, ok := hashes[seq]; return h, ok, nil }, nil
+}
+
+func auditAnchorCmd() *cobra.Command {
+	var dbURL, keyFile, out string
+	c := &cobra.Command{
+		Use:   "anchor",
+		Short: "Sign the shared audit log's head and append it to an anchors file kept outside the database",
+		Long: `Verifies the shared log, signs its head (sequence number and hash) with an
+Ed25519 key, and appends the signed anchor to --out. Run it on a schedule
+(a CronJob, a timer) from a place the database's administrators cannot
+write to, and keep the anchors file there too: a WORM bucket, another
+system, a SIEM. Later, 'turgon audit verify --anchors FILE --public-key
+KEY' shows the log still holds every anchored entry, so a rewritten or
+truncated log is caught even by someone who could rebuild the hash chain.
+
+Create a key with 'turgon keygen'.`,
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if dbURL == "" || keyFile == "" || out == "" {
+				return fmt.Errorf("--database-url, --key and --out are all required")
+			}
+			pemData, err := os.ReadFile(keyFile)
+			if err != nil {
+				return err
+			}
+			priv, err := signing.ParsePrivateKey(pemData)
+			if err != nil {
+				return err
+			}
+			pool, err := pgxpool.New(cmd.Context(), dbURL)
+			if err != nil {
+				return err
+			}
+			defer pool.Close()
+			last, err := pgstore.NewAuditLog(pool).Verify(cmd.Context())
+			if err != nil {
+				return err
+			}
+			seq, hash := uint64(0), audit.Genesis
+			if last != nil {
+				seq, hash = last.Seq, last.Hash
+			}
+			a := audit.SignAnchor(seq, hash, time.Now(), signing.KeyID(priv.Public().(ed25519.PublicKey)), priv)
+			line, err := json.Marshal(a)
+			if err != nil {
+				return err
+			}
+			f, err := os.OpenFile(out, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o644)
+			if err != nil {
+				return err
+			}
+			if _, err := f.Write(append(line, '\n')); err != nil {
+				f.Close()
+				return err
+			}
+			if err := f.Sync(); err != nil {
+				f.Close()
+				return err
+			}
+			if err := f.Close(); err != nil {
+				return err
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "anchored entry %d (%s) with key %s\n", a.Seq, a.Hash, a.Key)
+			return nil
+		},
+	}
+	c.Flags().StringVar(&dbURL, "database-url", os.Getenv("TURGON_DATABASE_URL"), "Postgres URL of Turgon's state")
+	c.Flags().StringVar(&keyFile, "key", "", "PEM Ed25519 private key that signs anchors")
+	c.Flags().StringVar(&out, "out", "", "anchors file to append to")
+	return c
 }
 
 func writeJSON(w io.Writer, v any) error {

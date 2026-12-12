@@ -1,0 +1,29 @@
+# Customers created or changed in SAP S/4HANA keep their Salesforce account
+# up to date, matched on the ERP customer number: sales sees the customer
+# master the ERP holds, and no account is created twice.
+apiVersion: turgon.dev/v1alpha1
+kind: Recipe
+metadata:
+  name: s4-customers-to-salesforce
+  version: 1.0.0
+  description: "A customer created or changed in SAP S/4HANA becomes, or updates, its Salesforce account, matched on the ERP customer number."
+spec:
+  trigger:
+    source: s4-prod
+    event: Customer.Changed
+  steps:
+    - map:
+        from: s4-prod.Customer
+        to: model.Customer
+        mapping: s4-customer-to-account@1
+    - write:
+        target: salesforce-prod
+        operation: upsert-customer
+        # Each change is applied once: its business event's ID.
+        idempotencyKey: "{{ source.cloudEvent.id }}"
+        simulate: true
+  policies: [writeback-default]
+  capacity:
+    peakPerSecond: 5
+  slo:
+    p95Latency: 10s

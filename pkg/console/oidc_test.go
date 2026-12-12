@@ -84,13 +84,105 @@ func TestOIDCSignInKeepsTheUserAndTheirRoles(t *testing.T) {
 		t.Fatalf("cookies %v", cs)
 	}
 
-	// Signing out ends the session.
+	// Signing out ends the session. A plain GET (a link, an image on
+	// another site) only shows the sign-out button.
 	resp, body = e.get(t, "/auth/logout")
+	if !strings.Contains(body, `method="post"`) {
+		t.Fatalf("GET logout: %s", body)
+	}
+	if resp, _ := e.get(t, "/api/me"); resp.StatusCode != http.StatusOK {
+		t.Fatalf("a GET signed the user out: %d", resp.StatusCode)
+	}
+	resp, body = e.post(t, "/auth/logout")
 	if resp.Request.URL.Path != "/auth/signed-out" || !strings.Contains(body, "signed out") {
 		t.Fatalf("logout %s", resp.Request.URL)
 	}
 	if resp, _ := e.get(t, "/api/me"); resp.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("after logout: %d", resp.StatusCode)
+	}
+}
+
+func (e *oidcEnv) post(t *testing.T, path string) (*http.Response, string) {
+	t.Helper()
+	resp, err := e.client.Post(e.console.URL+path, "application/x-www-form-urlencoded", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(resp.Body)
+	return resp, string(b)
+}
+
+type memRevocations struct {
+	sessions map[string]bool
+	users    map[string]time.Time
+	err      error
+}
+
+func (m *memRevocations) RevokeSession(_ context.Context, id string, _ time.Time) error {
+	if m.err != nil {
+		return m.err
+	}
+	m.sessions[id] = true
+	return nil
+}
+
+func (m *memRevocations) SessionRevoked(_ context.Context, id, user string, issued time.Time) (bool, error) {
+	if m.err != nil {
+		return false, m.err
+	}
+	at, ok := m.users[user]
+	return m.sessions[id] || (ok && !issued.After(at)), nil
+}
+
+func TestOIDCRevokedSessionsStopWorking(t *testing.T) {
+	e := newOIDC(t, OIDCConfig{ViewerGroup: "turgon-users"})
+	rev := &memRevocations{sessions: map[string]bool{}, users: map[string]time.Time{}}
+	e.auth.SetRevocations(rev)
+	e.get(t, "/")
+	u, _ := url.Parse(e.console.URL)
+	stolen := e.client.Jar.Cookies(u)[0]
+
+	// Sign-out revokes the session server-side: a copy of the cookie taken
+	// before no longer works.
+	e.post(t, "/auth/logout")
+	if len(rev.sessions) != 1 {
+		t.Fatalf("revoked %v", rev.sessions)
+	}
+	replay := func() int {
+		req, _ := http.NewRequest("GET", e.console.URL+"/api/me", nil)
+		req.AddCookie(stolen)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+	if code := replay(); code != http.StatusUnauthorized {
+		t.Fatalf("stolen cookie after sign-out: %d", code)
+	}
+
+	// An administrator revokes all of the user's sessions.
+	e.get(t, "/")
+	stolen = e.client.Jar.Cookies(u)[0]
+	if code := replay(); code != http.StatusOK {
+		t.Fatalf("fresh session: %d", code)
+	}
+	rev.users["olga@example.com"] = time.Now()
+	if code := replay(); code != http.StatusUnauthorized {
+		t.Fatalf("after revoking the user: %d", code)
+	}
+
+	// If revocations cannot be checked, sessions are not trusted, and a
+	// sign-out that cannot be recorded says so instead of pretending.
+	delete(rev.users, "olga@example.com")
+	rev.err = io.ErrUnexpectedEOF
+	if code := replay(); code != http.StatusUnauthorized {
+		t.Fatalf("store down: %d", code)
+	}
+	if resp, _ := e.post(t, "/auth/logout"); resp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("sign-out with store down: %d", resp.StatusCode)
 	}
 }
 

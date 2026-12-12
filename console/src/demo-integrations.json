@@ -112,11 +112,13 @@
       "role": "target",
       "events": [],
       "operations": [
-        "create-sales-order"
+        "create-sales-order",
+        "upsert-customer"
       ],
       "flows": [
         "hubspot-won-deals-to-dynamics",
-        "s4-sales-orders-to-dynamics"
+        "s4-sales-orders-to-dynamics",
+        "teamsystem-customers-to-dynamics"
       ]
     },
     {
@@ -240,6 +242,16 @@
       "flows": [
         "magento-store-orders-to-ibmi"
       ]
+    },
+    {
+      "name": "infor-m3",
+      "description": "Infor M3, through the ION API and MI transactions (paths to verify against your tenant).",
+      "connector": "rest",
+      "product": "HTTP JSON APIs",
+      "role": "unused",
+      "events": [],
+      "operations": [],
+      "flows": []
     },
     {
       "name": "legacy-erp",
@@ -391,6 +403,11 @@
       "role": "both",
       "events": [
         {
+          "name": "Customer.Changed",
+          "entity": "Customer",
+          "delivery": "subscription"
+        },
+        {
           "name": "SalesOrder.Created",
           "entity": "SalesOrder",
           "delivery": "subscription"
@@ -417,11 +434,26 @@
       "flows": [
         "commerce-cloud-orders-to-s4",
         "magento-store-orders-to-s4",
+        "s4-customers-to-salesforce",
         "s4-prod-deleted-orders-to-shopify-note",
         "s4-prod-overdue-orders-to-shopify-note",
         "s4-prod-rejected-orders-to-shopify-note",
         "s4-sales-orders-to-dynamics",
         "shopify-store-orders-to-s4"
+      ]
+    },
+    {
+      "name": "sage-x3",
+      "description": "Sage X3, through the SData REST API (representations to verify against your folder).",
+      "connector": "rest",
+      "product": "HTTP JSON APIs",
+      "role": "target",
+      "events": [],
+      "operations": [
+        "create-sales-order"
+      ],
+      "flows": [
+        "salesforce-won-deals-to-sage-x3"
       ]
     },
     {
@@ -457,12 +489,15 @@
         }
       ],
       "operations": [
-        "update-opportunity"
+        "update-opportunity",
+        "upsert-customer"
       ],
       "flows": [
+        "s4-customers-to-salesforce",
         "salesforce-won-deals-to-ecc",
         "salesforce-won-deals-to-erp",
-        "salesforce-won-deals-to-erp-cdc"
+        "salesforce-won-deals-to-erp-cdc",
+        "salesforce-won-deals-to-sage-x3"
       ]
     },
     {
@@ -613,12 +648,19 @@
       "description": "TeamSystem Enterprise, through its Web API (paths to verify against your installation).",
       "connector": "rest",
       "product": "HTTP JSON APIs",
-      "role": "target",
-      "events": [],
+      "role": "both",
+      "events": [
+        {
+          "name": "Customer.Changed",
+          "entity": "Customer",
+          "delivery": "polling"
+        }
+      ],
       "operations": [
         "create-journal-entry"
       ],
       "flows": [
+        "teamsystem-customers-to-dynamics",
         "zucchetti-payroll-to-teamsystem-journal"
       ]
     },
@@ -2117,6 +2159,41 @@
       "slo": "p95 10s"
     },
     {
+      "name": "s4-customers-to-salesforce",
+      "version": "1.0.0",
+      "description": "A customer created or changed in SAP S/4HANA becomes, or updates, its Salesforce account, matched on the ERP customer number.",
+      "level": "L1",
+      "deployable": true,
+      "trigger": {
+        "system": "s4-prod",
+        "event": "Customer.Changed",
+        "delivery": "subscription"
+      },
+      "steps": [
+        {
+          "kind": "map",
+          "mapping": "s4-customer-to-account@1.0.0",
+          "from": "s4-prod.Customer",
+          "to": "model.Customer",
+          "fields": 4
+        },
+        {
+          "kind": "write",
+          "entity": "Customer",
+          "system": "salesforce-prod",
+          "operation": "upsert-customer",
+          "risk": "low",
+          "approval": "policy",
+          "simulation": "preview",
+          "compensation": "restore-customer"
+        }
+      ],
+      "targets": [
+        "salesforce-prod"
+      ],
+      "slo": "p95 10s"
+    },
+    {
       "name": "s4-prod-deleted-orders-to-shopify-note",
       "version": "1.0.0",
       "description": "An S/4HANA sales order made for a Shopify order is deleted; the Shopify order's note says so.",
@@ -2474,6 +2551,71 @@
       ],
       "targets": [
         "erp-db",
+        "salesforce-prod"
+      ],
+      "slo": "p95 5s"
+    },
+    {
+      "name": "salesforce-won-deals-to-sage-x3",
+      "version": "1.0.0",
+      "description": "An opportunity won in Salesforce becomes a Sage X3 sales order; the X3 number is written back, and the order is deleted if that fails.",
+      "level": "L1",
+      "deployable": true,
+      "trigger": {
+        "system": "salesforce-prod",
+        "event": "Opportunity.ClosedWon",
+        "delivery": "polling"
+      },
+      "steps": [
+        {
+          "kind": "map",
+          "mapping": "sf-opportunity-to-order@3.0.0",
+          "from": "salesforce.Opportunity",
+          "to": "model.SalesOrder",
+          "fields": 6
+        },
+        {
+          "kind": "resolve",
+          "entity": "model.Customer",
+          "strategy": "exact"
+        },
+        {
+          "kind": "map",
+          "mapping": "sales-order-to-sage-x3-order@1.0.0",
+          "from": "model.SalesOrder",
+          "to": "model.SalesOrder",
+          "fields": 5
+        },
+        {
+          "kind": "write",
+          "entity": "SalesOrder",
+          "system": "sage-x3",
+          "operation": "create-sales-order",
+          "risk": "high",
+          "approval": "policy",
+          "simulation": "preview",
+          "compensation": "delete-sales-order"
+        },
+        {
+          "kind": "map",
+          "mapping": "sage-x3-order-to-opportunity-link@1.0.0",
+          "from": "model.SalesOrder",
+          "to": "model.Opportunity",
+          "fields": 2
+        },
+        {
+          "kind": "write",
+          "entity": "Opportunity",
+          "system": "salesforce-prod",
+          "operation": "update-opportunity",
+          "risk": "low",
+          "approval": "policy",
+          "simulation": "preview",
+          "compensation": "restore-opportunity"
+        }
+      ],
+      "targets": [
+        "sage-x3",
         "salesforce-prod"
       ],
       "slo": "p95 5s"
@@ -3710,6 +3852,41 @@
       "targets": [
         "erp-db",
         "stripe-billing"
+      ],
+      "slo": "p95 10s"
+    },
+    {
+      "name": "teamsystem-customers-to-dynamics",
+      "version": "1.0.0",
+      "description": "A customer created or changed in TeamSystem Enterprise becomes, or updates, its Dynamics 365 account, matched on the customer code.",
+      "level": "L1",
+      "deployable": true,
+      "trigger": {
+        "system": "teamsystem-enterprise",
+        "event": "Customer.Changed",
+        "delivery": "polling"
+      },
+      "steps": [
+        {
+          "kind": "map",
+          "mapping": "teamsystem-customer-to-account@1.0.0",
+          "from": "teamsystem-enterprise.Customer",
+          "to": "model.Customer",
+          "fields": 4
+        },
+        {
+          "kind": "write",
+          "entity": "Customer",
+          "system": "dynamics-crm",
+          "operation": "upsert-customer",
+          "risk": "low",
+          "approval": "policy",
+          "simulation": "preview",
+          "compensation": "deactivate-customer"
+        }
+      ],
+      "targets": [
+        "dynamics-crm"
       ],
       "slo": "p95 10s"
     },

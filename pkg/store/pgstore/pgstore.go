@@ -181,13 +181,32 @@ func Migrate(ctx context.Context, pool *pgxpool.Pool) error {
 		if _, err := tx.Exec(ctx, schema); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, auditSchema); err != nil {
+		// The audit table may belong to another role than the one Turgon
+		// connects as, so that role cannot drop its triggers and rewrite
+		// it (docs/security/threat-model.md): then it is left as is.
+		var owner string
+		err := tx.QueryRow(ctx, `SELECT tableowner FROM pg_tables WHERE tablename = 'turgon_audit' AND schemaname = current_schema()`).Scan(&owner)
+		var me string
+		if err2 := tx.QueryRow(ctx, `SELECT current_user`).Scan(&me); err2 != nil {
+			return err2
+		}
+		if errors.Is(err, pgx.ErrNoRows) || (err == nil && owner == me) {
+			if _, err := tx.Exec(ctx, auditSchema); err != nil {
+				return err
+			}
+		} else if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, payloadSchema); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, sessionSchema); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, tokenSchema); err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx, approvalSchema)
+		_, err = tx.Exec(ctx, approvalSchema)
 		return err
 	})
 }

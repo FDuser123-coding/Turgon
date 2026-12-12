@@ -31,6 +31,10 @@ import (
 //	basic   "user:password"
 //	oauth2  {"clientId": "...", "clientSecret": "..."}; the client
 //	        credentials grant against TokenURL, refreshed before expiry
+//	oauth2-password  {"clientId", "clientSecret", "username", "password"};
+//	        the resource owner password grant against TokenURL, as Infor's
+//	        ION API takes a backend service account (the .ionapi file's ci,
+//	        cs, saak and sask)
 //	oauth2-refresh  {"clientId", "clientSecret", "refreshToken"}; the
 //	        refresh token grant against TokenURL, for APIs a person
 //	        authorized (QuickBooks Online, Xero). The server rotates the
@@ -77,7 +81,7 @@ func (a Auth) validate() error {
 		if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
 			return fmt.Errorf("auth: session needs an http(s) loginURL")
 		}
-	case "oauth2", "oauth2-refresh":
+	case "oauth2", "oauth2-refresh", "oauth2-password":
 		u, err := url.Parse(a.TokenURL)
 		if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
 			return fmt.Errorf("auth: %s needs an http(s) tokenURL", a.Type)
@@ -86,7 +90,7 @@ func (a Auth) validate() error {
 			return fmt.Errorf("auth: clientAuth must be basic or body, got %q", a.ClientAuth)
 		}
 	default:
-		return fmt.Errorf("auth: type must be bearer, header, basic, oauth2, oauth2-refresh, oauth1, session or none, got %q", a.Type)
+		return fmt.Errorf("auth: type must be bearer, header, basic, oauth2, oauth2-password, oauth2-refresh, oauth1, session or none, got %q", a.Type)
 	}
 	return nil
 }
@@ -114,6 +118,7 @@ type authenticator struct {
 	http   *http.Client
 
 	clientID, clientSecret string
+	username, password     string // oauth2-password
 	oauth1                 oauth1Creds
 	now                    func() time.Time
 
@@ -164,6 +169,17 @@ func newAuthenticator(cfg Auth, secret string, client *http.Client) (*authentica
 			return nil, fmt.Errorf(`auth: the oauth2 secret must be {"clientId": "...", "clientSecret": "..."}`)
 		}
 		a.clientID, a.clientSecret = creds.ClientID, creds.ClientSecret
+	case "oauth2-password":
+		var creds struct {
+			ClientID     string `json:"clientId"`
+			ClientSecret string `json:"clientSecret"`
+			Username     string `json:"username"`
+			Password     string `json:"password"`
+		}
+		if err := json.Unmarshal([]byte(a.secret), &creds); err != nil || creds.ClientID == "" || creds.ClientSecret == "" || creds.Username == "" || creds.Password == "" {
+			return nil, fmt.Errorf(`auth: the oauth2-password secret must be {"clientId": "...", "clientSecret": "...", "username": "...", "password": "..."}`)
+		}
+		a.clientID, a.clientSecret, a.username, a.password = creds.ClientID, creds.ClientSecret, creds.Username, creds.Password
 	case "oauth2-refresh":
 		var creds struct {
 			ClientID     string `json:"clientId"`
@@ -256,7 +272,7 @@ func (a *authenticator) apply(ctx context.Context, req *http.Request) error {
 		req.Header.Set(a.cfg.Header, a.secret)
 	case "basic":
 		req.Header.Set("Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte(a.secret)))
-	case "oauth2":
+	case "oauth2", "oauth2-password":
 		token, err := a.current(ctx)
 		if err != nil {
 			return err
@@ -365,6 +381,9 @@ func (a *authenticator) current(ctx context.Context) (string, error) {
 		return a.token, nil
 	}
 	form := url.Values{"grant_type": {"client_credentials"}}
+	if a.cfg.Type == "oauth2-password" {
+		form = url.Values{"grant_type": {"password"}, "username": {a.username}, "password": {a.password}}
+	}
 	if len(a.cfg.Scopes) > 0 {
 		form.Set("scope", strings.Join(a.cfg.Scopes, " "))
 	}

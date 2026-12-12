@@ -21,6 +21,10 @@ var cfg = Config{
 	Operations: map[string]Operation{
 		"update-opportunity":  {SObject: "Opportunity", Action: "update", IDField: "id", Fields: map[string]string{"ERP_Order_Number__c": "erpOrderNumber"}},
 		"restore-opportunity": {SObject: "Opportunity", Action: "restore"},
+		"upsert-account": {SObject: "Account", Action: "upsert", ExternalIDField: "ERP_Customer_Number__c", KeyField: "customerNumber",
+			Fields: map[string]string{"Name": "name", "BillingCity": "city"}},
+		"restore-account": {SObject: "Account", Action: "restore"},
+		"get-account":     {SObject: "Account", Action: "get", Fields: map[string]string{"Name": "name"}},
 	},
 }
 
@@ -208,5 +212,73 @@ func TestCheck(t *testing.T) {
 	r := bad.Check(context.Background())[0]
 	if r.OK || !strings.Contains(r.Fix, "certificate matching this private key") {
 		t.Fatalf("wrong key: %+v", r)
+	}
+}
+
+func TestUpsertByExternalIDAndRestore(t *testing.T) {
+	c, sf := newConn(t)
+	ctx := context.Background()
+	payload := json.RawMessage(`{"customerNumber": 100234, "name": "Officine Rossi S.p.A.", "city": "Brescia"}`)
+
+	// A new ERP customer: the preview says it creates the account.
+	prev, err := c.Simulate(ctx, "upsert-account", payload)
+	if err != nil || !strings.Contains(string(prev), `"action":"create"`) {
+		t.Fatalf("preview %s %v", prev, err)
+	}
+	out, err := c.Commit(ctx, "upsert-account", "k1", payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var r UpdateResult
+	json.Unmarshal(out, &r)
+	if !r.Created || sf.Count("Account") != 1 || sf.Get("Account", r.ID)["ERP_Customer_Number__c"] != "100234" {
+		t.Fatalf("created %+v %v", r, sf.Get("Account", r.ID))
+	}
+	if err := c.Confirm(ctx, "k1", out); err != nil {
+		t.Fatal(err)
+	}
+	// The same customer again (a retry, or a later change) updates it.
+	again, err := c.Commit(ctx, "upsert-account", "k2", json.RawMessage(`{"customerNumber": "100234", "name": "Officine Rossi S.p.A.", "city": "Milano"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var r2 UpdateResult
+	json.Unmarshal(again, &r2)
+	if r2.Created || r2.ID != r.ID || sf.Count("Account") != 1 || r2.Previous["BillingCity"] != "Brescia" {
+		t.Fatalf("updated %+v", r2)
+	}
+	// Undoing the update puts the old city back; undoing the create deletes.
+	if _, err := c.Commit(ctx, "restore-account", "u2", again); err != nil {
+		t.Fatal(err)
+	}
+	if sf.Get("Account", r.ID)["BillingCity"] != "Brescia" {
+		t.Fatalf("restore update: %v", sf.Get("Account", r.ID))
+	}
+	undo, err := c.Commit(ctx, "restore-account", "u1", out)
+	if err != nil || sf.Count("Account") != 0 {
+		t.Fatalf("restore create: %v, %d left", err, sf.Count("Account"))
+	}
+	if err := c.Confirm(ctx, "u1", undo); err != nil {
+		t.Fatal(err)
+	}
+	// An undo that runs twice finds the account gone and stays done.
+	if _, err := c.Commit(ctx, "restore-account", "u1", out); err != nil {
+		t.Fatal(err)
+	}
+
+	// A key that could escape the path is refused before any call.
+	for _, bad := range []string{`{"customerNumber": "../001x"}`, `{"customerNumber": ""}`, `{"customerNumber": 1.5}`} {
+		if _, err := c.Commit(ctx, "upsert-account", "k", json.RawMessage(bad)); !errors.Is(err, writeguard.ErrInvalid) {
+			t.Errorf("%s: %v", bad, err)
+		}
+	}
+}
+
+// A record that does not exist reads as writeguard.ErrNotFound, which the
+// engine treats as "not there", not as a failure.
+func TestReadMissingRecordIsNotFound(t *testing.T) {
+	c, _ := newConn(t)
+	if _, err := c.Read(context.Background(), "get-account", "001000000000000AAA"); !errors.Is(err, writeguard.ErrNotFound) {
+		t.Fatalf("got %v", err)
 	}
 }

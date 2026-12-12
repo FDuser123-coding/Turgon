@@ -1,0 +1,12 @@
+# After Sage X3 accepts an order, link its number back to the opportunity.
+apiVersion: turgon.dev/v1alpha1
+kind: Mapping
+metadata:
+  name: sage-x3-order-to-opportunity-link
+  version: 1.0.0
+spec:
+  from: model.SalesOrder
+  to: model.Opportunity
+  fields:
+    - { target: opportunityId,  expression: "externalId",                origin: human, confidence: 1.0 }
+    - { target: erpOrderNumber, expression: "$string(erpOrder.SOHNUM)",  origin: human, confidence: 1.0 }

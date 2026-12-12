@@ -2,7 +2,7 @@ apiVersion: turgon.dev/v1alpha1
 kind: ConnectorManifest
 metadata:
   name: salesforce
-  version: 3.2.0
+  version: 3.3.0
 spec:
   system: "Salesforce Sales Cloud, API v60+"
   # Native in the prototype worker; production runs on the Camel worker (§7.1).
@@ -46,6 +46,18 @@ spec:
       compensation: restore-opportunity
     - name: restore-opportunity
       entity: Opportunity
+      direction: write
+      interface: rest-api
+      risk: low
+    # Creates or updates the account an ERP customer number identifies.
+    - name: upsert-customer
+      entity: Customer
+      direction: write
+      interface: rest-api
+      risk: low
+      compensation: restore-customer
+    - name: restore-customer
+      entity: Customer
       direction: write
       interface: rest-api
       risk: low

@@ -60,6 +60,10 @@ const (
 	SalesOrderCreated = "sap.s4.beh.salesorder.v1.SalesOrder.Created.v1"
 	SalesOrderChanged = "sap.s4.beh.salesorder.v1.SalesOrder.Changed.v1"
 	SalesOrderDeleted = "sap.s4.beh.salesorder.v1.SalesOrder.Deleted.v1"
+	// Business partner events carry the partner's number; for a customer
+	// with the same number range it is also the customer number.
+	BusinessPartnerCreated = "sap.s4.beh.businesspartner.v1.BusinessPartner.Created.v1"
+	BusinessPartnerChanged = "sap.s4.beh.businesspartner.v1.BusinessPartner.Changed.v1"
 )
 
 // emit publishes an order's event. The caller holds s.mu.
@@ -119,6 +123,26 @@ func New(user, password, client string) *S4 {
 		s.customers[id] = map[string]any{"Customer": id, "CustomerName": name, "CustomerAccountGroup": "CUST", "DeletionIndicator": false}
 	}
 	return s
+}
+
+// PutCustomer creates or changes a customer, as a person would in the SAP
+// GUI (BP), and publishes the business partner's Created or Changed event.
+func (s *S4) PutCustomer(id string, fields map[string]any) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	eventType := BusinessPartnerChanged
+	c := s.customers[id]
+	if c == nil {
+		eventType = BusinessPartnerCreated
+		c = map[string]any{"Customer": id, "CustomerAccountGroup": "CUST", "DeletionIndicator": false}
+		s.customers[id] = c
+	}
+	for k, v := range fields {
+		c[k] = v
+	}
+	if s.Events != nil {
+		s.Events(eventType, map[string]any{"BusinessPartner": id, "BusinessPartnerCategory": "2"})
+	}
 }
 
 // StartAt numbers orders from n and sets the clock, so a demo restarted

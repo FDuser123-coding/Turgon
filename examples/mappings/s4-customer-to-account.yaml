@@ -1,0 +1,15 @@
+# An S/4HANA customer master record, as the account Salesforce keeps for it.
+apiVersion: turgon.dev/v1alpha1
+kind: Mapping
+metadata:
+  name: s4-customer-to-account
+  version: 1.0.0
+spec:
+  from: s4-prod.Customer
+  to: model.Customer
+  fields:
+    - { target: customerNumber, expression: "Customer", origin: human, confidence: 1.0 }
+    - { target: name,           expression: "CustomerFullName ? CustomerFullName : CustomerName", origin: human, confidence: 1.0 }
+    - { target: vatNumber,      expression: "VATRegistration", origin: human, confidence: 1.0 }
+    # Marked for deletion in S/4HANA: the account is flagged, never deleted.
+    - { target: blocked,        expression: "DeletionIndicator = true", origin: human, confidence: 1.0 }

@@ -35,14 +35,18 @@ func main() {
 	s4 := saptest.New(*user, *password, *client)
 	lose := false // the next deletion's event is lost
 	if *meshAddr != "" {
-		const queue, deletedQueue = "acme/s4/turgon/salesorders", "acme/s4/turgon/salesorders-deleted"
+		const queue, deletedQueue, partnerQueue = "acme/s4/turgon/salesorders", "acme/s4/turgon/salesorders-deleted", "acme/s4/turgon/businesspartners"
 		mesh := saptest.NewMesh(*meshClient, *meshSecret)
 		mesh.CreateQueue(queue)
 		mesh.CreateQueue(deletedQueue)
+		mesh.CreateQueue(partnerQueue)
 		publish := mesh.Publisher(queue, "/default/sap.s4.beh/100")
 		publishDeleted := mesh.Publisher(deletedQueue, "/default/sap.s4.beh/100")
+		publishPartner := mesh.Publisher(partnerQueue, "/default/sap.s4.beh/100")
 		s4.Events = func(eventType string, data map[string]any) {
 			switch {
+			case eventType == saptest.BusinessPartnerCreated || eventType == saptest.BusinessPartnerChanged:
+				publishPartner(eventType, data)
 			case eventType == saptest.SalesOrderDeleted && !lose:
 				publishDeleted(eventType, data)
 			case eventType != saptest.SalesOrderDeleted:
@@ -50,7 +54,7 @@ func main() {
 			}
 		}
 		go func() { log.Fatal(http.ListenAndServe(*meshAddr, mesh)) }()
-		fmt.Fprintf(os.Stderr, "fake Event Mesh at http://%s (token %s, queues %s, %s)\n", *meshAddr, saptest.TokenPath, queue, deletedQueue)
+		fmt.Fprintf(os.Stderr, "fake Event Mesh at http://%s (token %s, queues %s, %s, %s)\n", *meshAddr, saptest.TokenPath, queue, deletedQueue, partnerQueue)
 	}
 	// Order numbers keep increasing across restarts, as in a real system.
 	s4.StartAt(int(time.Now().Unix()%10_000_000)*10, time.Now)
@@ -104,13 +108,19 @@ func main() {
 			lose = false
 			continue
 		}
+		if len(f) >= 4 && f[0] == "customer" {
+			// customer <number> <VAT> <name...>
+			s4.PutCustomer(f[1], map[string]any{"CustomerName": strings.Join(f[3:], " "), "VATRegistration": f[2]})
+			fmt.Fprintf(os.Stderr, "customer %s saved: %s\n", f[1], strings.Join(f[3:], " "))
+			continue
+		}
 		if len(f) == 4 && f[0] == "order" {
 			if _, err := s4.CreateOrder(f[1], f[2], f[3]); err != nil {
 				fmt.Fprintln(os.Stderr, err)
 			}
 			continue
 		}
-		fmt.Fprintln(os.Stderr, "usage: change <order> | reject <order> | delete <order> | lose <order> | order <customer> <material> <quantity>")
+		fmt.Fprintln(os.Stderr, "usage: change <order> | reject <order> | delete <order> | lose <order> | order <customer> <material> <quantity> | customer <number> <VAT> <name...>")
 	}
 	select {}
 }
