@@ -128,4 +128,20 @@ spec:
             runbook_url: "{{ $r.runbookBaseURL }}/TurgonSweepManyPending.md"
             summary: "{{ "{{ $labels.workflow }}" }}: its sweep found more than {{ $r.sweepPending }} linked records gone"
             description: "They start their deletion recipe if the next round still finds them gone. So many at once may mean the source stopped answering them (a permission or filter change) rather than real deletions: check before the next round, and stop the recipe if need be."
+    {{- if .Values.audit.anchor.enabled }}
+    - name: turgon-audit
+      rules:
+        # kube-state-metrics reports when the anchor CronJob last succeeded.
+        - alert: TurgonAuditAnchorStale
+          expr: |
+            (time() - max(kube_cronjob_status_last_successful_time{namespace="{{ .Release.Namespace }}", cronjob="{{ include "turgon.fullname" . }}-audit-anchor"}))
+              > {{ .Values.audit.anchor.staleAfterMinutes }} * 60
+            or absent(kube_cronjob_status_last_successful_time{namespace="{{ .Release.Namespace }}", cronjob="{{ include "turgon.fullname" . }}-audit-anchor"})
+          for: 15m
+          labels: { severity: warning }
+          annotations:
+            runbook_url: "{{ $r.runbookBaseURL }}/TurgonAuditAnchorStale.md"
+            summary: "No audit anchor written for over {{ .Values.audit.anchor.staleAfterMinutes }} minutes"
+            description: "Entries added since the last anchor are not yet pinned outside the database: a rewrite of them would go unnoticed. Check the {{ include "turgon.fullname" . }}-audit-anchor jobs' logs: the bucket's credentials, its endpoint, or the database."
+    {{- end }}
 {{- end }}

@@ -33,6 +33,7 @@ func main() {
 	sf.Fields = map[string][]string{
 		"Account":     {"Name", "BillingCity", "BillingCountry", "Industry", "ERP_Customer_Number__c"},
 		"Opportunity": {"StageName", "AccountId", "Amount", "CloseDate", "CurrencyIsoCode", "ERP_Order_Number__c"},
+		"Invoice__c":  {"Name", "ERP_Invoice_Number__c", "Account__c", "Invoice_Date__c", "Due_Date__c", "Amount__c", "CurrencyIsoCode", "Status__c"},
 	}
 	sf.Types = map[string]string{"Opportunity.Amount": "currency", "Opportunity.CloseDate": "date", "Opportunity.StageName": "picklist"}
 	var mu sync.Mutex

@@ -2,7 +2,7 @@ apiVersion: turgon.dev/v1alpha1
 kind: ConnectorManifest
 metadata:
   name: salesforce
-  version: 3.3.0
+  version: 3.4.0
 spec:
   system: "Salesforce Sales Cloud, API v60+"
   # Native in the prototype worker; production runs on the Camel worker (§7.1).
@@ -27,7 +27,7 @@ spec:
       - kind: platform-events
       # SOQL on SystemModstamp through the REST API.
       - kind: soql-poll
-  entities: [Customer, Opportunity]
+  entities: [Customer, Opportunity, Invoice]
   events:
     - name: Opportunity.ClosedWon
       entity: Opportunity
@@ -58,6 +58,18 @@ spec:
       compensation: restore-customer
     - name: restore-customer
       entity: Customer
+      direction: write
+      interface: rest-api
+      risk: low
+    # Creates or updates the invoice record an ERP invoice number identifies.
+    - name: upsert-invoice
+      entity: Invoice
+      direction: write
+      interface: rest-api
+      risk: low
+      compensation: restore-invoice
+    - name: restore-invoice
+      entity: Invoice
       direction: write
       interface: rest-api
       risk: low

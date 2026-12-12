@@ -74,6 +74,26 @@ spec:
       restore-customer:
         sobject: Account
         action: restore
+      # An ERP invoice as a record of the custom object Invoice__c, upserted
+      # by its External ID field ERP_Invoice_Number__c and linked to the
+      # customer's account through the account's ERP customer number:
+      # sales sees what was invoiced and whether it is paid.
+      upsert-invoice:
+        sobject: Invoice__c
+        action: upsert
+        externalIdField: ERP_Invoice_Number__c
+        keyField: invoiceNumber
+        fields:
+          Name: name
+          Account__r.ERP_Customer_Number__c: customerNumber
+          Invoice_Date__c: invoiceDate
+          Due_Date__c: dueDate
+          Amount__c: total
+          CurrencyIsoCode: currency
+          Status__c: status
+      restore-invoice:
+        sobject: Invoice__c
+        action: restore
       get-customer:
         sobject: Account
         action: get

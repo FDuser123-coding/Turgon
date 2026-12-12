@@ -1,0 +1,17 @@
+# A customer order in Infor M3's shape: the customer is the master record's
+# ID (the M3 customer number), the date as YYYYMMDD, each line an item
+# number and a quantity. M3 prices the lines from its own price lists. This
+# company's M3 item numbers for the CRM's product codes are kept here.
+apiVersion: turgon.dev/v1alpha1
+kind: Mapping
+metadata:
+  name: sales-order-to-m3-order
+  version: 1.0.0
+spec:
+  from: model.SalesOrder
+  to: model.SalesOrder
+  fields:
+    - { target: customerNumber, expression: "customerId", origin: human, confidence: 1.0 }
+    - { target: orderDate,      expression: "$replace(orderDate, '-', '')", origin: human, confidence: 1.0 }
+    - { target: m3Lines,        expression: "lines.{ 'ITNO': $lookup({ 'M-1': 'A00001', 'M-2': 'A00002' }, material), 'ORQA': $string(quantity) }[]", origin: human, confidence: 0.95 }
+    - { target: externalId,     expression: "externalId", origin: human, confidence: 1.0 }

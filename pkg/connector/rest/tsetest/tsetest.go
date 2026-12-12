@@ -1,6 +1,6 @@
 // Package tsetest is a fake TeamSystem Enterprise Web API for tests: journal
-// entries and customers, as examples/connections/teamsystem-enterprise.yaml
-// expects them.
+// entries, customers and posted sales invoices, as
+// examples/connections/teamsystem-enterprise.yaml expects them.
 // Every call needs the token, the Authorization-Scope header and the
 // company parameter; an entry whose debits and credits differ is refused.
 package tsetest
@@ -17,6 +17,18 @@ import (
 	"sync"
 	"time"
 )
+
+// Invoice is a posted sales invoice.
+type Invoice struct {
+	Number       string `json:"number"`
+	CustomerCode string `json:"customerCode"`
+	Date         string `json:"date"`
+	DueDate      string `json:"dueDate"`
+	Total        string `json:"total"`
+	Currency     string `json:"currency"`
+	Status       string `json:"status"` // posted, paid
+	ModifiedAt   string `json:"modifiedAt"`
+}
 
 // Customer is a customer master record.
 type Customer struct {
@@ -49,7 +61,30 @@ type Server struct {
 	entries   []*Entry
 	posts     int
 	customers map[string]*Customer
+	invoices  map[string]*Invoice
 	lastMod   time.Time
+}
+
+// stamp returns the next modifiedAt, each later than the last. The caller
+// holds s.mu.
+func (s *Server) stamp() string {
+	t := time.Now().UTC().Truncate(time.Millisecond)
+	if !t.After(s.lastMod) {
+		t = s.lastMod.Add(time.Millisecond)
+	}
+	s.lastMod = t
+	return t.Format("2006-01-02T15:04:05.000Z")
+}
+
+// PutInvoice posts or changes an invoice (paid, for instance).
+func (s *Server) PutInvoice(inv Invoice) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.invoices == nil {
+		s.invoices = map[string]*Invoice{}
+	}
+	inv.ModifiedAt = s.stamp()
+	s.invoices[inv.Number] = &inv
 }
 
 // PutCustomer creates or changes a customer, stamping modifiedAt (each
@@ -60,12 +95,7 @@ func (s *Server) PutCustomer(c Customer) {
 	if s.customers == nil {
 		s.customers = map[string]*Customer{}
 	}
-	t := time.Now().UTC().Truncate(time.Millisecond)
-	if !t.After(s.lastMod) {
-		t = s.lastMod.Add(time.Millisecond)
-	}
-	s.lastMod = t
-	c.ModifiedAt = t.Format("2006-01-02T15:04:05.000Z")
+	c.ModifiedAt = s.stamp()
 	s.customers[c.Code] = &c
 }
 
@@ -200,6 +230,22 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		_ = json.NewEncoder(w).Encode(e)
+	case path == "/sales/invoices" && r.Method == http.MethodGet:
+		after, ok := modifiedAfter(w, r)
+		if !ok {
+			return
+		}
+		list := []*Invoice{}
+		for _, inv := range s.invoices {
+			if t, _ := time.Parse(time.RFC3339Nano, inv.ModifiedAt); t.After(after) {
+				list = append(list, inv)
+			}
+		}
+		sort.Slice(list, func(i, j int) bool { return list[i].ModifiedAt < list[j].ModifiedAt })
+		if top, err := strconv.Atoi(r.URL.Query().Get("$top")); err == nil && top < len(list) {
+			list = list[:top]
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"value": list})
 	case path == "/sales/customers" && r.Method == http.MethodGet:
 		// $filter=modifiedAt gt <time>, $orderby=modifiedAt asc, $top=N.
 		var after time.Time
@@ -226,4 +272,20 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	default:
 		fail(w, http.StatusNotFound, "no such resource")
 	}
+}
+
+// modifiedAfter reads $filter=modifiedAt gt <time>, answering 400 itself
+// for anything else.
+func modifiedAfter(w http.ResponseWriter, r *http.Request) (time.Time, bool) {
+	f := r.URL.Query().Get("$filter")
+	if f == "" {
+		return time.Time{}, true
+	}
+	v, ok := strings.CutPrefix(f, "modifiedAt gt ")
+	t, err := time.Parse(time.RFC3339Nano, strings.Trim(v, "'"))
+	if !ok || err != nil {
+		fail(w, http.StatusBadRequest, "unsupported $filter "+f)
+		return time.Time{}, false
+	}
+	return t, true
 }

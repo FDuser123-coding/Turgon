@@ -45,6 +45,33 @@ spec:
     {{- toYaml . | nindent 4 }}
     {{- end }}
     {{- end }}
+{{- if and .Values.operator.enabled (not .Values.networkPolicy.allowAllEgress) }}
+---
+# The operator watches and writes Kubernetes objects: it reaches the API
+# server, whose address a NetworkPolicy cannot name portably (it is not a
+# pod). Narrow it with networkPolicy.apiServer, e.g. the control plane's
+# CIDR.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "turgon.fullname" . }}-operator-api
+  labels:
+    {{- include "turgon.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "turgon.selector" . | nindent 6 }}
+      app.kubernetes.io/component: operator
+  policyTypes: [Egress]
+  egress:
+    - ports:
+        - { protocol: TCP, port: 443 }
+        - { protocol: TCP, port: 6443 }
+      {{- with .Values.networkPolicy.apiServer }}
+      to:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+{{- end }}
 {{- if .Values.console.enabled }}
 ---
 apiVersion: networking.k8s.io/v1

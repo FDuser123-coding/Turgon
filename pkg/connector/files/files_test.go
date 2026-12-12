@@ -316,3 +316,85 @@ func TestSplitFileIntoParts(t *testing.T) {
 		t.Fatalf("read twice: %+v", none)
 	}
 }
+
+// Two split files modified in the same second: a poll cut short by its
+// limit, then the next one from where it stopped, read every part of both.
+func TestSplitFilesWithTheSameModificationTime(t *testing.T) {
+	root := t.TempDir()
+	_ = os.Mkdir(filepath.Join(root, "in"), 0o755)
+	cfg := config(root)
+	ev := cfg.Events["Payroll.Exported"]
+	ev.Split = 2
+	cfg.Events["Payroll.Exported"] = ev
+	c := New(localStore{root: root}, cfg)
+	var b strings.Builder
+	b.WriteString("conto;descrizione;dare;avere;centro\r\n")
+	for i := 0; i < 5; i++ {
+		b.WriteString("6410;R;1,00;;CDC01\r\n")
+	}
+	at := time.Now().Add(-time.Minute).Truncate(time.Second)
+	for _, n := range []string{"PAGHE_A.csv", "PAGHE_B.csv"} {
+		p := filepath.Join(root, "in", n)
+		if err := os.WriteFile(p, []byte(b.String()), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		os.Chtimes(p, at, at)
+	}
+	ctx := context.Background()
+	var ids []string
+	var pos int64
+	for i := 0; i < 10; i++ {
+		page, err := c.Poll(ctx, "Payroll.Exported", pos, 3)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(page) == 0 {
+			break
+		}
+		for _, e := range page {
+			if e.Position <= pos {
+				t.Fatalf("position went back: %d after %d", e.Position, pos)
+			}
+			ids = append(ids, e.ID)
+			pos = e.Position
+		}
+	}
+	if len(ids) != 6 || !strings.HasPrefix(ids[0], "PAGHE_A") || !strings.HasPrefix(ids[5], "PAGHE_B") {
+		t.Fatalf("read %v", ids)
+	}
+}
+
+// Turning split on or off keeps the place: no file is read again, and new
+// files are still read.
+func TestTurningSplitOnAndOffKeepsThePlace(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "in")
+	_ = os.Mkdir(dir, 0o755)
+	split := config(root)
+	ev := split.Events["Payroll.Exported"]
+	ev.Split = 2
+	split.Events["Payroll.Exported"] = ev
+	ctx := context.Background()
+
+	put(t, dir, "PAGHE_A.csv", []byte(export), 3*time.Minute)
+	got, _ := New(localStore{root: root}, split).Poll(ctx, "Payroll.Exported", 0, 100)
+	cursor := got[len(got)-1].Position
+
+	// Off: A is not read again, B is read.
+	put(t, dir, "PAGHE_B.csv", []byte(export), 2*time.Minute)
+	more, err := New(localStore{root: root}, config(root)).Poll(ctx, "Payroll.Exported", cursor, 100)
+	if err != nil || len(more) != 1 || !strings.HasPrefix(more[0].ID, "PAGHE_B") {
+		t.Fatalf("after turning split off: %v %v", more, err)
+	}
+	// On again: B is not read again, C is.
+	put(t, dir, "PAGHE_C.csv", []byte(export), time.Minute)
+	again, err := New(localStore{root: root}, split).Poll(ctx, "Payroll.Exported", more[0].Position, 100)
+	if err != nil || len(again) == 0 {
+		t.Fatalf("after turning split on: %v %v", again, err)
+	}
+	for _, e := range again {
+		if !strings.HasPrefix(e.ID, "PAGHE_C") {
+			t.Fatalf("read %s again", e.ID)
+		}
+	}
+}

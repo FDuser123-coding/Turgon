@@ -85,6 +85,8 @@ jobs:
           go run ./cmd/turgon verify -c examples s4-customers-to-salesforce
           go run ./cmd/turgon verify -c examples teamsystem-customers-to-dynamics
           go run ./cmd/turgon verify -c examples salesforce-won-deals-to-sage-x3
+          go run ./cmd/turgon verify -c examples salesforce-won-deals-to-m3
+          go run ./cmd/turgon verify -c examples teamsystem-invoices-to-salesforce
           go run ./cmd/turgon compile -c examples eu-distributor-core -o /dev/null
           go run ./cmd/turgon compile -c examples shop-orders-to-erp -o /dev/null
           go run ./cmd/turgon compile -c examples salesforce-won-deals-to-erp -o /dev/null
@@ -184,6 +186,16 @@ jobs:
           helm lint deploy/helm/turgon "${args[@]}"
           helm template turgon deploy/helm/turgon --kube-version 1.31.0 "${args[@]}" > /tmp/rendered.yaml
           grep -q -- '--a2a-stream-limit=1h' /tmp/rendered.yaml
+          # Audit anchors: a CronJob writing to an object store, never to the
+          # cluster, with its staleness alert.
+          helm template turgon deploy/helm/turgon --kube-version 1.31.0 "${args[@]}" --set audit.anchor.enabled=true \
+            --set audit.anchor.out=s3://acme-audit/turgon --set audit.anchor.keySecret=turgon-anchor-key \
+            --set monitoring.rules.enabled=true > /tmp/rendered-anchor.yaml
+          grep -q -- '--out=s3://acme-audit/turgon' /tmp/rendered-anchor.yaml
+          grep -q 'alert: TurgonAuditAnchorStale' /tmp/rendered-anchor.yaml
+          if helm template turgon deploy/helm/turgon --kube-version 1.31.0 "${args[@]}" --set audit.anchor.enabled=true \
+            --set audit.anchor.out=/data/anchors --set audit.anchor.keySecret=k > /tmp/anchor.txt 2>&1; then exit 1; fi
+          grep -q 'audit.anchor.out must be s3' /tmp/anchor.txt
           # Egress is closed by default: the chart's own database is reachable,
           # and a render that lists no egress rules is refused.
           grep -B2 -A6 'port: 5432' /tmp/rendered.yaml | grep -q 'cnpg.io/cluster: turgon-db'
@@ -227,6 +239,7 @@ jobs:
           grep -q 'name: connector-sap-ecc' /tmp/rendered-connectors.yaml
           helm template turgon deploy/helm/turgon -n turgon --kube-version 1.31.0 "${args[@]}" "${sidecar[@]}" --set operator.enabled=true > /tmp/rendered-connectors-operator.yaml
           go run ./cmd/turgon-operator --validate /tmp/rendered-connectors-operator.yaml
+          grep -q 'name: turgon-operator-api' /tmp/rendered-connectors-operator.yaml   # egress closed: the operator still reaches the API
           # The console signing people in itself, instead of behind a proxy.
           helm template turgon deploy/helm/turgon --kube-version 1.31.0 "${args[@]}" --set console.auth.mode=oidc \
             --set console.auth.oidc.issuer=https://login.example.com --set console.auth.oidc.clientID=turgon \
@@ -248,6 +261,10 @@ jobs:
             /tmp/rendered-monitoring.yaml deploy/helm/turgon/ci/rules.yaml
           promtool check rules deploy/helm/turgon/ci/rules.yaml
           promtool test rules deploy/helm/turgon/ci/alerts-test.yaml
+          python3 -c 'import sys, yaml; r = [d for d in yaml.safe_load_all(open(sys.argv[1])) if d and d["kind"] == "PrometheusRule"][0]; yaml.safe_dump({"groups": r["spec"]["groups"]}, open(sys.argv[2], "w"))' \
+            /tmp/rendered-anchor.yaml /tmp/anchor-rules.yaml
+          promtool check rules /tmp/anchor-rules.yaml
+          promtool test rules deploy/helm/turgon/ci/anchor-alerts-test.yaml
           # Continuous backup to object storage, and a cluster restored from it to a point in time.
           backup=(--set database.cloudNativePG.backup.enabled=true --set database.cloudNativePG.backup.destinationPath=s3://turgon-backups/prod
                   --set database.cloudNativePG.backup.credentialsSecret=turgon-backup-s3)
@@ -306,7 +323,7 @@ jobs:
             -schema-location 'https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json' \
             /tmp/rendered.yaml /tmp/rendered-oidc.yaml /tmp/rendered-tls.yaml /tmp/rendered-monitoring.yaml \
             /tmp/rendered-backup.yaml /tmp/rendered-restore.yaml /tmp/rendered-signed.yaml /tmp/rendered-operator.yaml \
-            /tmp/rendered-operator-unsigned.yaml /tmp/rendered-openbao.yaml /tmp/rendered-openbao-operator.yaml /tmp/rendered-aws.yaml /tmp/rendered-azure.yaml /tmp/rendered-gcp.yaml /tmp/rendered-splink.yaml /tmp/rendered-connectors.yaml /tmp/rendered-connectors-operator.yaml deploy/flux/turgon.yaml deploy/kyverno/verify-turgon-images.yaml
+            /tmp/rendered-operator-unsigned.yaml /tmp/rendered-openbao.yaml /tmp/rendered-openbao-operator.yaml /tmp/rendered-aws.yaml /tmp/rendered-azure.yaml /tmp/rendered-gcp.yaml /tmp/rendered-splink.yaml /tmp/rendered-connectors.yaml /tmp/rendered-connectors-operator.yaml /tmp/rendered-anchor.yaml deploy/flux/turgon.yaml deploy/kyverno/verify-turgon-images.yaml
       - name: Lint the Dockerfiles
         run: hadolint Dockerfile deploy/splink/Dockerfile connectors/Dockerfile
 

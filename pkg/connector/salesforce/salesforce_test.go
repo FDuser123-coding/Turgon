@@ -25,6 +25,8 @@ var cfg = Config{
 			Fields: map[string]string{"Name": "name", "BillingCity": "city"}},
 		"restore-account": {SObject: "Account", Action: "restore"},
 		"get-account":     {SObject: "Account", Action: "get", Fields: map[string]string{"Name": "name"}},
+		"upsert-invoice": {SObject: "Invoice__c", Action: "upsert", ExternalIDField: "ERP_Invoice_Number__c", KeyField: "invoiceNumber",
+			Fields: map[string]string{"Account__r.ERP_Customer_Number__c": "customerNumber", "Amount__c": "total", "Status__c": "status"}},
 	},
 }
 
@@ -32,6 +34,7 @@ func newConn(t *testing.T) (*Conn, *sftest.Server) {
 	t.Helper()
 	sf := sftest.New()
 	t.Cleanup(sf.Close)
+	sf.Fields = map[string][]string{"Invoice__c": {"Name", "ERP_Invoice_Number__c", "Account__c", "Amount__c", "Status__c"}}
 	c, err := New(sf.Credentials(), cfg, sf.Client())
 	if err != nil {
 		t.Fatal(err)
@@ -280,5 +283,86 @@ func TestReadMissingRecordIsNotFound(t *testing.T) {
 	c, _ := newConn(t)
 	if _, err := c.Read(context.Background(), "get-account", "001000000000000AAA"); !errors.Is(err, writeguard.ErrNotFound) {
 		t.Fatalf("got %v", err)
+	}
+}
+
+// Two runs upsert the same external ID at once: both read nothing first,
+// but the record exists by the time this one writes. Salesforce answers
+// created false, so this run's undo must not delete the other's record.
+func TestUpsertRacingAnotherCreatorDoesNotClaimTheRecord(t *testing.T) {
+	c, sf := newConn(t)
+	ctx := context.Background()
+	once := false
+	sf.FailPatch = func(sobject, id string, _ map[string]any) (int, string, string) {
+		if !once {
+			once = true
+			sf.Put("Account", "001000000000777AAA", map[string]any{"ERP_Customer_Number__c": "C77", "Name": "Other run"}, time.Now())
+		}
+		return 0, "", ""
+	}
+	out, err := c.Commit(ctx, "upsert-account", "k", json.RawMessage(`{"customerNumber": "C77", "name": "This run", "city": "Roma"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var r UpdateResult
+	json.Unmarshal(out, &r)
+	if r.Created || r.ID != "001000000000777AAA" {
+		t.Fatalf("result %+v", r)
+	}
+	if _, err := c.Commit(ctx, "restore-account", "u", out); err != nil {
+		t.Fatal(err)
+	}
+	if sf.Count("Account") != 1 {
+		t.Fatal("the undo deleted a record another run created")
+	}
+}
+
+// An external ID held by several records (the field not marked unique) is
+// refused, not retried forever.
+func TestUpsertOnANonUniqueExternalIDIsInvalid(t *testing.T) {
+	c, sf := newConn(t)
+	for _, id := range []string{"001000000000001AAA", "001000000000002AAA"} {
+		sf.Put("Account", id, map[string]any{"ERP_Customer_Number__c": "C5", "Name": "Dup"}, time.Now())
+	}
+	_, err := c.Commit(context.Background(), "upsert-account", "k", json.RawMessage(`{"customerNumber": "C5", "name": "X", "city": "Y"}`))
+	if !errors.Is(err, writeguard.ErrInvalid) {
+		t.Fatalf("got %v", err)
+	}
+}
+
+// An invoice upserted with its account set through the account's ERP
+// number: Salesforce links the account; an unknown number is refused.
+func TestUpsertSetsALookupByTheRelatedExternalID(t *testing.T) {
+	c, sf := newConn(t)
+	ctx := context.Background()
+	sf.Put("Account", "001000000000042AAA", map[string]any{"ERP_Customer_Number__c": "C0001", "Name": "Bianchi Srl"}, time.Now())
+	inv := `{"invoiceNumber": "FV2026-0042", "customerNumber": "C0001", "total": 1220.5, "status": "Open"}`
+	out, err := c.Commit(ctx, "upsert-invoice", "k1", json.RawMessage(inv))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var r UpdateResult
+	json.Unmarshal(out, &r)
+	rec := sf.Get("Invoice__c", r.ID)
+	if !r.Created || rec["Account__c"] != "001000000000042AAA" || rec["ERP_Invoice_Number__c"] != "FV2026-0042" || rec["Amount__c"] != 1220.5 {
+		t.Fatalf("invoice %v (%+v)", rec, r)
+	}
+	if err := c.Confirm(ctx, "k1", out); err != nil {
+		t.Fatal(err)
+	}
+	// Paid later: the same record is updated.
+	paid := strings.Replace(inv, `"Open"`, `"Paid"`, 1)
+	again, err := c.Commit(ctx, "upsert-invoice", "k2", json.RawMessage(paid))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var r2 UpdateResult
+	json.Unmarshal(again, &r2)
+	if r2.Created || r2.ID != r.ID || sf.Get("Invoice__c", r.ID)["Status__c"] != "Paid" || r2.Previous["Status__c"] != "Open" {
+		t.Fatalf("paid: %+v", r2)
+	}
+	unknown := strings.Replace(strings.Replace(inv, "C0001", "C9999", 1), "0042", "0043", 1)
+	if _, err := c.Commit(ctx, "upsert-invoice", "k3", json.RawMessage(unknown)); !errors.Is(err, writeguard.ErrInvalid) || !strings.Contains(err.Error(), "not found") {
+		t.Fatalf("unknown account: %v", err)
 	}
 }

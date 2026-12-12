@@ -2019,12 +2019,28 @@ service account (the REST connector's new `oauth2-password` auth; the `.ionapi` 
 saak and sask are the secret) and M3's MI transactions. Customers are added with `CRS610MI/Add`,
 fields sent as query parameters (`bodyFormat: query`); M3 answers a refused transaction with 200
 and an `errorMessage`, which `errorField` turns into a refusal. A retried add finds the customer
-with `GetBasicData`; the undo blocks it (status 90). **Sage X3** (`examples/connections/sage-x3.yaml`)
+with `GetBasicData`; the undo blocks it (status 90), but never a customer it found already
+there. Customer orders take several transactions, which the REST connector's `steps` run in
+order, each able to use what the earlier ones returned (`{{steps.head.ORNO}}`), one call per
+line with `forEach`: `OIS100MI/AddBatchHead` with the write's key as the order's reference,
+`AddBatchLine` for each line, then `Confirm`. A retry finds a confirmed order by its reference
+(`EXPORTMI`); a step that fails leaves an unconfirmed batch order, listed in OIS275. The undo
+deletes the order. `salesforce-won-deals-to-m3` is the won-deal saga with M3. **Sage X3** (`examples/connections/sage-x3.yaml`)
 goes through the SData REST API of a folder: sales orders carry the write's key in their customer
 reference, which a retry finds them by, and are deleted as the undo. `salesforce-won-deals-to-sage-x3`
 is the won-deal saga with X3 as the ERP. Both are written to the systems' public conventions and
-tested against fakes (`rest/m3test`, `rest/x3test`): the URLs, transactions and field names are
-to be checked against your tenant or folder.
+tested against fakes (`rest/m3test`, `rest/x3test`, and `bin/fakem3` for demos): the URLs,
+transactions and field names are to be checked against your tenant or folder. Measured live with
+the worker, Temporal and Postgres: a won deal became M3 customer order 1000000002 after approval,
+and its number was written back to the opportunity.
+
+**ERP invoices to the CRM.** `teamsystem-invoices-to-salesforce` polls TeamSystem's posted sales
+invoices by their last change (`Invoice.Changed`) and upserts each as a Salesforce `Invoice__c`
+record by its number (`ERP_Invoice_Number__c`), linked to the customer's account through the
+account's ERP number (`Account__r.ERP_Customer_Number__c`: Salesforce finds the account; an
+unknown number is refused). Salesforce cannot address an external ID containing "/", so
+`FV2026/0042` is matched as `FV2026-0042` and kept as printed in `Name`. Live: the invoice was
+created on the account, and paying it in TeamSystem updated the same record to Paid.
 
 **Zucchetti** publishes no public REST API for HR or payroll, so Turgon reads what HR Infinity
 installations allow: a read-only view over its database for hires (`zucchetti-hr`, through
@@ -2572,8 +2588,11 @@ the console signs people in with the customer's identity provider, in one of two
   With `--database-url`, sessions can be revoked on every replica: signing out (a POST, so a
   link on another site cannot do it) revokes the session, so a copied cookie stops working, and
   `turgon console revoke-sessions --user U --by ME` signs a user out everywhere, recorded in the
-  audit log. Do that after removing someone from a group: roles are read at sign-in. Sessions
-  started before this version carry no ID, so after the upgrade everyone signs in once more.
+  audit log. `--user` is the ID the console shows (the ID token's email, else
+  `preferred_username`, else its subject); the command warns when the audit log has never seen
+  it. A user's revocation is kept for good and dated by the database's clock. Do that after
+  removing someone from a group: roles are read at sign-in. Sessions started before this
+  version carry no ID, so after the upgrade everyone signs in once more.
   Register `<--url>/auth/callback` as the app's redirect URI. A page opened without a session,
   such as a link from a notification, goes through sign-in and comes back to that page.
 - **`--auth proxy`**: behind an authenticating reverse proxy such as oauth2-proxy, trusting
@@ -2907,7 +2926,8 @@ helm install turgon deploy/helm/turgon -n integrations \
 helm test turgon -n integrations                        # runs `turgon check` for every spec
 ```
 
-Egress is closed by default: Turgon's pods reach DNS, the chart's own database and Splink, and
+Egress is closed by default: Turgon's pods reach DNS, the chart's own database and Splink (the
+operator also the Kubernetes API, narrowed by `networkPolicy.apiServer`), and
 what `networkPolicy.egressRules` lists, and the chart refuses to render until it lists
 something. List Temporal and every connected system (`egress.yaml` above), or set
 `networkPolicy.allowAllEgress=true`:
@@ -3086,12 +3106,14 @@ map and resolve steps never quote a record (what they would quote is in the encr
 
 **Large payloads stay out of Temporal.** Temporal refuses payloads over a few MiB, and a large
 event (a payroll export, a big webhook) would otherwise fail its run. Any payload over 256 KiB
-is stored in Turgon's database (`turgon_payloads`, after encryption when it is on, addressed by
-its SHA-256) and only that reference goes through Temporal; reading it back checks the hash.
+is stored in Turgon's database (`turgon_payloads`, encrypted when payload encryption is on) under
+the SHA-256 of its content, so the same payload encoded again is stored once; only that
+reference, itself encrypted, goes through Temporal, and reading it back checks the hash. These
+database calls run in workflow code, so Temporal's deadlock detector is paused around them.
 Workers, the console and the MCP servers need `--database-url` to read them. The worker prunes
 payloads no run has read for `--payload-retention` (60 days; keep it longer than Temporal's
-history retention). Measured live: a 40,000-line payroll export (4 MB as an event) ran as one
-run, approved and posted as a 40,001-line journal entry.
+history retention). Measured live with encryption on: a 40,000-line payroll export (4 MB as an
+event) ran as one run, approved and posted as a 40,001-line journal entry.
 
 Connect to Temporal over TLS with `--temporal-tls`, a CA with `--temporal-ca`, mutual TLS with
 `--temporal-cert` and `--temporal-key`, and to Temporal Cloud with `TURGON_TEMPORAL_API_KEY`
@@ -3224,7 +3246,16 @@ database: `turgon audit anchor --key anchor.key --out anchors.jsonl` signs the l
 Ed25519 key (`turgon keygen`) and appends it to the file. Run it on a schedule from a place the
 database's administrators cannot write, and keep the file there (a WORM bucket, another system,
 the SIEM). Then `turgon audit verify --anchors anchors.jsonl --public-key anchor.pub` also fails
-when the log was cut short or rewritten after any anchor. Giving `turgon_audit` another owner
+when the log was cut short or rewritten after any anchor.
+
+`--out` and `--anchors` also take `s3://bucket/prefix`: each anchor is then its own object in an
+S3-compatible bucket (AWS S3; MinIO or Google Cloud Storage through `AWS_ENDPOINT_URL_S3`). With
+the bucket's Object Lock in compliance mode, no one can remove an anchor during its retention,
+not even with the key or the cluster. In the chart, `audit.anchor` runs it as a CronJob (every
+30 minutes by default), with the key from a Secret and the bucket's credentials from `envFrom`
+or a service account bound to a cloud identity; it refuses an `out` that is not a bucket. With
+`monitoring.rules`, `TurgonAuditAnchorStale` fires when no anchor job succeeded for two hours
+(from kube-state-metrics). Giving `turgon_audit` another owner
 than the role Turgon connects as stops that role from switching off the append-only triggers;
 the SQL is in `docs/security/threat-model.md`.
 
@@ -3633,5 +3664,6 @@ written to its Web API's conventions, whose journal entry paths are to be checke
 installation; Zucchetti is reached through a view and an export file whose names and columns
 each installation sets. The `sql` connector has not run against SQL Server or Oracle, only
 MariaDB and PostgreSQL. Infor M3 and Sage X3 are tested against fakes written to their public
-conventions, not yet against a tenant or a folder; M3's sales orders (OIS100MI, several
-transactions per order) are not covered.
+conventions, not yet against a tenant or a folder; M3's order deletion (`DltHead`) in particular
+is to be checked. A Salesforce upsert whose response is lost and is retried records the record
+as updated rather than created, so its undo puts values back instead of deleting it.

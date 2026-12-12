@@ -245,6 +245,12 @@ type Operation struct {
 	// that can neither upsert by an external ID nor take an idempotency
 	// key (Business Central): the create is sent only when it lists none.
 	Existing *Existing `json:"existing,omitempty"`
+	// Steps make the write several calls in order (see Step); the result
+	// is {"steps": {<name>: <result>}} plus Output.
+	Steps []Step `json:"steps,omitempty"`
+	// Output adds named values to a multi-call write's result, from the
+	// steps' results (steps.confirm.ORNO), for its undo's path.
+	Output map[string]string `json:"output,omitempty"`
 	// WithParams returns the result as {"request", "params", "response"}:
 	// the path params beside the API's answer, for an undo whose path needs
 	// both (a note's order and its own ID: /orders/{{params.orderId}}/
@@ -261,6 +267,25 @@ type Existing struct {
 	Params map[string]string `json:"params,omitempty"`
 	// Items is the dotted path of the list in the response (value for OData).
 	Items string `json:"items"`
+	// Output names values of the record found, as the write's own result
+	// names them (Operation.Output), so its undo reads either alike.
+	Output map[string]string `json:"output,omitempty"`
+}
+
+// preexistingKey marks a write's result whose record was found, by a
+// business key, rather than made by the write.
+const preexistingKey = "turgonPreexisting"
+
+func (e *Existing) usesKey() bool {
+	if strings.Contains(e.Path, "idempotencyKey") {
+		return true
+	}
+	for _, v := range e.Params {
+		if strings.Contains(v, "idempotencyKey") {
+			return true
+		}
+	}
+	return false
 }
 
 // Capture locates the record an update changes.
@@ -407,6 +432,9 @@ func (c Config) validate() error {
 		}
 	}
 	for name, op := range c.Operations {
+		if err := op.validateSteps(name); err != nil {
+			return err
+		}
 		if !strings.HasPrefix(op.Path, "/") {
 			return fmt.Errorf("operation %s: path must start with /", name)
 		}
@@ -673,7 +701,13 @@ func (c *Conn) doH(ctx context.Context, method, path string, query url.Values, h
 		}
 		resp, err := c.http.Do(req)
 		if err != nil {
-			return nil, fmt.Errorf("%s %s: %w", method, path, err) // transient: retried
+			// The URL's query can carry record values (bodyFormat query):
+			// keep it out of errors, which reach logs and Temporal.
+			var ue *url.Error
+			if errors.As(err, &ue) {
+				ue.URL = withoutQuery(ue.URL)
+			}
+			return nil, fmt.Errorf("%s %s: %w", method, withoutQuery(path), err) // transient: retried
 		}
 		data, _ := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
 		resp.Body.Close()
@@ -1373,6 +1407,13 @@ func nest(flat map[string]any) map[string]any {
 // formBody marks a body to be sent form-encoded.
 type formBody struct{ v any }
 
+func withoutQuery(u string) string {
+	if i := strings.IndexByte(u, '?'); i >= 0 {
+		return u[:i] + "?…"
+	}
+	return u
+}
+
 // queryBody marks values to be sent as query parameters, with no body.
 type queryBody map[string]any
 
@@ -1383,7 +1424,10 @@ func (q queryBody) values() (url.Values, error) {
 		case nil:
 		case string:
 			out.Set(k, x)
-		case bool, float64, json.Number:
+		case float64:
+			// 1000000, not 1e+06.
+			out.Set(k, strconv.FormatFloat(x, 'f', -1, 64))
+		case bool, json.Number:
 			out.Set(k, fmt.Sprint(x))
 		default:
 			return nil, fmt.Errorf("%w: query parameter %s must be a single value, got %T", writeguard.ErrInvalid, k, v)
@@ -1455,6 +1499,9 @@ func (c *Conn) Simulate(ctx context.Context, name string, payload json.RawMessag
 		if err != nil {
 			return nil, err
 		}
+		if len(op.Steps) > 0 {
+			return op.previewSteps(doc)
+		}
 		vals, err := op.values(doc)
 		if err != nil {
 			return nil, err
@@ -1509,6 +1556,11 @@ func (c *Conn) Commit(ctx context.Context, name, key string, payload json.RawMes
 	if err != nil {
 		return nil, err
 	}
+	if doc[preexistingKey] == true {
+		// An undo given the result of a write that found its record
+		// already there: there is nothing of this run's to undo.
+		return json.Marshal(map[string]any{"skipped": "the record existed before the write; it is left as it is"})
+	}
 	vars, body := doc, any(nil)
 	var vals, captured map[string]any
 	switch {
@@ -1560,14 +1612,31 @@ func (c *Conn) Commit(ctx context.Context, name, key string, payload json.RawMes
 			return nil, err
 		}
 		if found != nil {
+			for name, ref := range op.Existing.Output {
+				found[name] = lookup(found, ref)
+			}
 			found["existing"] = true
+			// Found by a business key (a customer number), not by this
+			// write's own key: the record may well predate the write, so
+			// its undo must leave it alone.
+			preexisting := op.KeyField == "" && !op.Existing.usesKey()
 			if op.WithParams {
 				// The same shape as a fresh write's result, so its undo
 				// finds the params either way.
-				return json.Marshal(map[string]any{"request": op.Method + " " + path, "params": params, "response": found, "existing": true})
+				res := map[string]any{"request": op.Method + " " + path, "params": params, "response": found, "existing": true}
+				if preexisting {
+					res[preexistingKey] = true
+				}
+				return json.Marshal(res)
+			}
+			if preexisting {
+				found[preexistingKey] = true
 			}
 			return json.Marshal(found)
 		}
+	}
+	if len(op.Steps) > 0 {
+		return c.commitSteps(ctx, op, doc, key)
 	}
 	header := headerOf(op.Headers)
 	if op.IdempotencyHeader != "" && key != "" {

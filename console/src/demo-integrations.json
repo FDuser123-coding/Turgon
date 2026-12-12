@@ -248,10 +248,14 @@
       "description": "Infor M3, through the ION API and MI transactions (paths to verify against your tenant).",
       "connector": "rest",
       "product": "HTTP JSON APIs",
-      "role": "unused",
+      "role": "target",
       "events": [],
-      "operations": [],
-      "flows": []
+      "operations": [
+        "create-sales-order"
+      ],
+      "flows": [
+        "salesforce-won-deals-to-m3"
+      ]
     },
     {
       "name": "legacy-erp",
@@ -490,14 +494,17 @@
       ],
       "operations": [
         "update-opportunity",
-        "upsert-customer"
+        "upsert-customer",
+        "upsert-invoice"
       ],
       "flows": [
         "s4-customers-to-salesforce",
         "salesforce-won-deals-to-ecc",
         "salesforce-won-deals-to-erp",
         "salesforce-won-deals-to-erp-cdc",
-        "salesforce-won-deals-to-sage-x3"
+        "salesforce-won-deals-to-m3",
+        "salesforce-won-deals-to-sage-x3",
+        "teamsystem-invoices-to-salesforce"
       ]
     },
     {
@@ -654,6 +661,11 @@
           "name": "Customer.Changed",
           "entity": "Customer",
           "delivery": "polling"
+        },
+        {
+          "name": "Invoice.Changed",
+          "entity": "Invoice",
+          "delivery": "polling"
         }
       ],
       "operations": [
@@ -661,6 +673,7 @@
       ],
       "flows": [
         "teamsystem-customers-to-dynamics",
+        "teamsystem-invoices-to-salesforce",
         "zucchetti-payroll-to-teamsystem-journal"
       ]
     },
@@ -2556,6 +2569,71 @@
       "slo": "p95 5s"
     },
     {
+      "name": "salesforce-won-deals-to-m3",
+      "version": "1.0.0",
+      "description": "An opportunity won in Salesforce becomes an Infor M3 customer order; the M3 number is written back, and the order is deleted if that fails.",
+      "level": "L1",
+      "deployable": true,
+      "trigger": {
+        "system": "salesforce-prod",
+        "event": "Opportunity.ClosedWon",
+        "delivery": "polling"
+      },
+      "steps": [
+        {
+          "kind": "map",
+          "mapping": "sf-opportunity-to-order@3.0.0",
+          "from": "salesforce.Opportunity",
+          "to": "model.SalesOrder",
+          "fields": 6
+        },
+        {
+          "kind": "resolve",
+          "entity": "model.Customer",
+          "strategy": "exact"
+        },
+        {
+          "kind": "map",
+          "mapping": "sales-order-to-m3-order@1.0.0",
+          "from": "model.SalesOrder",
+          "to": "model.SalesOrder",
+          "fields": 4
+        },
+        {
+          "kind": "write",
+          "entity": "SalesOrder",
+          "system": "infor-m3",
+          "operation": "create-sales-order",
+          "risk": "high",
+          "approval": "policy",
+          "simulation": "preview",
+          "compensation": "delete-sales-order"
+        },
+        {
+          "kind": "map",
+          "mapping": "m3-order-to-opportunity-link@1.0.0",
+          "from": "model.SalesOrder",
+          "to": "model.Opportunity",
+          "fields": 2
+        },
+        {
+          "kind": "write",
+          "entity": "Opportunity",
+          "system": "salesforce-prod",
+          "operation": "update-opportunity",
+          "risk": "low",
+          "approval": "policy",
+          "simulation": "preview",
+          "compensation": "restore-opportunity"
+        }
+      ],
+      "targets": [
+        "infor-m3",
+        "salesforce-prod"
+      ],
+      "slo": "p95 5s"
+    },
+    {
       "name": "salesforce-won-deals-to-sage-x3",
       "version": "1.0.0",
       "description": "An opportunity won in Salesforce becomes a Sage X3 sales order; the X3 number is written back, and the order is deleted if that fails.",
@@ -3887,6 +3965,41 @@
       ],
       "targets": [
         "dynamics-crm"
+      ],
+      "slo": "p95 10s"
+    },
+    {
+      "name": "teamsystem-invoices-to-salesforce",
+      "version": "1.0.0",
+      "description": "A sales invoice posted or paid in TeamSystem Enterprise becomes, or updates, its Invoice__c record on the customer's Salesforce account.",
+      "level": "L1",
+      "deployable": true,
+      "trigger": {
+        "system": "teamsystem-enterprise",
+        "event": "Invoice.Changed",
+        "delivery": "polling"
+      },
+      "steps": [
+        {
+          "kind": "map",
+          "mapping": "teamsystem-invoice-to-sf-invoice@1.0.0",
+          "from": "teamsystem-enterprise.Invoice",
+          "to": "model.Invoice",
+          "fields": 8
+        },
+        {
+          "kind": "write",
+          "entity": "Invoice",
+          "system": "salesforce-prod",
+          "operation": "upsert-invoice",
+          "risk": "low",
+          "approval": "policy",
+          "simulation": "preview",
+          "compensation": "restore-invoice"
+        }
+      ],
+      "targets": [
+        "salesforce-prod"
       ],
       "slo": "p95 10s"
     },

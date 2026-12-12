@@ -259,20 +259,26 @@ there as well. Recorded in the shared audit log.`,
 			if err := pgstore.Migrate(cmd.Context(), pool); err != nil {
 				return err
 			}
-			now := time.Now()
 			// Audited first: a revocation nobody can trace is not allowed.
-			if _, err := pgstore.NewAuditLog(pool).Record(by, "console.sessions.revoked", map[string]any{"user": user, "before": now.UTC()}); err != nil {
+			if _, err := pgstore.NewAuditLog(pool).Record(by, "console.sessions.revoked", map[string]any{"user": user}); err != nil {
 				return err
 			}
-			if err := pgstore.New(pool).RevokeUserSessions(cmd.Context(), user, now); err != nil {
+			at, err := pgstore.New(pool).RevokeUserSessions(cmd.Context(), user)
+			if err != nil {
 				return err
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "revoked the console sessions of %s signed in before %s\n", user, now.UTC().Format(time.RFC3339))
+			fmt.Fprintf(cmd.OutOrStdout(), "revoked the console sessions of %s signed in before %s\n", user, at.UTC().Format(time.RFC3339))
+			// The revocation matches the ID the console knows the user by:
+			// a name it has never recorded is likely the wrong one.
+			var seen bool
+			if err := pool.QueryRow(cmd.Context(), `SELECT EXISTS (SELECT 1 FROM turgon_audit WHERE lower(actor) = lower($1))`, user).Scan(&seen); err == nil && !seen {
+				fmt.Fprintf(cmd.ErrOrStderr(), "note: the audit log has no action by %q. The revocation matches the ID the console shows for a user (the ID token's email, else preferred_username, else its subject); check it is that.\n", user)
+			}
 			return nil
 		},
 	}
 	c.Flags().StringVar(&dbURL, "database-url", os.Getenv("TURGON_DATABASE_URL"), "Postgres URL of Turgon's state")
-	c.Flags().StringVar(&user, "user", "", "the user, as the console shows them (their email)")
+	c.Flags().StringVar(&user, "user", "", "the user's ID as the console shows it: the ID token's email, else preferred_username, else its subject")
 	c.Flags().StringVar(&by, "by", "", "who is revoking, for the audit log")
 	return c
 }

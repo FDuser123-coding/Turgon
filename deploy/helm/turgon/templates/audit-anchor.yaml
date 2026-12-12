@@ -1,0 +1,73 @@
+{{- with .Values.audit.anchor }}
+{{- if .enabled }}
+{{- if not (hasPrefix "s3://" (required "audit.anchor.out is required: s3://bucket/prefix of a bucket with Object Lock" .out)) }}
+{{- fail "audit.anchor.out must be s3://bucket/prefix: anchors kept in the cluster protect nothing from someone who controls it" }}
+{{- end }}
+# Signs the shared audit log's head on a schedule and writes the signature
+# to an object store outside the cluster (turgon audit anchor). With the
+# bucket in Object Lock compliance mode, past anchors cannot be removed even
+# by someone holding the key or the cluster: `turgon audit verify --anchors`
+# then catches a log rewritten or cut short after any of them.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ include "turgon.fullname" $ }}-audit-anchor
+  labels:
+    {{- include "turgon.labels" $ | nindent 4 }}
+    app.kubernetes.io/component: audit-anchor
+spec:
+  schedule: {{ .schedule | quote }}
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      activeDeadlineSeconds: 600
+      template:
+        metadata:
+          labels:
+            {{- include "turgon.selector" $ | nindent 12 }}
+            app.kubernetes.io/component: audit-anchor
+        spec:
+          {{- include "turgon.podSettings" $ | nindent 10 }}
+          {{- with .serviceAccountName }}
+          serviceAccountName: {{ . }}
+          {{- end }}
+          restartPolicy: Never
+          containers:
+            - name: anchor
+              image: {{ include "turgon.image" $ }}
+              imagePullPolicy: {{ $.Values.image.pullPolicy }}
+              args: [audit, anchor, --key=/etc/turgon/anchor/anchor.key, --out={{ .out }}]
+              env:
+                - name: TURGON_DATABASE_URL
+                  valueFrom:
+                    secretKeyRef:
+                      name: {{ include "turgon.databaseSecret" $ }}
+                      key: {{ include "turgon.databaseKey" $ }}
+                {{- with .env }}
+                {{- toYaml . | nindent 16 }}
+                {{- end }}
+              {{- with .envFrom }}
+              envFrom:
+                {{- toYaml . | nindent 16 }}
+              {{- end }}
+              securityContext:
+                {{- toYaml $.Values.securityContext | nindent 16 }}
+              resources:
+                requests: { cpu: 10m, memory: 32Mi }
+                limits: { memory: 128Mi }
+              volumeMounts:
+                - { name: key, mountPath: /etc/turgon/anchor, readOnly: true }
+                - { name: tmp, mountPath: /tmp }
+          volumes:
+            - name: key
+              secret:
+                secretName: {{ required "audit.anchor.keySecret is required: a Secret whose anchor.key is the Ed25519 private key (turgon keygen)" .keySecret }}
+                items: [{ key: anchor.key, path: anchor.key }]
+                defaultMode: 0400
+            - name: tmp
+              emptyDir: { sizeLimit: 16Mi }
+{{- end }}
+{{- end }}

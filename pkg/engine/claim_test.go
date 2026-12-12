@@ -52,7 +52,9 @@ func TestClaimCheck(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !IsClaimed(p) || p.Size() > 200 || store.puts != 1 {
+	// What goes into the history is the encrypted reference: small, and
+	// naming nothing.
+	if p.Size() > 400 || store.puts != 1 || strings.Contains(string(p.Data), "sha256:") {
 		t.Fatalf("a 1 MiB payload stayed inline: %d bytes, %d stored", p.Size(), store.puts)
 	}
 	for _, d := range store.data {
@@ -64,31 +66,45 @@ func TestClaimCheck(t *testing.T) {
 	if err := dc.FromPayload(p, &back); err != nil || back["rows"] != big["rows"] {
 		t.Fatalf("round trip: %v", err)
 	}
-	// Encrypted, each store is a new ciphertext; unencrypted, the same
-	// payload is stored once, under the same key.
+	// Encoded again (a replayed workflow task), the same payload is stored
+	// under the same key, encrypted or not.
+	if _, err := dc.ToPayload(big); err != nil || len(store.data) != 1 {
+		t.Fatalf("stored %d copies", len(store.data))
+	}
 	plain := ClaimCodec{Store: store}
 	raw, _ := converter.GetDefaultDataConverter().ToPayload(big)
 	a1, _ := plain.Encode([]*commonpb.Payload{raw})
 	a2, _ := plain.Encode([]*commonpb.Payload{raw})
-	if string(a1[0].Data) != string(a2[0].Data) {
+	if !IsClaimed(a1[0]) || string(a1[0].Data) != string(a2[0].Data) {
 		t.Fatal("not content-addressed")
 	}
 
 	small, _ := dc.ToPayload(map[string]any{"a": 1})
-	if IsClaimed(small) {
-		t.Fatal("a small payload left Temporal")
+	if store.puts != 4 || small.Size() > 400 {
+		t.Fatalf("a small payload left Temporal: %d stores", store.puts)
 	}
 
+	// A changed stored payload is refused: encrypted, it no longer decrypts;
+	// plain, it no longer matches its hash.
 	for k := range store.data {
 		store.data[k][len(store.data[k])-1] ^= 1
 	}
-	if err := dc.FromPayload(p, &back); err == nil || !strings.Contains(err.Error(), "does not match its hash") {
+	if err := dc.FromPayload(p, &back); err == nil {
+		t.Fatal("a changed encrypted payload was read")
+	}
+	plainStore := &memPayloads{data: map[string][]byte{}}
+	plain = ClaimCodec{Store: plainStore}
+	ref, _ := plain.Encode([]*commonpb.Payload{raw})
+	for k := range plainStore.data {
+		plainStore.data[k][len(plainStore.data[k])-1] ^= 1
+	}
+	if _, err := plain.Decode(ref); err == nil || !strings.Contains(err.Error(), "does not match its hash") {
 		t.Fatalf("a changed payload was read: %v", err)
 	}
 
 	// Without the store a command says what it needs.
 	codec := ClaimCodec{}
-	if _, err := codec.Decode([]*commonpb.Payload{p}); err == nil || !strings.Contains(err.Error(), "--database-url") {
+	if _, err := codec.Decode(ref); err == nil || !strings.Contains(err.Error(), "--database-url") {
 		t.Fatalf("%v", err)
 	}
 	var _ converter.PayloadCodec = codec

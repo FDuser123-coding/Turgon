@@ -26,19 +26,21 @@ func TestConsoleSessionRevocation(t *testing.T) {
 
 	// Revoking a user's sessions catches those issued before, whatever the
 	// case of the address, and leaves later sign-ins alone.
-	if err := s.RevokeUserSessions(ctx, "Olga@Acme.it", t0.Add(time.Minute)); err != nil {
-		t.Fatal(err)
+	at, err := s.RevokeUserSessions(ctx, "Olga@Acme.it")
+	if err != nil || at.Before(t0.Add(-time.Minute)) {
+		t.Fatalf("revoked at %v: %v", at, err)
 	}
 	check("s2", "olga@acme.it", t0, true)
-	check("s3", "olga@acme.it", t0.Add(2*time.Minute), false)
+	check("s3", "olga@acme.it", at.Add(2*time.Second), false)
 	check("s4", "ivan@acme.it", t0, false)
-	// A later revocation never moves the moment back.
-	if err := s.RevokeUserSessions(ctx, "olga@acme.it", t0); err != nil {
-		t.Fatal(err)
+	// A second revocation never moves the moment back.
+	again, _ := s.RevokeUserSessions(ctx, "olga@acme.it")
+	if again.Before(at) {
+		t.Fatalf("moved back: %v before %v", again, at)
 	}
-	check("s2b", "olga@acme.it", t0.Add(30*time.Second), true)
 
-	if n, err := s.PruneRevocations(ctx, t0.Add(2*time.Hour)); err != nil || n != 1 {
+	// Pruned long after: the session's row goes, the user's stays.
+	if n, err := s.PruneRevocations(ctx, t0.Add(365*24*time.Hour)); err != nil || n != 1 {
 		t.Fatalf("prune: %d %v", n, err)
 	}
 	check("s1", "ivan@acme.it", t0, false) // expired anyway, so forgotten

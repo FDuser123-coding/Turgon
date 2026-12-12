@@ -16,10 +16,6 @@ CREATE TABLE IF NOT EXISTS turgon_console_revocations (
 );
 `
 
-// userRevocationKeep is how long a user's revocation is kept: longer than
-// any console session lasts.
-const userRevocationKeep = 30 * 24 * time.Hour
-
 // RevokeSession revokes one console session until it would have expired.
 func (s *Store) RevokeSession(ctx context.Context, id string, until time.Time) error {
 	_, err := s.pool.Exec(ctx, `INSERT INTO turgon_console_revocations (kind, key, at, until)
@@ -27,14 +23,17 @@ func (s *Store) RevokeSession(ctx context.Context, id string, until time.Time) e
 	return err
 }
 
-// RevokeUserSessions revokes every console session of user issued before
-// the given moment, e.g. when someone leaves or their laptop is lost.
-func (s *Store) RevokeUserSessions(ctx context.Context, user string, before time.Time) error {
-	_, err := s.pool.Exec(ctx, `INSERT INTO turgon_console_revocations (kind, key, at, until)
-		VALUES ('user', $1, $2, $3)
-		ON CONFLICT (kind, key) DO UPDATE SET at = GREATEST(turgon_console_revocations.at, EXCLUDED.at), until = EXCLUDED.until`,
-		strings.ToLower(user), before, before.Add(userRevocationKeep))
-	return err
+// RevokeUserSessions revokes every console session of user issued until
+// now, by the database's clock, e.g. when someone leaves or their laptop is
+// lost. It returns that moment. A user's revocation is kept for good (one
+// row per user), so it holds however long sessions last.
+func (s *Store) RevokeUserSessions(ctx context.Context, user string) (time.Time, error) {
+	var at time.Time
+	err := s.pool.QueryRow(ctx, `INSERT INTO turgon_console_revocations (kind, key, at, until)
+		VALUES ('user', $1, now(), 'infinity')
+		ON CONFLICT (kind, key) DO UPDATE SET at = GREATEST(turgon_console_revocations.at, EXCLUDED.at), until = 'infinity'
+		RETURNING at`, strings.ToLower(user)).Scan(&at)
+	return at, err
 }
 
 // SessionRevoked reports whether a console session was revoked.
@@ -47,7 +46,8 @@ func (s *Store) SessionRevoked(ctx context.Context, id, user string, issued time
 	return revoked, err
 }
 
-// PruneRevocations drops revocations of sessions that have expired anyway.
+// PruneRevocations drops revocations of single sessions that have expired
+// anyway; users' revocations stay.
 func (s *Store) PruneRevocations(ctx context.Context, now time.Time) (int64, error) {
 	tag, err := s.pool.Exec(ctx, `DELETE FROM turgon_console_revocations WHERE until < $1`, now)
 	return tag.RowsAffected(), err

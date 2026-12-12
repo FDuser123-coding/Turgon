@@ -1,0 +1,21 @@
+# A TeamSystem Enterprise sales invoice, as Salesforce's Invoice__c record.
+# Salesforce cannot take a "/" in an external ID it is addressed by, so
+# FV2026/0042 is matched as FV2026-0042 (the number as printed stays in
+# Name).
+apiVersion: turgon.dev/v1alpha1
+kind: Mapping
+metadata:
+  name: teamsystem-invoice-to-sf-invoice
+  version: 1.0.0
+spec:
+  from: teamsystem-enterprise.Invoice
+  to: model.Invoice
+  fields:
+    - { target: invoiceNumber,  expression: "$replace(number, '/', '-')", origin: human, confidence: 1.0 }
+    - { target: name,           expression: "number",          origin: human, confidence: 1.0 }
+    - { target: customerNumber, expression: "customerCode",    origin: human, confidence: 1.0 }
+    - { target: invoiceDate,    expression: "date",            origin: human, confidence: 1.0 }
+    - { target: dueDate,        expression: "dueDate",         origin: human, confidence: 1.0 }
+    - { target: total,          expression: "$number(total)",  origin: human, confidence: 1.0 }
+    - { target: currency,       expression: "currency",        origin: human, confidence: 1.0 }
+    - { target: status,         expression: "status = 'paid' ? 'Paid' : 'Open'", origin: human, confidence: 1.0 }
