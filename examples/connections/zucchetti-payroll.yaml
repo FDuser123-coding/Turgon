@@ -1,0 +1,40 @@
+# Payroll on Zucchetti (HR Infinity / Paghe), through the accounting export
+# it writes to an SFTP folder after each payroll run: one CSV file per run,
+# ";"-separated and in Windows-1252, one row per account with debit (dare)
+# and credit (avere) in Italian number format (125000,50). The file's name
+# and columns follow the export your Zucchetti partner set up: adjust
+# pattern and columns to it. Zucchetti publishes no public REST API for
+# payroll; this export is how payroll reaches accounting.
+apiVersion: turgon.dev/v1alpha1
+kind: Connection
+metadata:
+  name: zucchetti-payroll
+  description: "Zucchetti payroll: the accounting export of each payroll run, over SFTP."
+spec:
+  connector: files@^1
+  secretRef: openbao://zucchetti-payroll/sftp
+  entities: [PayrollExport]
+  events:
+    - { name: Payroll.Exported, entity: PayrollExport, interface: file-poll }
+  form:
+    title: Zucchetti payroll (accounting export)
+    group: hr
+    fields:
+      - { path: location, label: SFTP folder, hint: "sftp://host/folder where Zucchetti writes the accounting export" }
+      - { path: user, label: SFTP user }
+      - { path: hostKey, label: Server key, hint: "The server's public key, from your IT (ssh-keyscan): ssh-ed25519 AAAA…" }
+    secretLabel: Password or private key of the SFTP user
+    grants: ["Read the payroll accounting export files", "Never move, change or delete them"]
+  config:
+    location: sftp://paghe.acme.it/export
+    user: turgon
+    hostKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f"
+    settle: 2m
+    events:
+      Payroll.Exported:
+        dir: contabile
+        pattern: "PAGHE_*.csv"
+        delimiter: ";"
+        encoding: windows-1252
+        header: true
+        columns: [conto, descrizione, dare, avere, centro]

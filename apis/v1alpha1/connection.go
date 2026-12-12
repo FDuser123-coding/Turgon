@@ -47,8 +47,8 @@ type ConnectionSpec struct {
 type ConnectionForm struct {
 	// Title is the system's name as people know it, e.g. "SAP Business One".
 	Title string `json:"title,omitempty"`
-	// Group sorts the system in the console's gallery: erp, store, crm,
-	// legacy or other.
+	// Group sorts the system in the console's gallery: erp, crm, hr, data
+	// (databases and file exchange), legacy, store or other.
 	Group string `json:"group,omitempty"`
 	// Fields are settings in spec.config, by dotted path. A field whose
 	// value is an address carries the settings derived from it along: each
@@ -82,7 +82,7 @@ type FormField struct {
 var formPathRE = regexp.MustCompile(`^[A-Za-z_$][A-Za-z0-9_$-]*(\.[A-Za-z_$][A-Za-z0-9_$-]*)*$`)
 
 // FormGroups are the gallery's groups.
-var FormGroups = []string{"erp", "store", "crm", "legacy", "other"}
+var FormGroups = []string{"erp", "crm", "hr", "data", "legacy", "store", "other"}
 
 func (f *ConnectionForm) validate(config json.RawMessage, es *FieldErrors) {
 	if f.Group != "" && !oneOf(f.Group, FormGroups...) {

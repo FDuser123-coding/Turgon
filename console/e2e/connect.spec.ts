@@ -4,7 +4,9 @@ test("a person connects Business One without YAML: sign in, check, pick flows, r
   void errors;
   await page.goto("/connect");
   await expect(page.getByRole("heading", { name: "Connect a system" })).toBeVisible();
-  await expect(page.locator(".cx-tile.soon")).toContainText(["TeamSystem", "Zucchetti"]);
+  await expect(page.locator(".cx-group h3")).toContainText(["ERP and accounting", "CRM", "HR and payroll", "Databases and files"]);
+  await expect(page.getByRole("button", { name: /TeamSystem Enterprise/ })).toBeVisible();
+  await expect(page.getByRole("button", { name: /Zucchetti HR Infinity/ })).toBeVisible();
   await fits(page);
   await page.getByLabel("Search systems").fill("business one");
   await page.getByRole("button", { name: /SAP Business One/ }).click();
@@ -26,7 +28,7 @@ test("a person connects Business One without YAML: sign in, check, pick flows, r
   await expect(page.getByRole("heading", { name: "Business One – Milano is connected" })).toBeVisible();
   await page.getByRole("button", { name: "Choose what to sync" }).click();
 
-  await expect(page.getByText("The secret is in the vault at openbao://business-one-milano/secret")).toBeVisible();
+  await expect(page.getByText("The secret is in the vault at openbao://turgon-console/business-one-milano/secret")).toBeVisible();
   await expect(page.getByRole("button", { name: "Review the fields" })).toBeDisabled();
   await page.locator(".cx-flows .cx-switch").first().check();
   await expect(page.locator(".cx-guard .cx-switch")).toBeChecked();

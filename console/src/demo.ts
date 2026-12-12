@@ -418,7 +418,7 @@ export function createDemoApi() {
       if (f.example?.startsWith("http") && !/^https?:\/\/[^/@\s]+/.test(v)) throw new Error(`${f.label} must be an address such as ${f.example}`);
     }
     for (const f of sys.secret) if (!r.secret?.[f.key]) throw new Error(`fill in ${f.label}`);
-    return { sys, name, ref: `openbao://${name}/secret` };
+    return { sys, name, ref: `openbao://turgon-console/${name}/secret` };
   }
   const fail = (e: unknown) => Promise.reject(e instanceof Error ? e : new Error(String(e)));
 

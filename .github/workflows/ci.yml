@@ -22,8 +22,21 @@ jobs:
         options: >-
           --health-cmd "pg_isready -U turgon"
           --health-interval 5s --health-timeout 5s --health-retries 10
+      # The sql connector's tests run against MariaDB too.
+      mariadb:
+        image: mariadb:11
+        env:
+          MARIADB_USER: turgon
+          MARIADB_PASSWORD: turgon
+          MARIADB_DATABASE: turgon_test
+          MARIADB_RANDOM_ROOT_PASSWORD: "1"
+        ports: ["3306:3306"]
+        options: >-
+          --health-cmd "healthcheck.sh --connect --innodb_initialized"
+          --health-interval 5s --health-timeout 5s --health-retries 20
     env:
       TURGON_TEST_DATABASE_URL: postgres://turgon:turgon@localhost:5432/turgon_test?sslmode=disable
+      TURGON_TEST_MYSQL_DSN: turgon:turgon@tcp(127.0.0.1:3306)/turgon_test
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
@@ -167,6 +180,14 @@ jobs:
           helm lint deploy/helm/turgon "${args[@]}"
           helm template turgon deploy/helm/turgon --kube-version 1.31.0 "${args[@]}" > /tmp/rendered.yaml
           grep -q -- '--a2a-stream-limit=1h' /tmp/rendered.yaml
+          # Proxy mode: only the labelled proxy reaches the console, and no
+          # ingress exposes it unless the ingress authenticates.
+          grep -q 'turgon.dev/console-proxy: "true"' /tmp/rendered.yaml
+          if helm template turgon deploy/helm/turgon --kube-version 1.31.0 "${args[@]}" --set console.ingress.enabled=true \
+            --set console.ingress.host=console.example.com > /tmp/ingress.txt 2>&1; then exit 1; fi
+          grep -q 'would let anyone send the identity headers' /tmp/ingress.txt
+          helm template turgon deploy/helm/turgon --kube-version 1.31.0 "${args[@]}" --set console.ingress.enabled=true \
+            --set console.ingress.host=console.example.com --set console.ingress.authenticated=true > /dev/null
           grep -A1 'name: TURGON_A2A_PUSH_ALLOW' /tmp/rendered.yaml | grep -q '10.40.0.0/16'
           grep -A1 'name: TURGON_PLUGIN_NETWORK_ALLOW' /tmp/rendered.yaml | grep -q '10.41.0.0/16'
           # The Splink service for resolve steps with strategy: splink, reached by the workers only.

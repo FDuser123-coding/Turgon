@@ -75,6 +75,20 @@
       ]
     },
     {
+      "name": "company-db",
+      "description": "The company's in-house database on SQL Server: its employee register.",
+      "connector": "sql",
+      "product": "SQL Server 2016+, Oracle 12c+, MySQL 8 / MariaDB 10.5+, PostgreSQL 13+",
+      "role": "target",
+      "events": [],
+      "operations": [
+        "create-employee"
+      ],
+      "flows": [
+        "zucchetti-hires-to-company-db"
+      ]
+    },
+    {
       "name": "dynamics-ax-prod",
       "description": "Dynamics AX 2012 R3, sales orders through AIF's SalesOrderService.",
       "connector": "dynamics-ax",
@@ -595,6 +609,20 @@
       ]
     },
     {
+      "name": "teamsystem-enterprise",
+      "description": "TeamSystem Enterprise, through its Web API (paths to verify against your installation).",
+      "connector": "rest",
+      "product": "HTTP JSON APIs",
+      "role": "target",
+      "events": [],
+      "operations": [
+        "create-journal-entry"
+      ],
+      "flows": [
+        "zucchetti-payroll-to-teamsystem-journal"
+      ]
+    },
+    {
       "name": "xero",
       "description": "Xero, through the Accounting API (OAuth 2.0, rotating refresh token).",
       "connector": "rest",
@@ -627,6 +655,42 @@
       ],
       "flows": [
         "shopify-store-orders-to-zos-cics"
+      ]
+    },
+    {
+      "name": "zucchetti-hr",
+      "description": "Zucchetti HR Infinity: hires, from a read-only view over its database.",
+      "connector": "sql",
+      "product": "SQL Server 2016+, Oracle 12c+, MySQL 8 / MariaDB 10.5+, PostgreSQL 13+",
+      "role": "source",
+      "events": [
+        {
+          "name": "Employee.Hired",
+          "entity": "Employee",
+          "delivery": "polling"
+        }
+      ],
+      "operations": [],
+      "flows": [
+        "zucchetti-hires-to-company-db"
+      ]
+    },
+    {
+      "name": "zucchetti-payroll",
+      "description": "Zucchetti payroll: the accounting export of each payroll run, over SFTP.",
+      "connector": "files",
+      "product": "CSV files in a local folder or over SFTP",
+      "role": "source",
+      "events": [
+        {
+          "name": "Payroll.Exported",
+          "entity": "PayrollExport",
+          "delivery": "polling"
+        }
+      ],
+      "operations": [],
+      "flows": [
+        "zucchetti-payroll-to-teamsystem-journal"
       ]
     }
   ],
@@ -3695,6 +3759,76 @@
         "shopify-store"
       ],
       "slo": "p95 10s"
+    },
+    {
+      "name": "zucchetti-hires-to-company-db",
+      "version": "1.0.0",
+      "description": "A hire recorded in Zucchetti HR is added to the employee register in the company's database.",
+      "level": "L1",
+      "deployable": true,
+      "trigger": {
+        "system": "zucchetti-hr",
+        "event": "Employee.Hired",
+        "delivery": "polling"
+      },
+      "steps": [
+        {
+          "kind": "map",
+          "mapping": "zucchetti-hire-to-employee@1.0.0",
+          "from": "zucchetti-hr.Employee",
+          "to": "model.Employee",
+          "fields": 8
+        },
+        {
+          "kind": "write",
+          "entity": "Employee",
+          "system": "company-db",
+          "operation": "create-employee",
+          "risk": "low",
+          "approval": "policy",
+          "simulation": "rollback",
+          "compensation": "deactivate-employee"
+        }
+      ],
+      "targets": [
+        "company-db"
+      ],
+      "slo": "p95 10s"
+    },
+    {
+      "name": "zucchetti-payroll-to-teamsystem-journal",
+      "version": "1.0.0",
+      "description": "Each payroll run's accounting export from Zucchetti is posted as a journal entry in TeamSystem Enterprise.",
+      "level": "L1",
+      "deployable": true,
+      "trigger": {
+        "system": "zucchetti-payroll",
+        "event": "Payroll.Exported",
+        "delivery": "polling"
+      },
+      "steps": [
+        {
+          "kind": "map",
+          "mapping": "zucchetti-payroll-to-journal-entry@1.0.0",
+          "from": "zucchetti-payroll.PayrollExport",
+          "to": "model.JournalEntry",
+          "fields": 4
+        },
+        {
+          "kind": "write",
+          "entity": "JournalEntry",
+          "system": "teamsystem-enterprise",
+          "operation": "create-journal-entry",
+          "risk": "high",
+          "approval": "required",
+          "simulation": "preview",
+          "compensation": "reverse-journal-entry"
+        }
+      ],
+      "targets": [
+        "teamsystem-enterprise"
+      ],
+      "slo": "p95 30s"
     }
   ]
 }

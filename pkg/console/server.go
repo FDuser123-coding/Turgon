@@ -315,7 +315,9 @@ func (s *Server) decide(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "this run is no longer waiting for that decision; reload")
 		return
 	}
-	if p.Request.Subject.ID == user.ID || p.Request.Subject.OnBehalfOf == user.ID {
+	// Identities compare without case or surrounding space: the identity
+	// provider and an agent's on-behalf-of claim may spell an email apart.
+	if sameIdentity(p.Request.Subject.ID, user.ID) || sameIdentity(p.Request.Subject.OnBehalfOf, user.ID) {
 		writeError(w, http.StatusForbidden, "you cannot approve a write made on your own behalf")
 		return
 	}
@@ -488,4 +490,10 @@ func (s *Server) static(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	http.ServeFileFS(w, r, s.cfg.Assets, "index.html")
+}
+
+// sameIdentity reports whether two non-empty identities name one person.
+func sameIdentity(a, b string) bool {
+	a, b = strings.TrimSpace(a), strings.TrimSpace(b)
+	return a != "" && strings.EqualFold(a, b)
 }

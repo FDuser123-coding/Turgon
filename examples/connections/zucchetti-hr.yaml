@@ -1,0 +1,33 @@
+# HR master data on Zucchetti (HR Infinity), read from its SQL Server
+# database through a view your Zucchetti partner creates for Turgon:
+# turgon.v_hires, one row per hire, with a rowversion cast to bigint
+# (change_seq) so new and changed rows are read in order. Zucchetti does not
+# document a public REST API for HR master data; a read-only view over its
+# database is the integration HR Infinity installations commonly allow. The
+# database user needs SELECT on that view only.
+apiVersion: turgon.dev/v1alpha1
+kind: Connection
+metadata:
+  name: zucchetti-hr
+  description: "Zucchetti HR Infinity: hires, from a read-only view over its database."
+spec:
+  connector: sql@^1
+  secretRef: openbao://zucchetti-hr/dsn
+  entities: [Employee]
+  events:
+    - { name: Employee.Hired, entity: Employee, interface: sql-poll }
+  form:
+    title: Zucchetti HR Infinity
+    group: hr
+    fields:
+      - { path: dialect, label: Database type, hint: "sqlserver for HR Infinity on SQL Server, oracle on Oracle" }
+    secretLabel: Connection string of the read-only database user
+    grants: ["Read new hires from the turgon.v_hires view", "Nothing else: the user can only read that view"]
+  config:
+    dialect: sqlserver
+    events:
+      Employee.Hired:
+        table: turgon.v_hires
+        position: change_seq
+        id: employee_id
+        columns: [employee_id, company, first_name, last_name, tax_code, hired_on, cost_center, job_title]

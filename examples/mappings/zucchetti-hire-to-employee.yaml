@@ -1,0 +1,17 @@
+apiVersion: turgon.dev/v1alpha1
+kind: Mapping
+metadata:
+  name: zucchetti-hire-to-employee
+  version: 1.0.0
+spec:
+  from: zucchetti-hr.Employee
+  to: model.Employee
+  fields:
+    - { target: employeeId, expression: "employee_id", origin: human, confidence: 1.0 }
+    - { target: company,    expression: "company",     origin: human, confidence: 1.0 }
+    - { target: firstName,  expression: "first_name",  origin: human, confidence: 1.0 }
+    - { target: lastName,   expression: "last_name",   origin: human, confidence: 1.0 }
+    - { target: taxCode,    expression: "$uppercase(tax_code)", origin: human, confidence: 1.0 }
+    - { target: hiredOn,    expression: "$substring(hired_on, 0, 10)", origin: human, confidence: 1.0 }
+    - { target: costCenter, expression: "cost_center", origin: human, confidence: 1.0 }
+    - { target: jobTitle,   expression: "job_title",   origin: human, confidence: 1.0 }

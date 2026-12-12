@@ -1,0 +1,45 @@
+# A company's own database on SQL Server: tables an in-house system keeps,
+# here its employee register (cost allocation, access, expense claims).
+# Rows are inserted by employee ID, so a retried insert finds the row its
+# first try wrote; a dry run inserts and rolls back, so the database's own
+# constraints judge each write.
+apiVersion: turgon.dev/v1alpha1
+kind: Connection
+metadata:
+  name: company-db
+  description: "The company's in-house database on SQL Server: its employee register."
+spec:
+  connector: sql@^1
+  secretRef: openbao://company-db/dsn
+  entities: [Employee]
+  limits: { maxConcurrentCalls: 4, requestsPerSecond: 50 }
+  operations:
+    - { name: create-employee, entity: Employee, direction: write, interface: sql, risk: low, compensation: deactivate-employee }
+    - { name: deactivate-employee, entity: Employee, direction: write, interface: sql, risk: low }
+    - { name: get-employee, entity: Employee, direction: read, interface: sql, risk: read }
+  form:
+    title: Company database (SQL)
+    group: data
+    fields:
+      - { path: dialect, label: Database type, hint: "sqlserver, oracle, mysql (also MariaDB) or postgres" }
+    secretLabel: Connection string
+    grants: ["Read and insert rows in the tables your team configures", "Never delete rows"]
+  config:
+    dialect: sqlserver
+    operations:
+      create-employee:
+        action: insert
+        table: dbo.employees
+        key: employee_id
+        columns: [employee_id, company, first_name, last_name, tax_code, hired_on, cost_center, job_title]
+      # A saga's undo marks the row inactive; rows are never deleted.
+      deactivate-employee:
+        action: update
+        table: dbo.employees
+        key: employee_id
+        set: { active: 0 }
+      get-employee:
+        action: select
+        table: dbo.employees
+        key: employee_id
+        columns: [first_name, last_name, cost_center]

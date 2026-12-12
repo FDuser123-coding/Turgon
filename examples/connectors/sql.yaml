@@ -1,0 +1,25 @@
+# A generic SQL database connector: SQL Server, Oracle, MySQL/MariaDB and
+# PostgreSQL. Its entities, events and operations come from each
+# Connection: the company's own tables, views and stored procedures.
+apiVersion: turgon.dev/v1alpha1
+kind: ConnectorManifest
+metadata:
+  name: sql
+  version: 1.0.0
+spec:
+  system: "SQL Server 2016+, Oracle 12c+, MySQL 8 / MariaDB 10.5+, PostgreSQL 13+"
+  runtime: native
+  auth:
+    methods: [password]
+    secretRef: openbao://sql/default
+  interfaces:
+    read:
+      - kind: sql
+    write:
+      - kind: sql
+        simulation: rollback
+    events:
+      - kind: sql-poll
+  limits:
+    maxConcurrentCalls: 8
+    requestsPerSecond: 200

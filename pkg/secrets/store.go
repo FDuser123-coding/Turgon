@@ -64,3 +64,35 @@ func (o *OpenBao) Store(ctx context.Context, ref, value string) error {
 	o.mu.Unlock()
 	return nil
 }
+
+// ErrExists is returned by Create when the reference already holds a value.
+var ErrExists = errors.New("a value is already stored there")
+
+// Create writes value under a reference only if that key holds nothing
+// yet: it never replaces a credential. The console creates secrets with it,
+// so a person connecting a system cannot overwrite one already in use.
+func (o *OpenBao) Create(ctx context.Context, ref, value string) error {
+	path, key, err := parseRef(ref)
+	if err != nil {
+		return err
+	}
+	var cur struct {
+		Data struct {
+			Data map[string]any `json:"data"`
+		} `json:"data"`
+	}
+	err = o.call(ctx, http.MethodGet, "/v1/"+o.cfg.Mount+"/data/"+path, nil, &cur, true)
+	var api *APIError
+	switch {
+	case err == nil:
+		if _, taken := cur.Data.Data[key]; taken {
+			return fmt.Errorf("secret %s: %w", ref, ErrExists)
+		}
+	case errors.As(err, &api) && api.Status == http.StatusNotFound:
+	default:
+		return fmt.Errorf("secret %s: %w", ref, err)
+	}
+	// Store's check-and-set refuses a write if anyone wrote the secret
+	// between this read and that write.
+	return o.Store(ctx, ref, value)
+}

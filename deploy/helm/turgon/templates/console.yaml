@@ -175,6 +175,9 @@ spec:
       port: {{ .Values.console.service.port }}
       targetPort: http
 {{- if .Values.console.ingress.enabled }}
+{{- if and (eq .Values.console.auth.mode "proxy") (not .Values.console.ingress.authenticated) }}
+{{- fail "console.ingress with console.auth.mode proxy would let anyone send the identity headers the console trusts: use console.auth.mode oidc, or have the ingress authenticate (your auth proxy's annotations in console.ingress.annotations) and set console.ingress.authenticated true" }}
+{{- end }}
 ---
 apiVersion: networking.k8s.io/v1
 kind: Ingress

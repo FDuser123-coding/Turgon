@@ -1,0 +1,68 @@
+# The ERP on TeamSystem Enterprise (TSE), through its Web API: a versioned
+# base URL, the environment in the mandatory Authorization-Scope header and
+# the company as a query parameter on each call. The API needs licence
+# module 4520, enabled by a certified TeamSystem partner, and a token for an
+# integration user (the secret).
+#
+# TO VERIFY with your TSE Web API documentation (TeamSystem course ENT355):
+# the resource paths and field names below (journal entries) follow the
+# Web API's conventions but are not taken from TeamSystem's reference, which
+# is not public; the fake TSE (pkg/connector/rest/tsetest) implements them
+# as written here. Adjust paths and fields to your installation's API.
+#
+# A journal entry carries its external reference (the payroll file it came
+# from), which a retried create finds it by; TSE refuses an entry whose
+# debits and credits differ. A saga's undo posts the reversing entry.
+apiVersion: turgon.dev/v1alpha1
+kind: Connection
+metadata:
+  name: teamsystem-enterprise
+  description: "TeamSystem Enterprise, through its Web API (paths to verify against your installation)."
+spec:
+  connector: rest@^1
+  secretRef: openbao://teamsystem-enterprise/token
+  entities: [JournalEntry]
+  limits: { maxConcurrentCalls: 2, requestsPerSecond: 5 }
+  operations:
+    - { name: create-journal-entry, entity: JournalEntry, direction: write, interface: rest-api, risk: high, compensation: reverse-journal-entry }
+    - { name: reverse-journal-entry, entity: JournalEntry, direction: write, interface: rest-api, risk: high }
+    - { name: get-journal-entry, entity: JournalEntry, direction: read, interface: rest-api, risk: read }
+  form:
+    title: TeamSystem Enterprise
+    group: erp
+    fields:
+      - { path: baseURL, label: Web API address, hint: "https://<your TSE server>/api/v1 (your TeamSystem partner knows it)" }
+      - { path: headers.Authorization-Scope, label: Environment, hint: "The Authorization-Scope your partner configured, e.g. production" }
+      - { path: query.company, label: Company code, hint: "The TSE company the entries are posted to" }
+    secretLabel: API token of the integration user
+    grants: ["Read journal entries", "Post journal entries (each waits for approval at first)"]
+  config:
+    baseURL: https://tse.acme.it/api/v1
+    auth: { type: bearer }
+    headers: { Authorization-Scope: production }
+    query: { company: "1" }
+    checkPath: /accounting/journal-entries?$top=1
+    operations:
+      create-journal-entry:
+        method: POST
+        path: /accounting/journal-entries
+        # externalReference is the write's idempotency key (keyField).
+        fields:
+          postingDate: postingDate
+          description: description
+          lines: lines
+        keyField: externalReference
+        existing:
+          path: /accounting/journal-entries
+          params: { $filter: "externalReference eq '{{idempotencyKey}}'", $top: "1" }
+          items: value
+      # A saga's undo posts the reversing entry (storno): a posted entry is
+      # never deleted.
+      reverse-journal-entry:
+        method: POST
+        path: "/accounting/journal-entries/{{id}}/reverse"
+        bodyFormat: none
+      get-journal-entry:
+        method: GET
+        path: "/accounting/journal-entries/{{id}}"
+        fields: { number: number, postingDate: postingDate, status: status }

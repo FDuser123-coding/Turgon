@@ -1179,6 +1179,73 @@
     ]
    }
   },
+  "company-db": {
+   "zucchetti-hires-to-company-db": {
+    "recipe": "zucchetti-hires-to-zzdemo",
+    "from": "zucchetti-hires-to-company-db@1.0.0",
+    "description": "A hire recorded in Zucchetti HR is added to the employee register in the company's database.",
+    "deployable": true,
+    "level": "L1",
+    "fields": [
+     {
+      "mapping": "zucchetti-hire-to-employee",
+      "target": "employeeId",
+      "expression": "employee_id",
+      "status": "matched"
+     },
+     {
+      "mapping": "zucchetti-hire-to-employee",
+      "target": "company",
+      "expression": "company",
+      "status": "matched"
+     },
+     {
+      "mapping": "zucchetti-hire-to-employee",
+      "target": "firstName",
+      "expression": "first_name",
+      "status": "matched"
+     },
+     {
+      "mapping": "zucchetti-hire-to-employee",
+      "target": "lastName",
+      "expression": "last_name",
+      "status": "matched"
+     },
+     {
+      "mapping": "zucchetti-hire-to-employee",
+      "target": "taxCode",
+      "expression": "$uppercase(tax_code)",
+      "status": "matched"
+     },
+     {
+      "mapping": "zucchetti-hire-to-employee",
+      "target": "hiredOn",
+      "expression": "$substring(hired_on, 0, 10)",
+      "status": "matched"
+     },
+     {
+      "mapping": "zucchetti-hire-to-employee",
+      "target": "costCenter",
+      "expression": "cost_center",
+      "status": "matched"
+     },
+     {
+      "mapping": "zucchetti-hire-to-employee",
+      "target": "jobTitle",
+      "expression": "job_title",
+      "status": "matched"
+     }
+    ],
+    "findings": [],
+    "writes": [
+     {
+      "target": "zzdemo",
+      "operation": "create-employee",
+      "approval": "required"
+     }
+    ]
+   }
+  },
   "dynamics-nav": {
    "shopify-store-orders-to-dynamics-nav": {
     "recipe": "shopify-store-orders-to-zzdemo",
@@ -5853,6 +5920,49 @@
     ]
    }
   },
+  "teamsystem-enterprise": {
+   "zucchetti-payroll-to-teamsystem-journal": {
+    "recipe": "zzdemo-zucchetti-payroll-to-teamsystem-journal",
+    "from": "zucchetti-payroll-to-teamsystem-journal@1.0.0",
+    "description": "Each payroll run's accounting export from Zucchetti is posted as a journal entry in TeamSystem Enterprise.",
+    "deployable": true,
+    "level": "L1",
+    "fields": [
+     {
+      "mapping": "zucchetti-payroll-to-journal-entry",
+      "target": "externalReference",
+      "expression": "$substringBefore(file, '.')",
+      "status": "matched"
+     },
+     {
+      "mapping": "zucchetti-payroll-to-journal-entry",
+      "target": "postingDate",
+      "expression": "$substring(modified, 0, 10)",
+      "status": "matched"
+     },
+     {
+      "mapping": "zucchetti-payroll-to-journal-entry",
+      "target": "description",
+      "expression": "'Payroll ' \u0026 $substringBefore(file, '.')",
+      "status": "matched"
+     },
+     {
+      "mapping": "zucchetti-payroll-to-journal-entry",
+      "target": "lines",
+      "expression": "[rows.{\n  \"account\": $trim(conto),\n  \"description\": descrizione,\n  \"debit\": $trim(dare) = '' ? '0' : $replace($replace($trim(dare), '.', ''), ',', '.'),\n  \"credit\": $trim(avere) = '' ? '0' : $replace($replace($trim(avere), '.', ''), ',', '.'),\n  \"costCenter\": $trim(centro) = '' ? null : $trim(centro)\n}]",
+      "status": "matched"
+     }
+    ],
+    "findings": [],
+    "writes": [
+     {
+      "target": "zzdemo",
+      "operation": "create-journal-entry",
+      "approval": "required"
+     }
+    ]
+   }
+  },
   "xero": {
    "shopify-store-orders-to-xero": {
     "recipe": "shopify-store-orders-to-zzdemo",
@@ -6025,9 +6135,158 @@
      }
     ]
    }
+  },
+  "zucchetti-hr": {
+   "zucchetti-hires-to-company-db": {
+    "recipe": "zzdemo-zucchetti-hires-to-company-db",
+    "from": "zucchetti-hires-to-company-db@1.0.0",
+    "description": "A hire recorded in Zucchetti HR is added to the employee register in the company's database.",
+    "deployable": true,
+    "level": "L1",
+    "fields": [
+     {
+      "mapping": "zzdemo-zucchetti-hire-to-employee",
+      "target": "employeeId",
+      "expression": "employee_id",
+      "status": "matched"
+     },
+     {
+      "mapping": "zzdemo-zucchetti-hire-to-employee",
+      "target": "company",
+      "expression": "company",
+      "status": "matched"
+     },
+     {
+      "mapping": "zzdemo-zucchetti-hire-to-employee",
+      "target": "firstName",
+      "expression": "first_name",
+      "status": "matched"
+     },
+     {
+      "mapping": "zzdemo-zucchetti-hire-to-employee",
+      "target": "lastName",
+      "expression": "last_name",
+      "status": "matched"
+     },
+     {
+      "mapping": "zzdemo-zucchetti-hire-to-employee",
+      "target": "taxCode",
+      "expression": "$uppercase(tax_code)",
+      "status": "matched"
+     },
+     {
+      "mapping": "zzdemo-zucchetti-hire-to-employee",
+      "target": "hiredOn",
+      "expression": "$substring(hired_on, 0, 10)",
+      "status": "matched"
+     },
+     {
+      "mapping": "zzdemo-zucchetti-hire-to-employee",
+      "target": "costCenter",
+      "expression": "cost_center",
+      "status": "matched"
+     },
+     {
+      "mapping": "zzdemo-zucchetti-hire-to-employee",
+      "target": "jobTitle",
+      "expression": "job_title",
+      "status": "matched"
+     }
+    ],
+    "findings": [],
+    "writes": [
+     {
+      "target": "company-db",
+      "operation": "create-employee",
+      "approval": "required"
+     }
+    ]
+   }
+  },
+  "zucchetti-payroll": {
+   "zucchetti-payroll-to-teamsystem-journal": {
+    "recipe": "zzdemo-to-teamsystem-journal",
+    "from": "zucchetti-payroll-to-teamsystem-journal@1.0.0",
+    "description": "Each payroll run's accounting export from Zucchetti is posted as a journal entry in TeamSystem Enterprise.",
+    "deployable": true,
+    "level": "L1",
+    "fields": [
+     {
+      "mapping": "zzdemo-to-journal-entry",
+      "target": "externalReference",
+      "expression": "$substringBefore(file, '.')",
+      "status": "matched"
+     },
+     {
+      "mapping": "zzdemo-to-journal-entry",
+      "target": "postingDate",
+      "expression": "$substring(modified, 0, 10)",
+      "status": "matched"
+     },
+     {
+      "mapping": "zzdemo-to-journal-entry",
+      "target": "description",
+      "expression": "'Payroll ' \u0026 $substringBefore(file, '.')",
+      "status": "matched"
+     },
+     {
+      "mapping": "zzdemo-to-journal-entry",
+      "target": "lines",
+      "expression": "[rows.{\n  \"account\": $trim(conto),\n  \"description\": descrizione,\n  \"debit\": $trim(dare) = '' ? '0' : $replace($replace($trim(dare), '.', ''), ',', '.'),\n  \"credit\": $trim(avere) = '' ? '0' : $replace($replace($trim(avere), '.', ''), ',', '.'),\n  \"costCenter\": $trim(centro) = '' ? null : $trim(centro)\n}]",
+      "status": "matched"
+     }
+    ],
+    "findings": [],
+    "writes": [
+     {
+      "target": "teamsystem-enterprise",
+      "operation": "create-journal-entry",
+      "approval": "required"
+     }
+    ]
+   }
   }
  },
  "systems": [
+  {
+   "template": "company-db",
+   "title": "Company database (SQL)",
+   "group": "data",
+   "description": "The company's in-house database on SQL Server: its employee register.",
+   "grants": [
+    "Read and insert rows in the tables your team configures",
+    "Never delete rows"
+   ],
+   "fields": [
+    {
+     "key": "dialect",
+     "label": "Database type",
+     "hint": "sqlserver, oracle, mysql (also MariaDB) or postgres",
+     "example": "sqlserver"
+    }
+   ],
+   "secret": [
+    {
+     "key": "value",
+     "label": "Connection string",
+     "hidden": true
+    }
+   ],
+   "checkable": false,
+   "recipes": [
+    {
+     "name": "zucchetti-hires-to-company-db",
+     "description": "A hire recorded in Zucchetti HR is added to the employee register in the company's database.",
+     "trigger": "zucchetti-hr.Employee.Hired",
+     "writes": [
+      "company-db.create-employee"
+     ],
+     "others": [
+      "zucchetti-hr"
+     ]
+    }
+   ]
+  },
   {
    "template": "hubspot-crm",
    "title": "HubSpot",
@@ -7162,6 +7421,57 @@
    ]
   },
   {
+   "template": "teamsystem-enterprise",
+   "title": "TeamSystem Enterprise",
+   "group": "erp",
+   "description": "TeamSystem Enterprise, through its Web API (paths to verify against your installation).",
+   "grants": [
+    "Read journal entries",
+    "Post journal entries (each waits for approval at first)"
+   ],
+   "fields": [
+    {
+     "key": "baseURL",
+     "label": "Web API address",
+     "hint": "https://\u003cyour TSE server\u003e/api/v1 (your TeamSystem partner knows it)",
+     "example": "https://tse.acme.it/api/v1"
+    },
+    {
+     "key": "headers.Authorization-Scope",
+     "label": "Environment",
+     "hint": "The Authorization-Scope your partner configured, e.g. production",
+     "example": "production"
+    },
+    {
+     "key": "query.company",
+     "label": "Company code",
+     "hint": "The TSE company the entries are posted to",
+     "example": "1"
+    }
+   ],
+   "secret": [
+    {
+     "key": "value",
+     "label": "API token of the integration user",
+     "hidden": true
+    }
+   ],
+   "checkable": false,
+   "recipes": [
+    {
+     "name": "zucchetti-payroll-to-teamsystem-journal",
+     "description": "Each payroll run's accounting export from Zucchetti is posted as a journal entry in TeamSystem Enterprise.",
+     "trigger": "zucchetti-payroll.Payroll.Exported",
+     "writes": [
+      "teamsystem-enterprise.create-journal-entry"
+     ],
+     "others": [
+      "zucchetti-payroll"
+     ]
+    }
+   ]
+  },
+  {
    "template": "xero",
    "title": "Xero",
    "group": "erp",
@@ -7210,6 +7520,95 @@
      ],
      "others": [
       "shopify-store"
+     ]
+    }
+   ]
+  },
+  {
+   "template": "zucchetti-hr",
+   "title": "Zucchetti HR Infinity",
+   "group": "hr",
+   "description": "Zucchetti HR Infinity: hires, from a read-only view over its database.",
+   "grants": [
+    "Read new hires from the turgon.v_hires view",
+    "Nothing else: the user can only read that view"
+   ],
+   "fields": [
+    {
+     "key": "dialect",
+     "label": "Database type",
+     "hint": "sqlserver for HR Infinity on SQL Server, oracle on Oracle",
+     "example": "sqlserver"
+    }
+   ],
+   "secret": [
+    {
+     "key": "value",
+     "label": "Connection string of the read-only database user",
+     "hidden": true
+    }
+   ],
+   "checkable": false,
+   "recipes": [
+    {
+     "name": "zucchetti-hires-to-company-db",
+     "description": "A hire recorded in Zucchetti HR is added to the employee register in the company's database.",
+     "trigger": "zucchetti-hr.Employee.Hired",
+     "writes": [
+      "company-db.create-employee"
+     ],
+     "others": [
+      "company-db"
+     ]
+    }
+   ]
+  },
+  {
+   "template": "zucchetti-payroll",
+   "title": "Zucchetti payroll (accounting export)",
+   "group": "hr",
+   "description": "Zucchetti payroll: the accounting export of each payroll run, over SFTP.",
+   "grants": [
+    "Read the payroll accounting export files",
+    "Never move, change or delete them"
+   ],
+   "fields": [
+    {
+     "key": "location",
+     "label": "SFTP folder",
+     "hint": "sftp://host/folder where Zucchetti writes the accounting export",
+     "example": "sftp://paghe.acme.it/export"
+    },
+    {
+     "key": "user",
+     "label": "SFTP user",
+     "example": "turgon"
+    },
+    {
+     "key": "hostKey",
+     "label": "Server key",
+     "hint": "The server's public key, from your IT (ssh-keyscan): ssh-ed25519 AAAA…",
+     "example": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f"
+    }
+   ],
+   "secret": [
+    {
+     "key": "value",
+     "label": "Password or private key of the SFTP user",
+     "hidden": true
+    }
+   ],
+   "checkable": false,
+   "recipes": [
+    {
+     "name": "zucchetti-payroll-to-teamsystem-journal",
+     "description": "Each payroll run's accounting export from Zucchetti is posted as a journal entry in TeamSystem Enterprise.",
+     "trigger": "zucchetti-payroll.Payroll.Exported",
+     "writes": [
+      "teamsystem-enterprise.create-journal-entry"
+     ],
+     "others": [
+      "teamsystem-enterprise"
      ]
     }
    ]
