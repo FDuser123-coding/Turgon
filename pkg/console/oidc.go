@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strings"
@@ -31,6 +32,8 @@ type OIDCAuth struct {
 	oauth    oauth2.Config
 	secure   bool
 	now      func() time.Time
+
+	revocations Revocations
 }
 
 // OIDCConfig configures sign-in.
@@ -106,11 +109,30 @@ func isLocal(host string) bool {
 	return host == "localhost" || host == "127.0.0.1" || host == "::1"
 }
 
-// session is what the session cookie carries.
+// session is what the session cookie carries. ID and Issued let a session
+// be revoked before it expires (sign-out, or an administrator revoking a
+// user's sessions); cookies from before revocation existed carry neither
+// and are refused once a revocation store is set.
 type session struct {
-	User    User  `json:"u"`
-	Expires int64 `json:"e"`
+	User    User   `json:"u"`
+	Expires int64  `json:"e"`
+	ID      string `json:"i,omitempty"`
+	Issued  int64  `json:"t,omitempty"`
 }
+
+// Revocations records revoked console sessions, shared by every replica.
+type Revocations interface {
+	// RevokeSession revokes one session until it would have expired.
+	RevokeSession(ctx context.Context, id string, until time.Time) error
+	// SessionRevoked reports whether the session was revoked, by its ID or
+	// because its user's sessions issued before some moment were.
+	SessionRevoked(ctx context.Context, id, user string, issued time.Time) (bool, error)
+}
+
+// SetRevocations makes sign-out revoke the session server-side, and makes
+// every request check that its session was not revoked. Without it, a
+// stolen session cookie keeps working until it expires.
+func (o *OIDCAuth) SetRevocations(r Revocations) { o.revocations = r }
 
 // login is what the short-lived login cookie carries between the redirect
 // to the provider and the callback.
@@ -174,6 +196,20 @@ func (o *OIDCAuth) Authenticate(r *http.Request) (User, error) {
 	if o.open(sessionCookie, c.Value, &s) != nil || o.now().Unix() >= s.Expires || s.User.ID == "" {
 		return User{}, ErrUnauthenticated
 	}
+	if o.revocations != nil {
+		if s.ID == "" {
+			return User{}, ErrUnauthenticated
+		}
+		revoked, err := o.revocations.SessionRevoked(r.Context(), s.ID, s.User.ID, time.Unix(s.Issued, 0))
+		if err != nil {
+			// Fail closed: a session that cannot be checked is not trusted.
+			slog.Warn("console: cannot check session revocation", "err", err)
+			return User{}, ErrUnauthenticated
+		}
+		if revoked {
+			return User{}, ErrUnauthenticated
+		}
+	}
 	return s.User, nil
 }
 
@@ -193,6 +229,23 @@ func (o *OIDCAuth) ServeAuth(w http.ResponseWriter, r *http.Request) {
 	case "/auth/callback":
 		o.callback(w, r)
 	case "/auth/logout":
+		if r.Method != http.MethodPost {
+			// Sign-out changes state: a cross-site link or image must not
+			// sign people out. The console's button posts the form.
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			fmt.Fprint(w, `<!doctype html><title>Sign out</title><form method="post" action="/auth/logout"><button>Sign out of Turgon</button></form>`)
+			return
+		}
+		if c, err := r.Cookie(sessionCookie); err == nil && o.revocations != nil {
+			var s session
+			if o.open(sessionCookie, c.Value, &s) == nil && s.ID != "" {
+				if err := o.revocations.RevokeSession(r.Context(), s.ID, time.Unix(s.Expires, 0)); err != nil {
+					slog.Warn("console: cannot revoke session at sign-out", "err", err)
+					o.fail(w, http.StatusServiceUnavailable, "sign-out could not be recorded; try again")
+					return
+				}
+			}
+		}
 		o.setCookie(w, sessionCookie, "", -time.Second)
 		http.Redirect(w, r, "/auth/signed-out", http.StatusFound)
 	case "/auth/signed-out":
@@ -276,7 +329,8 @@ func (o *OIDCAuth) callback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	exp := o.now().Add(o.cfg.SessionTTL)
-	o.setCookie(w, sessionCookie, o.seal(sessionCookie, session{User: u, Expires: exp.Unix()}), o.cfg.SessionTTL)
+	sess := session{User: u, Expires: exp.Unix(), ID: random(), Issued: o.now().Unix()}
+	o.setCookie(w, sessionCookie, o.seal(sessionCookie, sess), o.cfg.SessionTTL)
 	http.Redirect(w, r, l.Next, http.StatusFound)
 }
 

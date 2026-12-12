@@ -24,15 +24,15 @@ test should start from the scope at the end.
 
 | Boundary | Main threats | Mitigations in code | Open |
 |---|---|---|---|
-| Browser → console (viewer, approver, steward, operator) | Forged identity, role escalation, CSRF | Auth on every request, viewer at least (pkg/console/server.go); a role check in each state-changing handler; JSON only and Origin checked; SameSite=Lax HttpOnly cookie, PKCE, state and nonce (oidc.go); no approving a write made on one's own behalf, case-insensitive (server.go); CSP | In proxy mode identity rests on the proxy's source address (auth.go); roles stay in the session cookie for its TTL (8 h); the operator role is broad (vault writes, connection tests, catalog PRs) |
+| Browser → console (viewer, approver, steward, operator) | Forged identity, role escalation, CSRF | Auth on every request, viewer at least (pkg/console/server.go); a role check in each state-changing handler; JSON only and Origin checked; SameSite=Lax HttpOnly cookie, PKCE, state and nonce (oidc.go); no approving a write made on one's own behalf, case-insensitive (server.go); CSP | In proxy mode identity rests on the proxy's source address (auth.go); roles stay in the session cookie for its TTL (8 h), though a session can be revoked; the operator role is broad (vault writes, connection tests, catalog PRs) |
 | Worker ↔ connector sidecars | Another process calls Commit; token sniffing | Unix socket in a pod-only in-memory `emptyDir`, mode 0660; TCP refused without a token; constant-time comparison (Java, C++) | TCP mode is plaintext gRPC; all sidecars share one socket directory |
 | External systems → webhooks | Forged events, replay | HMAC verification with constant-time comparison; Stripe timestamp window; 4 MiB cap; inbox deduplication on (source, event ID) | Shopify and generic HMAC webhooks carry no timestamp: replay protection is the 30-day deduplication only |
-| Console → hosts an operator names (connection tests) | SSRF into the cluster or cloud metadata | Off unless `--onboarding-check`; operators only; audited before the call | No netguard on connection tests; the chart allows all egress by default |
+| Console → hosts an operator names (connection tests) | SSRF into the cluster or cloud metadata | Off unless `--onboarding-check`; operators only; audited before the call | No netguard on connection tests; egress rules decide which hosts tests reach |
 | AI agents → gateway → MCP servers | Forged agent headers, unapproved writes | MCP servers on loopback behind agentgateway; identity header stripped; policy and approvals; push URLs through netguard | `agentsFrom: []` lets any pod in the namespace reach the gateway |
 | Console → AI providers | Source code and data sent to a third party | Audited before sending; per-agent off switch; private agents marked | Keys live in the console's environment |
 | Console → catalog repository | A malicious spec reaching production | Names checked; one YAML document per connection; pull requests only, never a direct push, no overwrites | Reviewers must catch a secret reference paired with a new host |
-| Pods → Postgres and Temporal | Rewriting the audit log | Append-only triggers (UPDATE, DELETE, TRUNCATE); hash chain | One database role for every component, owning the audit table; the chain is unkeyed and not anchored outside the database |
-| Kubernetes | Container escape, token theft | runAsNonRoot, read-only root, all capabilities dropped, seccomp; no service account token; default-deny ingress policies | Egress open by default; `webhooksFrom` defaults to the namespace |
+| Pods → Postgres and Temporal | Rewriting the audit log | Append-only triggers (UPDATE, DELETE, TRUNCATE); hash chain; signed anchors kept outside the database (`turgon audit anchor`) | One database role for every component unless the table is given another owner (below) |
+| Kubernetes | Container escape, token theft | runAsNonRoot, read-only root, all capabilities dropped, seccomp; no service account token; default-deny ingress policies; egress closed by default (DNS, the chart's database, and listed rules) | `webhooksFrom` defaults to the namespace |
 | SQL databases (sql connector) | SQL injection through configuration or data | Table, view, procedure and column names must be plain identifiers, checked at start (pkg/connector/sqldb); every value is a bound parameter | SQL Server and Oracle are tested for the SQL they are sent, not against the databases themselves |
 | SFTP and folders (files connector) | A spoofed server, path traversal, half-read uploads | Host key required and pinned; folders relative, without `..`; file names from data limited to letters, digits, `.`, `_`, `-`; temporary name then rename; files read only once settled | — |
 
@@ -49,15 +49,38 @@ test should start from the scope at the end.
 - **Self-approval compared identities by exact spelling**: `Alice@Example.com` could approve
   `alice@example.com`'s write. Identities now compare without case or surrounding space.
 
+## Closed after the review
+
+- **Audit log anchored outside the database**: `turgon audit anchor --key KEY --out FILE`
+  signs the shared log's head with an Ed25519 key and appends it to an anchors file. Run it on
+  a schedule from somewhere the database's administrators cannot write, and keep the file there
+  (a WORM bucket, another system, the SIEM). `turgon audit verify --anchors FILE --public-key
+  PUB` then fails if the log was rewritten or cut short after any anchor, even by someone who
+  could switch off the append-only triggers and rebuild the chain.
+- **Audit log owner**: Turgon's migration now leaves `turgon_audit` alone when another role
+  owns it, so the table can belong to a separate role:
+
+  ```sql
+  CREATE ROLE turgon_audit_owner NOLOGIN;
+  ALTER TABLE turgon_audit OWNER TO turgon_audit_owner;
+  ALTER FUNCTION turgon_audit_append_only() OWNER TO turgon_audit_owner;
+  GRANT SELECT, INSERT ON turgon_audit TO turgon;   -- the role Turgon connects as
+  ```
+
+  Turgon's role then cannot switch off the triggers or drop the table. Create the table first
+  by starting Turgon once, then run the statements as a superuser or the database owner.
+- **Egress**: the chart now closes egress by default and refuses to render until
+  `networkPolicy.egressRules` lists what Turgon may reach (or `allowAllEgress` is set). Keep
+  `--onboarding-check` off where connection tests are not needed.
+- **Session revocation** (`--auth oidc` with `--database-url`): signing out revokes the session
+  on every replica, so a copied cookie stops working; `turgon console revoke-sessions --user U
+  --by ME` signs a user out everywhere, audited. Sign-out is a POST, so a link on another site
+  cannot trigger it. In proxy mode, sessions belong to the proxy: revoke them there.
+
 ## Open, with the recommended remedy
 
-- **Audit log owner**: give `turgon_audit` another owner than the role Turgon connects as,
-  with INSERT and SELECT for that role, and send the latest hash outside the database (signed,
-  to a WORM store or the SIEM) on a schedule.
-- **Egress**: set `networkPolicy.allowAllEgress: false` with explicit rules in production,
-  and keep `--onboarding-check` off where connection tests are not needed.
-- **Session revocation**: shorten `console.auth.oidc.sessionTTL` where group changes must take
-  effect quickly; there is no server-side revocation yet.
+- **Role changes**: a user's roles are read at sign-in. After removing someone from a group,
+  revoke their sessions with `turgon console revoke-sessions`.
 - **Webhook replay** for sources without a timestamp: keep the inbox longer than any replay
   window you care about.
 - **Sidecar transport**: one socket volume per sidecar, and TLS for TCP sidecars off the pod.

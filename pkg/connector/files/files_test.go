@@ -267,7 +267,52 @@ func TestLargeFileIsRefusedWithTheReason(t *testing.T) {
 	if !errors.Is(err, ErrBadFile) || !strings.Contains(err.Error(), "PAGHE_BIG.csv holds 200 rows") || !strings.Contains(err.Error(), "split the export") {
 		t.Fatalf("%v", err)
 	}
-	if err := (Config{Location: "/srv", MaxEventBytes: 8 << 20}).validate(); err == nil {
-		t.Fatal("a cap over 4 MiB was accepted")
+	if err := (Config{Location: "/srv", MaxEventBytes: 65 << 20}).validate(); err == nil {
+		t.Fatal("a cap over 64 MiB was accepted")
+	}
+}
+
+// Split makes a run of every N rows, read in order; a poll cut short by its
+// limit resumes at the next part, and a later file follows the last part.
+func TestSplitFileIntoParts(t *testing.T) {
+	root := t.TempDir()
+	_ = os.Mkdir(filepath.Join(root, "in"), 0o755)
+	cfg := config(root)
+	ev := cfg.Events["Payroll.Exported"]
+	ev.Split = 2
+	cfg.Events["Payroll.Exported"] = ev
+	c := New(localStore{root: root}, cfg)
+	ctx := context.Background()
+	var b strings.Builder
+	b.WriteString("conto;descrizione;dare;avere;centro\r\n")
+	for i := 0; i < 5; i++ {
+		b.WriteString("6410;R;1,00;;CDC01\r\n")
+	}
+	put(t, filepath.Join(root, "in"), "PAGHE_A.csv", []byte(b.String()), 2*time.Minute)
+	put(t, filepath.Join(root, "in"), "PAGHE_B.csv", []byte(export), time.Minute)
+
+	first, err := c.Poll(ctx, "Payroll.Exported", 0, 2)
+	if err != nil || len(first) != 2 || !strings.HasSuffix(first[0].ID, "#1") || !strings.HasSuffix(first[1].ID, "#2") {
+		t.Fatalf("first poll: %v %+v", err, first)
+	}
+	rest, err := c.Poll(ctx, "Payroll.Exported", first[1].Position, 10)
+	if err != nil || len(rest) != 2 {
+		t.Fatalf("rest: %v %+v", err, rest)
+	}
+	var last struct {
+		File        string `json:"file"`
+		Part, Parts int
+		Count       int
+		TotalRows   int `json:"totalRows"`
+	}
+	_ = json.Unmarshal(rest[0].Payload, &last)
+	if last.File != "PAGHE_A.csv" || last.Part != 3 || last.Parts != 3 || last.Count != 1 || last.TotalRows != 5 {
+		t.Fatalf("third part: %+v", last)
+	}
+	if !strings.HasPrefix(rest[1].ID, "PAGHE_B.csv@") || rest[1].Position <= rest[0].Position {
+		t.Fatalf("next file: %+v", rest[1])
+	}
+	if none, _ := c.Poll(ctx, "Payroll.Exported", rest[1].Position, 10); len(none) != 0 {
+		t.Fatalf("read twice: %+v", none)
 	}
 }

@@ -21,10 +21,13 @@ func (c *Conn) Check(ctx context.Context) []connector.CheckResult {
 	if u, err := url.Parse(c.cfg.BaseURL); err == nil {
 		host = u.Host
 	}
-	if c.cfg.Auth.Type == "oauth2" {
+	if c.cfg.Auth.Type == "oauth2" || c.cfg.Auth.Type == "oauth2-password" {
+		hint := "Check the clientId and clientSecret in the connection's secret, and that the client may use the client-credentials grant."
+		if c.cfg.Auth.Type == "oauth2-password" {
+			hint = "Check the clientId, clientSecret, username and password in the connection's secret (for Infor's ION API: the .ionapi file's ci, cs, saak and sask of a backend service account)."
+		}
 		if _, err := c.auth.current(ctx); err != nil {
-			return append(out, connector.Fail("oauth2 token", err.Error(), fix(err, host,
-				"Check the clientId and clientSecret in the connection's secret, and that the client may use the client-credentials grant.")))
+			return append(out, connector.Fail("oauth2 token", err.Error(), fix(err, host, hint)))
 		}
 		out = append(out, connector.Pass("oauth2 token", "access token issued by "+c.cfg.Auth.TokenURL))
 	}

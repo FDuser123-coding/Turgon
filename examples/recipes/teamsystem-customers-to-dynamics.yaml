@@ -1,0 +1,29 @@
+# Customers created or changed in TeamSystem Enterprise keep their account
+# in Dynamics 365 Sales up to date, matched on the customer code: sales sees
+# the customer master the ERP holds, and no account is created twice.
+apiVersion: turgon.dev/v1alpha1
+kind: Recipe
+metadata:
+  name: teamsystem-customers-to-dynamics
+  version: 1.0.0
+  description: "A customer created or changed in TeamSystem Enterprise becomes, or updates, its Dynamics 365 account, matched on the customer code."
+spec:
+  trigger:
+    source: teamsystem-enterprise
+    event: Customer.Changed
+  steps:
+    - map:
+        from: teamsystem-enterprise.Customer
+        to: model.Customer
+        mapping: teamsystem-customer-to-account@1
+    - write:
+        target: dynamics-crm
+        operation: upsert-customer
+        # Each change is applied once: the customer and when it changed.
+        idempotencyKey: "{{ source.code }}@{{ source.modifiedAt }}"
+        simulate: true
+  policies: [writeback-default]
+  capacity:
+    peakPerSecond: 2
+  slo:
+    p95Latency: 10s

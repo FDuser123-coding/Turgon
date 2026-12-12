@@ -208,10 +208,16 @@ type Operation struct {
 	Wrap string `json:"wrap,omitempty"`
 	// BodyFormat is "json" (default), "none" (no body: an action such as
 	// Business Central's or SAP Business One's POST .../Cancel, whose
-	// payload only fills the path) or "form": form-encoded, with nested
+	// payload only fills the path), "form": form-encoded, with nested
 	// fields as metadata[key] and a null sent as "" (which Stripe reads
-	// as "unset").
+	// as "unset"), or "query": no body, each field a query parameter, as
+	// Infor M3's MI transactions take them (CRS610MI/Add?CUNO=...&CUNM=...).
 	BodyFormat string `json:"bodyFormat,omitempty"`
+	// ErrorField is the dotted path, in a successful (2xx) response, of a
+	// message whose presence means the API refused the write after all:
+	// Infor M3 answers a refused MI transaction with 200 and
+	// results.0.errorMessage. The write then fails as invalid.
+	ErrorField string `json:"errorField,omitempty"`
 	// Result is the dotted path of the record in the response.
 	Result string `json:"result,omitempty"`
 	// IdempotencyHeader sends the write's idempotency key, e.g. Idempotency-Key.
@@ -471,8 +477,17 @@ func (c Config) validate() error {
 			if op.NullValue != nil {
 				return fmt.Errorf("operation %s: a form body sends null as \"\" already; nullValue is for JSON bodies", name)
 			}
+		case "query":
+			if op.Wrap != "" || op.NullValue != nil || op.Capture != nil || op.Restore {
+				return fmt.Errorf("operation %s: query parameters cannot be wrapped, captured or restored", name)
+			}
+			for api := range op.Fields {
+				if strings.Contains(api, ".") {
+					return fmt.Errorf("operation %s: query parameters are flat; %q nests", name, api)
+				}
+			}
 		default:
-			return fmt.Errorf("operation %s: bodyFormat must be json, form or none", name)
+			return fmt.Errorf("operation %s: bodyFormat must be json, form, query or none", name)
 		}
 	}
 	return nil
@@ -599,6 +614,19 @@ func (c *Conn) doH(ctx context.Context, method, path string, query url.Values, h
 	contentType := "application/json"
 	switch b := body.(type) {
 	case nil:
+	case queryBody:
+		params, err := b.values()
+		if err != nil {
+			return nil, err
+		}
+		merged := url.Values{}
+		for k, v := range query {
+			merged[k] = v
+		}
+		for k, v := range params {
+			merged[k] = v
+		}
+		query, body = merged, nil
 	case formBody:
 		payload, contentType = []byte(encodeForm(b.v).Encode()), "application/x-www-form-urlencoded"
 	default:
@@ -1290,6 +1318,9 @@ func (op Operation) request(values map[string]any) any {
 	if op.BodyFormat == "form" {
 		return formBody{body}
 	}
+	if op.BodyFormat == "query" {
+		return queryBody(values)
+	}
 	if op.NullValue != nil {
 		body = replaceNull(body, *op.NullValue)
 	}
@@ -1341,6 +1372,25 @@ func nest(flat map[string]any) map[string]any {
 
 // formBody marks a body to be sent form-encoded.
 type formBody struct{ v any }
+
+// queryBody marks values to be sent as query parameters, with no body.
+type queryBody map[string]any
+
+func (q queryBody) values() (url.Values, error) {
+	out := url.Values{}
+	for k, v := range q {
+		switch x := v.(type) {
+		case nil:
+		case string:
+			out.Set(k, x)
+		case bool, float64, json.Number:
+			out.Set(k, fmt.Sprint(x))
+		default:
+			return nil, fmt.Errorf("%w: query parameter %s must be a single value, got %T", writeguard.ErrInvalid, k, v)
+		}
+	}
+	return out, nil
+}
 
 // encodeForm encodes nested objects and arrays the way Stripe and Rails
 // read them: metadata[key]=v, items[0][price]=v; null is sent as "".
@@ -1412,6 +1462,9 @@ func (c *Conn) Simulate(ctx context.Context, name string, payload json.RawMessag
 		body := op.request(vals)
 		if f, ok := body.(formBody); ok {
 			body = f.v
+		}
+		if q, ok := body.(queryBody); ok {
+			body = map[string]any(q)
 		}
 		return json.Marshal(map[string]any{"mode": "request", "request": op.Method + " " + op.Path, "body": body})
 	}
@@ -1508,6 +1561,11 @@ func (c *Conn) Commit(ctx context.Context, name, key string, payload json.RawMes
 		}
 		if found != nil {
 			found["existing"] = true
+			if op.WithParams {
+				// The same shape as a fresh write's result, so its undo
+				// finds the params either way.
+				return json.Marshal(map[string]any{"request": op.Method + " " + path, "params": params, "response": found, "existing": true})
+			}
 			return json.Marshal(found)
 		}
 	}
@@ -1522,6 +1580,11 @@ func (c *Conn) Commit(ctx context.Context, name, key string, payload json.RawMes
 	respHeader, err := c.doH(ctx, op.Method, path, nil, header, body, &resp)
 	if err != nil {
 		return nil, classify(err)
+	}
+	if op.ErrorField != "" {
+		if msg := lookup(resp, op.ErrorField); msg != nil && fmt.Sprint(msg) != "" {
+			return nil, fmt.Errorf("%w: %s refused: %v", writeguard.ErrInvalid, name, msg)
+		}
 	}
 	result := lookup(resp, op.Result)
 	if op.IDFrom != "" && result == nil {

@@ -61,6 +61,19 @@ spec:
       restore-opportunity:
         sobject: Opportunity
         action: restore
+      # An ERP customer becomes, or updates, the account whose External ID
+      # field ERP_Customer_Number__c holds its number: a repeated or retried
+      # write finds the account instead of making a second one. Undoing it
+      # deletes an account it created, or puts back the values it changed.
+      upsert-customer:
+        sobject: Account
+        action: upsert
+        externalIdField: ERP_Customer_Number__c
+        keyField: customerNumber
+        fields: { Name: name, VAT_Number__c: vatNumber, ERP_Blocked__c: blocked }
+      restore-customer:
+        sobject: Account
+        action: restore
       get-customer:
         sobject: Account
         action: get

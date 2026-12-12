@@ -56,11 +56,15 @@ var ErrBadFile = errors.New("file cannot be read as an event")
 // MaxFileBytes is the largest file read or written.
 const MaxFileBytes = 64 << 20
 
-// DefaultMaxEventBytes is the most JSON one file's event may carry: a run's
-// input travels through Temporal, which refuses inputs over a few MiB (and
-// warns above 512 KiB). A larger file is refused with the reason, never
-// read in part or skipped.
-const DefaultMaxEventBytes = 1 << 20
+// DefaultMaxEventBytes is the most JSON one event may carry. Events over
+// 256 KiB are kept in Turgon's database rather than in Temporal (the
+// engine's claim check), so a whole export fits; a larger one is refused
+// with the reason, never read in part or skipped. Split divides a file into
+// several events instead.
+const DefaultMaxEventBytes = 32 << 20
+
+// MaxParts is the most events Split makes of one file.
+const MaxParts = 999
 
 // Config is Connection.spec.config.
 type Config struct {
@@ -74,8 +78,7 @@ type Config struct {
 	// Settle is how long a file must be unchanged before it is read
 	// (default 10s).
 	Settle string `json:"settle,omitempty"`
-	// MaxEventBytes caps a file's event (default 1 MiB; at most 4 MiB, what
-	// Temporal's default limits allow).
+	// MaxEventBytes caps an event (default 32 MiB, at most 64 MiB).
 	MaxEventBytes int                  `json:"maxEventBytes,omitempty"`
 	Events        map[string]Event     `json:"events,omitempty"`
 	Operations    map[string]Operation `json:"operations,omitempty"`
@@ -99,6 +102,11 @@ type Event struct {
 	Dir string `json:"dir"`
 	// Pattern selects files by name (default *.csv).
 	Pattern string `json:"pattern,omitempty"`
+	// Split makes an event of every Split rows (a run each) instead of one
+	// of the whole file; each carries its part and the number of parts.
+	// Set it before the event's first run: changing it later reads files
+	// already read again.
+	Split int `json:"split,omitempty"`
 }
 
 // Operation writes a record to a file of its own.
@@ -181,8 +189,8 @@ func (c Config) validate() error {
 			return fmt.Errorf("settle: %w", err)
 		}
 	}
-	if c.MaxEventBytes < 0 || c.MaxEventBytes > 4<<20 {
-		return errors.New("maxEventBytes must be at most 4194304 (4 MiB)")
+	if c.MaxEventBytes < 0 || c.MaxEventBytes > 64<<20 {
+		return errors.New("maxEventBytes must be at most 67108864 (64 MiB)")
 	}
 	for name, e := range c.Events {
 		if err := checkDir(e.Dir); err != nil {
@@ -193,6 +201,9 @@ func (c Config) validate() error {
 		}
 		if err := e.Format.validate(); err != nil {
 			return fmt.Errorf("event %s: %w", name, err)
+		}
+		if e.Split < 0 {
+			return fmt.Errorf("event %s: split must be a number of rows", name)
 		}
 	}
 	for name, op := range c.Operations {
@@ -476,7 +487,7 @@ func (c *Conn) Poll(ctx context.Context, event string, after int64, limit int) (
 		if ok, _ := path.Match(e.pattern(), fi.Name()); !ok {
 			continue
 		}
-		if fi.ModTime().UnixMicro() <= after || fi.ModTime().After(cutoff) {
+		if e.lastPosition(fi) <= after || fi.ModTime().After(cutoff) {
 			continue
 		}
 		ready = append(ready, fi)
@@ -506,6 +517,14 @@ func (c *Conn) Poll(ctx context.Context, event string, after int64, limit int) (
 		if err != nil {
 			return nil, fmt.Errorf("files: %s: %w", fi.Name(), err)
 		}
+		if e.Split > 0 {
+			parts, err := c.parts(e, event, fi, rows, after, limit-len(out))
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, parts...)
+			continue
+		}
 		pos := fi.ModTime().UnixMicro()
 		body, err := json.Marshal(map[string]any{"file": fi.Name(), "modified": fi.ModTime().UTC().Format(time.RFC3339Nano),
 			"size": fi.Size(), "count": len(rows), "rows": rows})
@@ -517,6 +536,46 @@ func (c *Conn) Poll(ctx context.Context, event string, after int64, limit int) (
 				ErrBadFile, fi.Name(), len(rows), float64(len(body))/(1<<20), float64(max)/(1<<20))
 		}
 		out = append(out, connector.Event{ID: fi.Name() + "@" + strconv.FormatInt(pos, 10), Position: pos, Name: event, Payload: body})
+	}
+	return out, nil
+}
+
+// lastPosition is the position of a file's last event: its modification
+// time in microseconds, and with Split, times 1000 plus the part (so parts
+// of one file are read in order, and a poll cut short resumes mid-file).
+func (e Event) lastPosition(fi fs.FileInfo) int64 {
+	if e.Split > 0 {
+		return fi.ModTime().UnixMicro()*1000 + MaxParts - 1
+	}
+	return fi.ModTime().UnixMicro()
+}
+
+// parts makes the events of a split file past a position, up to limit.
+func (c *Conn) parts(e Event, event string, fi fs.FileInfo, rows []map[string]string, after int64, limit int) ([]connector.Event, error) {
+	n := (len(rows) + e.Split - 1) / e.Split
+	if n == 0 {
+		n = 1 // an empty file is still one event: its sender said "nothing"
+	}
+	if n > MaxParts {
+		return nil, fmt.Errorf("%w: %s has %d rows, %d parts of %d: at most %d parts; raise split", ErrBadFile, fi.Name(), len(rows), n, e.Split, MaxParts)
+	}
+	base := fi.ModTime().UnixMicro() * 1000
+	var out []connector.Event
+	for k := 0; k < n && len(out) < limit; k++ {
+		pos := base + int64(k)
+		if pos <= after {
+			continue
+		}
+		chunk := rows[min(k*e.Split, len(rows)):min((k+1)*e.Split, len(rows))]
+		body, err := json.Marshal(map[string]any{"file": fi.Name(), "modified": fi.ModTime().UTC().Format(time.RFC3339Nano),
+			"size": fi.Size(), "part": k + 1, "parts": n, "totalRows": len(rows), "count": len(chunk), "rows": chunk})
+		if err != nil {
+			return nil, err
+		}
+		if max := c.maxEvent(); len(body) > max {
+			return nil, fmt.Errorf("%w: part %d of %s is %.1f MiB as an event, over the %.1f MiB one may carry: lower split", ErrBadFile, k+1, fi.Name(), float64(len(body))/(1<<20), float64(max)/(1<<20))
+		}
+		out = append(out, connector.Event{ID: fmt.Sprintf("%s@%d#%d", fi.Name(), fi.ModTime().UnixMicro(), k+1), Position: pos, Name: event, Payload: body})
 	}
 	return out, nil
 }

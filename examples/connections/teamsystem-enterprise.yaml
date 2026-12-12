@@ -5,7 +5,7 @@
 # integration user (the secret).
 #
 # TO VERIFY with your TSE Web API documentation (TeamSystem course ENT355):
-# the resource paths and field names below (journal entries) follow the
+# the resource paths and field names below (journal entries, customers) follow the
 # Web API's conventions but are not taken from TeamSystem's reference, which
 # is not public; the fake TSE (pkg/connector/rest/tsetest) implements them
 # as written here. Adjust paths and fields to your installation's API.
@@ -21,8 +21,10 @@ metadata:
 spec:
   connector: rest@^1
   secretRef: openbao://teamsystem-enterprise/token
-  entities: [JournalEntry]
+  entities: [JournalEntry, Customer]
   limits: { maxConcurrentCalls: 2, requestsPerSecond: 5 }
+  events:
+    - { name: Customer.Changed, entity: Customer, interface: polling }
   operations:
     - { name: create-journal-entry, entity: JournalEntry, direction: write, interface: rest-api, risk: high, compensation: reverse-journal-entry }
     - { name: reverse-journal-entry, entity: JournalEntry, direction: write, interface: rest-api, risk: high }
@@ -35,13 +37,26 @@ spec:
       - { path: headers.Authorization-Scope, label: Environment, hint: "The Authorization-Scope your partner configured, e.g. production" }
       - { path: query.company, label: Company code, hint: "The TSE company the entries are posted to" }
     secretLabel: API token of the integration user
-    grants: ["Read journal entries", "Post journal entries (each waits for approval at first)"]
+    grants: ["Read journal entries and customers", "Post journal entries (each waits for approval at first)"]
   config:
     baseURL: https://tse.acme.it/api/v1
     auth: { type: bearer }
     headers: { Authorization-Scope: production }
     query: { company: "1" }
     checkPath: /accounting/journal-entries?$top=1
+    events:
+      # Customers created or changed, by their last-modified time: each
+      # change is its own event, so a later change starts another run.
+      Customer.Changed:
+        path: /sales/customers
+        params:
+          $filter: "modifiedAt gt {{position}}"
+          $orderby: modifiedAt asc
+          $top: "{{limit}}"
+        items: value
+        id: code
+        position: modifiedAt
+        positionFormat: rfc3339
     operations:
       create-journal-entry:
         method: POST

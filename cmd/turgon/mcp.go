@@ -118,6 +118,7 @@ func mcpCmd() *cobra.Command {
 				ApprovalTimeout: approvalTimeout, A2AURL: a2aURL, Push: guard, StreamLimit: streamLimit,
 			}
 			if writes {
+				tf.database = dbURL
 				c, err := tf.dial()
 				if err != nil {
 					return fmt.Errorf("temporal: %w", err)

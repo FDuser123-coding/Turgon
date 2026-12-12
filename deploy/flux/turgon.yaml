@@ -44,6 +44,13 @@ spec:
         approverGroup: turgon-approvers
     workers:
       secretEnvFrom: [turgon-connection-secrets]
+    # Egress is closed by default: list Temporal and every connected system.
+    networkPolicy:
+      egressRules:
+        - to: [{ namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: temporal } } }]
+          ports: [{ protocol: TCP, port: 7233 }]
+        - to: [{ ipBlock: { cidr: 10.20.0.0/16 } }]   # the connected systems' network
+          ports: [{ protocol: TCP, port: 443 }]
   # Compiled specs, one key per spec, e.g. created with
   #   kubectl create configmap turgon-specs --from-file=shop-orders-to-erp=runtime-spec.json
   valuesFrom:

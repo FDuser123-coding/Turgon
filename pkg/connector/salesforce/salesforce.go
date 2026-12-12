@@ -20,6 +20,7 @@ import (
 	"net/url"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -60,11 +61,18 @@ type EventQuery struct {
 // Operation binds a manifest operation to an sObject.
 type Operation struct {
 	SObject string `json:"sobject"`
-	// Action is update (set fields on a record), restore (undo an update,
-	// given the update's result), or get (read a record by ID).
+	// Action is update (set fields on a record), upsert (create or update
+	// the record an external ID field identifies), restore (undo an update
+	// or an upsert, given its result), or get (read a record by ID).
 	Action string `json:"action"`
 	// IDField is the payload field holding the record ID (update only).
 	IDField string `json:"idField,omitempty"`
+	// ExternalIDField is the Salesforce field marked External ID that an
+	// upsert matches on, e.g. ERP_Customer_Number__c; KeyField is the
+	// payload field holding its value (upsert only). Matching on the ERP's
+	// own number makes a retried or repeated write find its record.
+	ExternalIDField string `json:"externalIdField,omitempty"`
+	KeyField        string `json:"keyField,omitempty"`
 	// Fields maps Salesforce field names to payload fields (update), or to
 	// the names a get returns them under.
 	Fields map[string]string `json:"fields,omitempty"`
@@ -76,6 +84,11 @@ type UpdateResult struct {
 	ID       string         `json:"id"`
 	Previous map[string]any `json:"previous"`
 	Applied  map[string]any `json:"applied"`
+	// For an upsert: the external ID it matched on, and whether it created
+	// the record (restore then deletes it) rather than updating one.
+	ExternalIDField string `json:"externalIdField,omitempty"`
+	ExternalID      string `json:"externalId,omitempty"`
+	Created         bool   `json:"created,omitempty"`
 }
 
 var (
@@ -119,6 +132,15 @@ func (c Config) validate() error {
 			for f := range op.Fields {
 				if !identRE.MatchString(f) {
 					return fmt.Errorf("operation %s: invalid field %q", name, f)
+				}
+			}
+		case "upsert":
+			if !identRE.MatchString(op.ExternalIDField) || op.KeyField == "" || len(op.Fields) == 0 {
+				return fmt.Errorf("operation %s: upsert needs externalIdField, keyField and fields", name)
+			}
+			for f := range op.Fields {
+				if !identRE.MatchString(f) || strings.EqualFold(f, op.ExternalIDField) {
+					return fmt.Errorf("operation %s: invalid field %q (the external ID is set from keyField)", name, f)
 				}
 			}
 		case "restore":
@@ -277,7 +299,7 @@ func (c *Conn) send(ctx context.Context, method, path string, payload []byte, ac
 				apiErr.Code, apiErr.Msg = errs[0].ErrorCode, errs[0].Message
 			}
 			if apiErr.permanent() {
-				return nil, nil, fmt.Errorf("%w: %v", writeguard.ErrInvalid, apiErr)
+				return nil, nil, fmt.Errorf("%w: %w", writeguard.ErrInvalid, apiErr)
 			}
 			return nil, nil, apiErr
 		}
@@ -414,6 +436,49 @@ func (c *Conn) operation(name string) (Operation, error) {
 	return op, nil
 }
 
+// externalKey renders an external ID value: a string, or a whole number
+// (ERP customer numbers often arrive as numbers).
+func externalKey(v any) string {
+	switch x := v.(type) {
+	case string:
+		return strings.TrimSpace(x)
+	case float64:
+		if x == float64(int64(x)) {
+			return strconv.FormatInt(int64(x), 10)
+		}
+	case json.Number:
+		return x.String()
+	}
+	return ""
+}
+
+// byExternal reads a record's fields through its external ID, or reports
+// that none has it.
+func (c *Conn) byExternal(ctx context.Context, plan UpdateResult) (id string, current map[string]any, err error) {
+	names := make([]string, 0, len(plan.Applied)+1)
+	for f := range plan.Applied {
+		names = append(names, f)
+	}
+	sort.Strings(names)
+	var rec map[string]any
+	path := fmt.Sprintf("%s/sobjects/%s/%s/%s?fields=%s", c.base(), plan.SObject, plan.ExternalIDField,
+		url.PathEscape(plan.ExternalID), url.QueryEscape(strings.Join(append([]string{"Id"}, names...), ",")))
+	err = c.do(ctx, http.MethodGet, path, nil, &rec)
+	var api *APIError
+	if errors.As(err, &api) && api.Status == http.StatusNotFound {
+		return "", nil, nil
+	}
+	if err != nil {
+		return "", nil, err
+	}
+	current = make(map[string]any, len(names))
+	for _, f := range names {
+		current[f] = rec[f]
+	}
+	id, _ = rec["Id"].(string)
+	return id, current, nil
+}
+
 // plan works out the record and field values a write will set.
 func (c *Conn) plan(op Operation, payload json.RawMessage) (UpdateResult, error) {
 	var doc map[string]any
@@ -431,10 +496,20 @@ func (c *Conn) plan(op Operation, payload json.RawMessage) (UpdateResult, error)
 			applied[sf] = doc[field]
 		}
 		return UpdateResult{SObject: op.SObject, ID: id, Applied: applied}, nil
+	case "upsert":
+		key := externalKey(doc[op.KeyField])
+		if key == "" || strings.ContainsAny(key, "/?#%") || len(key) > 255 {
+			return UpdateResult{}, fmt.Errorf("%w: %s must be a plain external ID, got %v", writeguard.ErrInvalid, op.KeyField, doc[op.KeyField])
+		}
+		applied := map[string]any{}
+		for sf, field := range op.Fields {
+			applied[sf] = doc[field]
+		}
+		return UpdateResult{SObject: op.SObject, Applied: applied, ExternalIDField: op.ExternalIDField, ExternalID: key}, nil
 	case "restore":
 		var prior UpdateResult
-		if err := json.Unmarshal(payload, &prior); err != nil || !idRE.MatchString(prior.ID) || prior.Previous == nil {
-			return UpdateResult{}, fmt.Errorf("%w: restore needs the result of an update", writeguard.ErrInvalid)
+		if err := json.Unmarshal(payload, &prior); err != nil || !idRE.MatchString(prior.ID) || (prior.Previous == nil && !prior.Created) {
+			return UpdateResult{}, fmt.Errorf("%w: restore needs the result of an update or an upsert", writeguard.ErrInvalid)
 		}
 		if prior.SObject != op.SObject {
 			return UpdateResult{}, fmt.Errorf("%w: cannot restore a %s with a %s operation", writeguard.ErrInvalid, prior.SObject, op.SObject)
@@ -474,6 +549,18 @@ func (c *Conn) Simulate(ctx context.Context, name string, payload json.RawMessag
 	if err != nil {
 		return nil, err
 	}
+	if op.Action == "upsert" {
+		id, current, err := c.byExternal(ctx, plan)
+		if err != nil {
+			return nil, err
+		}
+		action := "update"
+		if id == "" {
+			action = "create"
+		}
+		return json.Marshal(map[string]any{"mode": "preview", "sobject": plan.SObject, "action": action, "id": id,
+			plan.ExternalIDField: plan.ExternalID, "current": current, "proposed": plan.Applied})
+	}
 	current, err := c.record(ctx, plan.SObject, plan.ID, plan.Applied)
 	if err != nil {
 		return nil, err
@@ -491,6 +578,22 @@ func (c *Conn) Commit(ctx context.Context, name, _ string, payload json.RawMessa
 	if err != nil {
 		return nil, err
 	}
+	if op.Action == "upsert" {
+		return c.upsert(ctx, plan)
+	}
+	var prior UpdateResult
+	if op.Action == "restore" && json.Unmarshal(payload, &prior) == nil && prior.Created {
+		// Undo an upsert that created the record: delete it.
+		err := c.do(ctx, http.MethodDelete, fmt.Sprintf("%s/sobjects/%s/%s", c.base(), prior.SObject, prior.ID), nil, nil)
+		var api *APIError
+		if errors.As(err, &api) && api.Status == http.StatusNotFound {
+			err = nil // already gone
+		}
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(UpdateResult{SObject: prior.SObject, ID: prior.ID})
+	}
 	plan.Previous, err = c.record(ctx, plan.SObject, plan.ID, plan.Applied)
 	if err != nil {
 		return nil, err
@@ -502,11 +605,45 @@ func (c *Conn) Commit(ctx context.Context, name, _ string, payload json.RawMessa
 	return json.Marshal(plan)
 }
 
+// upsert creates or updates the record with the external ID, keeping the
+// values it replaced so restore can put them back.
+func (c *Conn) upsert(ctx context.Context, plan UpdateResult) (json.RawMessage, error) {
+	id, previous, err := c.byExternal(ctx, plan)
+	if err != nil {
+		return nil, err
+	}
+	var resp struct {
+		ID      string `json:"id"`
+		Created bool   `json:"created"`
+	}
+	path := fmt.Sprintf("%s/sobjects/%s/%s/%s", c.base(), plan.SObject, plan.ExternalIDField, url.PathEscape(plan.ExternalID))
+	if err := c.do(ctx, http.MethodPatch, path, plan.Applied, &resp); err != nil {
+		return nil, err
+	}
+	plan.ID = id
+	if resp.ID != "" {
+		plan.ID = resp.ID
+	}
+	if !idRE.MatchString(plan.ID) {
+		return nil, fmt.Errorf("salesforce: upsert of %s %s returned no record ID", plan.SObject, plan.ExternalID)
+	}
+	// Created when no record had the external ID before the call; otherwise
+	// restore puts back the values this upsert replaced.
+	plan.Created = id == ""
+	if !plan.Created {
+		plan.Previous = previous
+	}
+	return json.Marshal(plan)
+}
+
 // Confirm reads the record back and checks the applied values.
 func (c *Conn) Confirm(ctx context.Context, _ string, result json.RawMessage) error {
 	var r UpdateResult
 	if err := json.Unmarshal(result, &r); err != nil {
 		return err
+	}
+	if len(r.Applied) == 0 {
+		return nil // a restore that deleted the record an upsert created
 	}
 	now, err := c.record(ctx, r.SObject, r.ID, r.Applied)
 	if err != nil {

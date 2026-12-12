@@ -1,0 +1,75 @@
+# The ERP on Infor M3 (CloudSuite Industrial), through the ION API gateway
+# and the M3 REST API's MI transactions. The ION API takes a backend
+# service account: create an "Authorized App" of type Backend Service in
+# ION API, download its .ionapi file, and put its ci, cs, saak and sask in
+# the secret as {"clientId", "clientSecret", "username", "password"}. The
+# token URL is the file's pu + ot, the base URL its iu + "/<tenant>/M3/
+# m3api-rest/v2/execute".
+#
+# TO VERIFY with your tenant: the base URL's shape, that your M3 version
+# takes these transactions with POST and their fields as query parameters
+# (it does with GET), the company parameter's name (cono), and the
+# customer template (CUTM) your company copies new customers from. The
+# fake M3 (pkg/connector/rest/m3test) implements them as written here.
+#
+# M3 answers a refused transaction with HTTP 200 and an errorMessage
+# (errorField below makes that a refusal). A retried create finds the
+# customer by its number (GetBasicData) instead of adding it twice; a
+# saga's undo blocks the customer (status 90), as M3 customers are not
+# deleted once used.
+apiVersion: turgon.dev/v1alpha1
+kind: Connection
+metadata:
+  name: infor-m3
+  description: "Infor M3, through the ION API and MI transactions (paths to verify against your tenant)."
+spec:
+  connector: rest@^1
+  secretRef: openbao://infor-m3/ionapi
+  entities: [Customer]
+  limits: { maxConcurrentCalls: 4, requestsPerSecond: 10 }
+  operations:
+    - { name: create-customer, entity: Customer, direction: write, interface: rest-api, risk: high, compensation: block-customer }
+    - { name: block-customer, entity: Customer, direction: write, interface: rest-api, risk: high }
+    - { name: get-customer, entity: Customer, direction: read, interface: rest-api, risk: read }
+  form:
+    title: Infor M3
+    group: erp
+    fields:
+      - { path: baseURL, label: M3 REST address, hint: "From the .ionapi file: iu/<tenant>/M3/m3api-rest/v2/execute" }
+      - { path: auth.tokenURL, label: Token URL, hint: "From the .ionapi file: pu + ot" }
+      - { path: query.cono, label: Company, hint: "The M3 company number, e.g. 100" }
+      - { path: operations.create-customer.constants.CUTM, label: Customer template, hint: "The template new customers are copied from (CRS610)" }
+    secretLabel: "The .ionapi file's ci, cs, saak and sask, as JSON"
+    grants: ["Read customers (CRS610MI)", "Add and block customers (each waits for approval at first)"]
+  config:
+    baseURL: https://mingle-ionapi.eu1.inforcloudsuite.com/ACME_PRD/M3/m3api-rest/v2/execute
+    auth:
+      type: oauth2-password
+      tokenURL: https://mingle-sso.eu1.inforcloudsuite.com:443/ACME_PRD/as/token.oauth2
+    query: { cono: "100" }
+    checkPath: /CRS610MI/GetBasicData?CUNO=0
+    operations:
+      create-customer:
+        method: POST
+        path: "/CRS610MI/Add?CUNO={{customerNumber}}"
+        bodyFormat: query
+        fields: { CUNM: name, VRNO: vatNumber, TOWN: city, CSCD: country }
+        constants: { CUTM: "TEMPLATE" }
+        errorField: results.0.errorMessage
+        withParams: true
+        existing:
+          path: /CRS610MI/GetBasicData
+          params: { CUNO: "{{customerNumber}}" }
+          items: results.0.records
+      # A saga's undo: the customer is blocked (status 90), never deleted.
+      block-customer:
+        method: POST
+        path: "/CRS610MI/ChgBasicData?CUNO={{params.customerNumber}}"
+        bodyFormat: query
+        constants: { STAT: "90" }
+        errorField: results.0.errorMessage
+      get-customer:
+        method: GET
+        path: "/CRS610MI/GetBasicData?CUNO={{id}}"
+        result: results.0.records.0
+        fields: { CUNM: name, VRNO: vatNumber, TOWN: city, STAT: status }

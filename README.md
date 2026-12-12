@@ -1982,9 +1982,10 @@ MySQL/MariaDB and PostgreSQL databases; the secret is the driver's connection st
 or over SFTP.
 - **Reading**: each new file is one event with all its rows, read once it has stopped changing
   (`settle`, default 10 s) and never moved or deleted. Delimiter, header and UTF-8 or
-  Windows-1252 encoding are set per event. A file over 1 MiB as an event (`maxEventBytes`, at
-  most 4 MiB) is refused by name with what to do, since a run's input travels through
-  Temporal: without this a 2 MB export was retried every second and blocked the files after it.
+  Windows-1252 encoding are set per event. A file up to 32 MiB as an event (`maxEventBytes`, at
+  most 64 MiB) is one run; a larger one is refused by name with what to do, rather than retried
+  forever and blocking the files after it. With `split: N`, a file becomes one event per N rows
+  (`part`, `parts`, `totalRows` in each), up to 999 parts, each its own run.
 - **Writing**: one file per record, named after its key, written under a temporary name and
   then put in place, so a receiving system never reads half a file; a retry that finds the same
   file returns it, and other content under that name is refused.
@@ -1998,6 +1999,32 @@ API needs licence module 4520, enabled by a certified TeamSystem partner. TeamSy
 reference is not public: the journal entry paths and fields are written to its conventions and
 must be checked against your installation (the fake, `rest/tsetest`, implements them as
 written). A posted entry is reversed, never deleted, as a saga's undo.
+
+TeamSystem's **customers** are polled by their last change (`Customer.Changed`, one event per
+change). `teamsystem-customers-to-dynamics` keeps each customer's account in Dynamics 365 up to
+date: the account is upserted by its account number (an alternate key to define in Dataverse),
+so a customer sent twice is still one account. Its undo deactivates the account, never deletes
+it.
+
+**ERP customers to the CRM.** `s4-customers-to-salesforce` does the same from SAP S/4HANA:
+customers created or changed arrive as business partner events through Event Mesh, the customer
+master is read with the event, and the Salesforce account is upserted by the External ID field
+`ERP_Customer_Number__c`. The Salesforce connector's new `upsert` action keeps what it replaced:
+undoing it puts the old values back, or deletes the account if it created it. Both flows were
+run end to end with the worker, Temporal and Postgres against the fakes: a new customer became
+one account, and a later change updated that same account.
+
+**Infor M3** (`examples/connections/infor-m3.yaml`) is reached through the ION API with a backend
+service account (the REST connector's new `oauth2-password` auth; the `.ionapi` file's ci, cs,
+saak and sask are the secret) and M3's MI transactions. Customers are added with `CRS610MI/Add`,
+fields sent as query parameters (`bodyFormat: query`); M3 answers a refused transaction with 200
+and an `errorMessage`, which `errorField` turns into a refusal. A retried add finds the customer
+with `GetBasicData`; the undo blocks it (status 90). **Sage X3** (`examples/connections/sage-x3.yaml`)
+goes through the SData REST API of a folder: sales orders carry the write's key in their customer
+reference, which a retry finds them by, and are deleted as the undo. `salesforce-won-deals-to-sage-x3`
+is the won-deal saga with X3 as the ERP. Both are written to the systems' public conventions and
+tested against fakes (`rest/m3test`, `rest/x3test`): the URLs, transactions and field names are
+to be checked against your tenant or folder.
 
 **Zucchetti** publishes no public REST API for HR or payroll, so Turgon reads what HR Infinity
 installations allow: a read-only view over its database for hires (`zucchetti-hr`, through
@@ -2542,6 +2569,11 @@ the console signs people in with the customer's identity provider, in one of two
   SameSite=Lax session cookie signed with `TURGON_CONSOLE_SESSION_KEY` (the same on every
   replica); the client secret is read from `TURGON_OIDC_CLIENT_SECRET`. Roles come from the
   groups claim (`--oidc-groups-claim`) at sign-in and last for `--session-ttl` (8 hours).
+  With `--database-url`, sessions can be revoked on every replica: signing out (a POST, so a
+  link on another site cannot do it) revokes the session, so a copied cookie stops working, and
+  `turgon console revoke-sessions --user U --by ME` signs a user out everywhere, recorded in the
+  audit log. Do that after removing someone from a group: roles are read at sign-in. Sessions
+  started before this version carry no ID, so after the upgrade everyone signs in once more.
   Register `<--url>/auth/callback` as the app's redirect URI. A page opened without a session,
   such as a link from a notification, goes through sign-in and comes back to that page.
 - **`--auth proxy`**: behind an authenticating reverse proxy such as oauth2-proxy, trusting
@@ -2870,8 +2902,23 @@ helm install turgon deploy/helm/turgon -n integrations \
   --set database.cloudNativePG.enabled=true \
   --set console.auth.trustedProxies={10.42.0.0/16} --set console.auth.approverGroup=turgon-approvers \
   --set 'workers.secretEnvFrom={turgon-connection-secrets}' \
+  -f egress.yaml \
   --set-file specs.shop-orders-to-erp=shop.json
 helm test turgon -n integrations                        # runs `turgon check` for every spec
+```
+
+Egress is closed by default: Turgon's pods reach DNS, the chart's own database and Splink, and
+what `networkPolicy.egressRules` lists, and the chart refuses to render until it lists
+something. List Temporal and every connected system (`egress.yaml` above), or set
+`networkPolicy.allowAllEgress=true`:
+
+```yaml
+networkPolicy:
+  egressRules:
+    - to: [{ namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: temporal } } }]
+      ports: [{ protocol: TCP, port: 7233 }]
+    - to: [{ ipBlock: { cidr: 10.20.0.0/16 } }]          # the ERP's and the shop's networks
+      ports: [{ protocol: TCP, port: 443 }, { protocol: TCP, port: 5432 }]
 ```
 
 To have the console sign people in itself instead of running oauth2-proxy, create a Secret
@@ -3037,6 +3084,15 @@ used it. Turgon's workers, console and MCP servers must share the keys. Temporal
 shows ciphertext; the console decrypts. Failure messages are encrypted too, and the messages of
 map and resolve steps never quote a record (what they would quote is in the encrypted details).
 
+**Large payloads stay out of Temporal.** Temporal refuses payloads over a few MiB, and a large
+event (a payroll export, a big webhook) would otherwise fail its run. Any payload over 256 KiB
+is stored in Turgon's database (`turgon_payloads`, after encryption when it is on, addressed by
+its SHA-256) and only that reference goes through Temporal; reading it back checks the hash.
+Workers, the console and the MCP servers need `--database-url` to read them. The worker prunes
+payloads no run has read for `--payload-retention` (60 days; keep it longer than Temporal's
+history retention). Measured live: a 40,000-line payroll export (4 MB as an event) ran as one
+run, approved and posted as a 40,001-line journal entry.
+
 Connect to Temporal over TLS with `--temporal-tls`, a CA with `--temporal-ca`, mutual TLS with
 `--temporal-cert` and `--temporal-key`, and to Temporal Cloud with `TURGON_TEMPORAL_API_KEY`
 (each flag also reads `TURGON_TEMPORAL_*`). In the chart:
@@ -3162,6 +3218,15 @@ elsewhere:
 ```sh
 bin/turgon audit verify --database-url "$RESTORED_DATABASE_URL"
 ```
+
+Someone who can write to the database could rebuild a consistent chain, so anchor it outside the
+database: `turgon audit anchor --key anchor.key --out anchors.jsonl` signs the log's head with an
+Ed25519 key (`turgon keygen`) and appends it to the file. Run it on a schedule from a place the
+database's administrators cannot write, and keep the file there (a WORM bucket, another system,
+the SIEM). Then `turgon audit verify --anchors anchors.jsonl --public-key anchor.pub` also fails
+when the log was cut short or rewritten after any anchor. Giving `turgon_audit` another owner
+than the role Turgon connects as stops that role from switching off the append-only triggers;
+the SQL is in `docs/security/threat-model.md`.
 
 For a Postgres you run yourself, `scripts/restore-drill.sh SOURCE_URL SCRATCH_URL` rehearses a
 logical backup and restore. It checks that the restored audit chain has the same head, that
@@ -3567,5 +3632,6 @@ against a fake JSON-2 API, not yet against a real Odoo database. TeamSystem Ente
 written to its Web API's conventions, whose journal entry paths are to be checked against a real
 installation; Zucchetti is reached through a view and an export file whose names and columns
 each installation sets. The `sql` connector has not run against SQL Server or Oracle, only
-MariaDB and PostgreSQL. A file larger than an event may carry is refused, not yet split into
-several runs; large payloads (files, webhooks) are not yet kept outside Temporal.
+MariaDB and PostgreSQL. Infor M3 and Sage X3 are tested against fakes written to their public
+conventions, not yet against a tenant or a folder; M3's sales orders (OIS100MI, several
+transactions per order) are not covered.

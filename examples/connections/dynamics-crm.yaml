@@ -21,6 +21,8 @@ spec:
   operations:
     - { name: create-sales-order, entity: SalesOrder, direction: write, interface: rest-api, risk: high, compensation: delete-sales-order }
     - { name: delete-sales-order, entity: SalesOrder, direction: write, interface: rest-api, risk: high }
+    - { name: upsert-customer, entity: Customer, direction: write, interface: rest-api, risk: low, compensation: deactivate-customer }
+    - { name: deactivate-customer, entity: Customer, direction: write, interface: rest-api, risk: low }
     - { name: get-customer, entity: Customer, direction: read, interface: rest-api, risk: read }
   config:
     baseURL: https://contoso.crm4.dynamics.com/api/data/v9.2
@@ -55,6 +57,23 @@ spec:
       delete-sales-order:
         method: DELETE
         path: "/salesorders({{id}})"
+      # An ERP customer becomes, or updates, the account whose account number
+      # is the ERP's customer code. Define accountnumber as an alternate key
+      # of the account table (Power Apps > Tables > Account > Keys) first:
+      # Dataverse upserts by it, so a repeated write finds the account.
+      upsert-customer:
+        method: PATCH
+        path: "/accounts(accountnumber='{{customerNumber}}')"
+        fields: { name: name, turgon_vatnumber: vatNumber, address1_city: city }
+        idFrom: OData-EntityId
+      # The upsert's undo in a saga, run only when a later step of the same
+      # run fails: the account is deactivated (Dataverse's soft delete),
+      # never deleted. It cannot tell an account the upsert created from one
+      # it changed, so put no step after upsert-customer that can fail.
+      deactivate-customer:
+        method: PATCH
+        path: "/accounts({{id}})"
+        constants: { statecode: 1, statuscode: 2 }
       get-customer:
         method: GET
         path: "/accounts({{id}})"

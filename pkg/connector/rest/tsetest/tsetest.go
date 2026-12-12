@@ -1,5 +1,6 @@
 // Package tsetest is a fake TeamSystem Enterprise Web API for tests: journal
-// entries, as examples/connections/teamsystem-enterprise.yaml expects them.
+// entries and customers, as examples/connections/teamsystem-enterprise.yaml
+// expects them.
 // Every call needs the token, the Authorization-Scope header and the
 // company parameter; an entry whose debits and credits differ is refused.
 package tsetest
@@ -10,9 +11,22 @@ import (
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"sort"
+	"strconv"
 	"strings"
 	"sync"
+	"time"
 )
+
+// Customer is a customer master record.
+type Customer struct {
+	Code       string `json:"code"`
+	Name       string `json:"name"`
+	VATNumber  string `json:"vatNumber"`
+	City       string `json:"city"`
+	Blocked    bool   `json:"blocked"`
+	ModifiedAt string `json:"modifiedAt"`
+}
 
 // Entry is a posted journal entry.
 type Entry struct {
@@ -31,9 +45,28 @@ type Server struct {
 	srv              *httptest.Server
 	token, scope, co string
 
-	mu      sync.Mutex
-	entries []*Entry
-	posts   int
+	mu        sync.Mutex
+	entries   []*Entry
+	posts     int
+	customers map[string]*Customer
+	lastMod   time.Time
+}
+
+// PutCustomer creates or changes a customer, stamping modifiedAt (each
+// change later than the last, as the server's clock would).
+func (s *Server) PutCustomer(c Customer) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.customers == nil {
+		s.customers = map[string]*Customer{}
+	}
+	t := time.Now().UTC().Truncate(time.Millisecond)
+	if !t.After(s.lastMod) {
+		t = s.lastMod.Add(time.Millisecond)
+	}
+	s.lastMod = t
+	c.ModifiedAt = t.Format("2006-01-02T15:04:05.000Z")
+	s.customers[c.Code] = &c
 }
 
 // New starts a fake that accepts one token, scope and company.
@@ -167,6 +200,29 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		_ = json.NewEncoder(w).Encode(e)
+	case path == "/sales/customers" && r.Method == http.MethodGet:
+		// $filter=modifiedAt gt <time>, $orderby=modifiedAt asc, $top=N.
+		var after time.Time
+		if f := r.URL.Query().Get("$filter"); f != "" {
+			v, ok := strings.CutPrefix(f, "modifiedAt gt ")
+			t, err := time.Parse(time.RFC3339Nano, strings.Trim(v, "'"))
+			if !ok || err != nil {
+				fail(w, http.StatusBadRequest, "unsupported $filter "+f)
+				return
+			}
+			after = t
+		}
+		list := []*Customer{}
+		for _, c := range s.customers {
+			if t, _ := time.Parse(time.RFC3339Nano, c.ModifiedAt); t.After(after) {
+				list = append(list, c)
+			}
+		}
+		sort.Slice(list, func(i, j int) bool { return list[i].ModifiedAt < list[j].ModifiedAt })
+		if top, err := strconv.Atoi(r.URL.Query().Get("$top")); err == nil && top < len(list) {
+			list = list[:top]
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"value": list})
 	default:
 		fail(w, http.StatusNotFound, "no such resource")
 	}

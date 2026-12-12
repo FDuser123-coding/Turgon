@@ -34,6 +34,7 @@ func approvalsCmd() *cobra.Command {
 			pool.Close()
 			return nil, nil, err
 		}
+		tf.database = dbURL
 		c, err := tf.dial()
 		if err != nil {
 			pool.Close()
