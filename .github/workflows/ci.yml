@@ -87,6 +87,8 @@ jobs:
           go run ./cmd/turgon verify -c examples salesforce-won-deals-to-sage-x3
           go run ./cmd/turgon verify -c examples salesforce-won-deals-to-m3
           go run ./cmd/turgon verify -c examples teamsystem-invoices-to-salesforce
+          go run ./cmd/turgon verify -c examples m3-invoices-to-salesforce
+          go run ./cmd/turgon verify -c examples teamsystem-invoices-to-dynamics
           go run ./cmd/turgon compile -c examples eu-distributor-core -o /dev/null
           go run ./cmd/turgon compile -c examples shop-orders-to-erp -o /dev/null
           go run ./cmd/turgon compile -c examples salesforce-won-deals-to-erp -o /dev/null
@@ -190,7 +192,7 @@ jobs:
           # cluster, with its staleness alert.
           helm template turgon deploy/helm/turgon --kube-version 1.31.0 "${args[@]}" --set audit.anchor.enabled=true \
             --set audit.anchor.out=s3://acme-audit/turgon --set audit.anchor.keySecret=turgon-anchor-key \
-            --set monitoring.rules.enabled=true > /tmp/rendered-anchor.yaml
+            --set audit.anchor.serviceAccountName=turgon-anchor-writer --set monitoring.rules.enabled=true > /tmp/rendered-anchor.yaml
           grep -q -- '--out=s3://acme-audit/turgon' /tmp/rendered-anchor.yaml
           grep -q 'alert: TurgonAuditAnchorStale' /tmp/rendered-anchor.yaml
           if helm template turgon deploy/helm/turgon --kube-version 1.31.0 "${args[@]}" --set audit.anchor.enabled=true \

@@ -1,0 +1,27 @@
+# A customer invoice posted or changed in Infor M3 becomes, or updates, its Invoice__c record on the customer's Salesforce account.
+apiVersion: turgon.dev/v1alpha1
+kind: Recipe
+metadata:
+  name: m3-invoices-to-salesforce
+  version: 1.0.0
+  description: "A customer invoice posted or changed in Infor M3 becomes, or updates, its Invoice__c record on the customer's Salesforce account."
+spec:
+  trigger:
+    source: infor-m3
+    event: Invoice.Changed
+  steps:
+    - map:
+        from: infor-m3.Invoice
+        to: model.Invoice
+        mapping: m3-invoice-to-sf-invoice@1
+    - write:
+        target: salesforce-prod
+        operation: upsert-invoice
+        # Each change is applied once: the invoice and when it changed.
+        idempotencyKey: "{{ source.invoiceNumber }}@{{ source.changed }}"
+        simulate: true
+  policies: [writeback-default]
+  capacity:
+    peakPerSecond: 2
+  slo:
+    p95Latency: 10s

@@ -116,6 +116,7 @@ func New(cfg Config) *Server {
 	}
 	s.mux.HandleFunc("GET /api/me", s.me)
 	s.mux.HandleFunc("GET /api/runs", s.listRuns)
+	s.mux.HandleFunc("GET /api/undos", s.listUndos)
 	s.mux.HandleFunc("GET /api/runs/{id...}", s.getRun)
 	s.mux.HandleFunc("POST /api/decisions", s.decide)
 	s.mux.HandleFunc("POST /api/runs/retry", s.retryRun)

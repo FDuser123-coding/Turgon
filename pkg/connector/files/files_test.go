@@ -6,9 +6,11 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -291,13 +293,11 @@ func TestSplitFileIntoParts(t *testing.T) {
 	put(t, filepath.Join(root, "in"), "PAGHE_A.csv", []byte(b.String()), 2*time.Minute)
 	put(t, filepath.Join(root, "in"), "PAGHE_B.csv", []byte(export), time.Minute)
 
+	// A limit of 2 still reads A whole: the files modified in one
+	// millisecond are read together, so the cursor never stops inside one.
 	first, err := c.Poll(ctx, "Payroll.Exported", 0, 2)
-	if err != nil || len(first) != 2 || !strings.HasSuffix(first[0].ID, "#1") || !strings.HasSuffix(first[1].ID, "#2") {
+	if err != nil || len(first) != 3 || !strings.HasSuffix(first[0].ID, "#1") || !strings.HasSuffix(first[2].ID, "#3") {
 		t.Fatalf("first poll: %v %+v", err, first)
-	}
-	rest, err := c.Poll(ctx, "Payroll.Exported", first[1].Position, 10)
-	if err != nil || len(rest) != 2 {
-		t.Fatalf("rest: %v %+v", err, rest)
 	}
 	var last struct {
 		File        string `json:"file"`
@@ -305,13 +305,15 @@ func TestSplitFileIntoParts(t *testing.T) {
 		Count       int
 		TotalRows   int `json:"totalRows"`
 	}
-	_ = json.Unmarshal(rest[0].Payload, &last)
+	_ = json.Unmarshal(first[2].Payload, &last)
 	if last.File != "PAGHE_A.csv" || last.Part != 3 || last.Parts != 3 || last.Count != 1 || last.TotalRows != 5 {
 		t.Fatalf("third part: %+v", last)
 	}
-	if !strings.HasPrefix(rest[1].ID, "PAGHE_B.csv@") || rest[1].Position <= rest[0].Position {
-		t.Fatalf("next file: %+v", rest[1])
+	rest, err := c.Poll(ctx, "Payroll.Exported", first[2].Position, 10)
+	if err != nil || len(rest) != 1 || !strings.HasPrefix(rest[0].ID, "PAGHE_B.csv@") || rest[0].Position <= first[2].Position {
+		t.Fatalf("next file: %v %+v", err, rest)
 	}
+	rest = append([]connector.Event{first[2]}, rest...)
 	if none, _ := c.Poll(ctx, "Payroll.Exported", rest[1].Position, 10); len(none) != 0 {
 		t.Fatalf("read twice: %+v", none)
 	}
@@ -396,5 +398,66 @@ func TestTurningSplitOnAndOffKeepsThePlace(t *testing.T) {
 		if !strings.HasPrefix(e.ID, "PAGHE_C") {
 			t.Fatalf("read %s again", e.ID)
 		}
+	}
+}
+
+// A file split by the first release and read up to part 1 (its cursor was
+// microseconds*1000+part): after the upgrade parts 2 and 3 are read. Part 1
+// is read again with the same event ID, so it starts no second run.
+func TestSplitCursorFromTheFirstReleaseIsNotLost(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "in")
+	_ = os.Mkdir(dir, 0o755)
+	cfg := config(root)
+	ev := cfg.Events["Payroll.Exported"]
+	ev.Split = 2
+	cfg.Events["Payroll.Exported"] = ev
+	var b strings.Builder
+	b.WriteString("conto;descrizione;dare;avere;centro\r\n")
+	for i := 0; i < 6; i++ {
+		b.WriteString("6410;R;1,00;;CDC01\r\n")
+	}
+	p := filepath.Join(dir, "PAGHE_A.csv")
+	os.WriteFile(p, []byte(b.String()), 0o644)
+	at := time.Now().Add(-time.Minute).Truncate(time.Millisecond).Add(456 * time.Microsecond)
+	os.Chtimes(p, at, at)
+	old := at.UnixMicro()*1000 + 0
+	got, err := New(localStore{root: root}, cfg).Poll(context.Background(), "Payroll.Exported", old, 100)
+	if err != nil || len(got) != 3 {
+		t.Fatalf("%v %+v", err, got)
+	}
+	want := fmt.Sprintf("PAGHE_A.csv@%d#", at.UnixMicro())
+	for i, e := range got {
+		if e.ID != want+strconv.Itoa(i+1) {
+			t.Fatalf("event %d is %s, want the first release's ID %s%d", i, e.ID, want, i+1)
+		}
+	}
+}
+
+// A file that turns up later in a millisecond already read is not read (as
+// a whole file is not, in a folder read without split), and what was read
+// is not read again.
+func TestSplitFileArrivingLateInAMillisecondReadAlready(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "in")
+	_ = os.Mkdir(dir, 0o755)
+	cfg := config(root)
+	ev := cfg.Events["Payroll.Exported"]
+	ev.Split = 2
+	cfg.Events["Payroll.Exported"] = ev
+	c := New(localStore{root: root}, cfg)
+	at := time.Now().Add(-time.Minute).Truncate(time.Second)
+	for _, name := range []string{"PAGHE_B.csv"} {
+		p := filepath.Join(dir, name)
+		os.WriteFile(p, []byte(export), 0o644)
+		os.Chtimes(p, at, at)
+	}
+	first, _ := c.Poll(context.Background(), "Payroll.Exported", 0, 100)
+	p := filepath.Join(dir, "PAGHE_A.csv")
+	os.WriteFile(p, []byte(export), 0o644)
+	os.Chtimes(p, at, at)
+	more, err := c.Poll(context.Background(), "Payroll.Exported", first[len(first)-1].Position, 100)
+	if err != nil || len(more) != 0 {
+		t.Fatalf("%v %+v", err, more)
 	}
 }

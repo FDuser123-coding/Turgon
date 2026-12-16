@@ -21,8 +21,10 @@ metadata:
 spec:
   connector: rest@^1
   secretRef: openbao://sage-x3/web-services-user
-  entities: [SalesOrder, Customer]
+  entities: [SalesOrder, Customer, Invoice]
   limits: { maxConcurrentCalls: 4, requestsPerSecond: 5 }
+  events:
+    - { name: Invoice.Changed, entity: Invoice, interface: polling }
   operations:
     - { name: create-sales-order, entity: SalesOrder, direction: write, interface: rest-api, risk: high, compensation: delete-sales-order }
     - { name: delete-sales-order, entity: SalesOrder, direction: write, interface: rest-api, risk: high }
@@ -39,11 +41,25 @@ spec:
       - { path: user, label: X3 user, hint: "A user with web services enabled" }
       - { path: password, label: Password, hidden: true }
     secretJoin: ":"
-    grants: ["Read customers and sales orders", "Create sales orders (each waits for approval at first)"]
+    grants: ["Read customers, sales orders and sales invoices", "Create sales orders (each waits for approval at first)"]
   config:
     baseURL: https://x3.acme.it:8124/sdata/x3/erp/SEED
     auth: { type: basic }
     checkPath: "/BPCUSTOMER('0')?representation=BPCUSTOMER.$details"
+    events:
+      # Sales invoices posted or changed (paid, credited), by their last
+      # update (UPDDATTIM; to verify against your folder's SINVOICE class).
+      Invoice.Changed:
+        path: /SINVOICE
+        params:
+          representation: SINVOICE.$query
+          where: "UPDDATTIM gt @{{position}}@"
+          orderBy: UPDDATTIM
+          count: "{{limit}}"
+        items: $resources
+        id: NUM
+        position: UPDDATTIM
+        positionFormat: rfc3339
     operations:
       create-sales-order:
         method: POST

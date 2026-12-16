@@ -1,7 +1,9 @@
 package engine
 
 import (
+	"bytes"
 	"context"
+	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
@@ -52,10 +54,10 @@ type ClaimCodec struct {
 	Timeout time.Duration
 }
 
-// claimKey hashes a payload canonically: its metadata in key order, then
-// its data, so the key does not depend on how a map was marshalled.
-func claimKey(p *commonpb.Payload) string {
-	h := sha256.New()
+// canonical is a payload's bytes for naming: its metadata in key order,
+// then its data, so the name does not depend on how a map was marshalled.
+func canonical(p *commonpb.Payload) []byte {
+	var h bytes.Buffer
 	keys := make([]string, 0, len(p.GetMetadata()))
 	for k := range p.GetMetadata() {
 		keys = append(keys, k)
@@ -72,7 +74,36 @@ func claimKey(p *commonpb.Payload) string {
 		write(p.GetMetadata()[k])
 	}
 	write(p.GetData())
-	return "sha256:" + hex.EncodeToString(h.Sum(nil))
+	return h.Bytes()
+}
+
+// claimKey names a payload. With encryption it is an HMAC under the
+// current key, naming that key: an unkeyed hash would let anyone reading
+// the database confirm a guessed payload, and after a key rotation a run
+// stores its own copy, sealed with the new key, instead of reusing one
+// that only a retired key opens.
+func (c ClaimCodec) claimKey(p *commonpb.Payload) string {
+	if enc, ok := c.Seal.(*Codec); ok {
+		return enc.claimMAC(canonical(p))
+	}
+	sum := sha256.Sum256(canonical(p))
+	return "sha256:" + hex.EncodeToString(sum[:])
+}
+
+// matches checks a payload read back against the name it was stored under.
+func (c ClaimCodec) matches(key string, plain *commonpb.Payload, stored []byte) bool {
+	if rest, ok := strings.CutPrefix(key, "hmac:"); ok {
+		enc, isCodec := c.Seal.(*Codec)
+		id, _, _ := strings.Cut(rest, ":")
+		return isCodec && hmac.Equal([]byte(enc.claimMACWith(id, canonical(plain))), []byte(key))
+	}
+	sum := sha256.Sum256(canonical(plain))
+	if "sha256:"+hex.EncodeToString(sum[:]) == key {
+		return true
+	}
+	// Payloads stored by the first release hash the stored bytes.
+	sum = sha256.Sum256(stored)
+	return "sha256:"+hex.EncodeToString(sum[:]) == key
 }
 
 func (c ClaimCodec) ctx() (context.Context, context.CancelFunc) {
@@ -95,7 +126,7 @@ func (c ClaimCodec) Encode(payloads []*commonpb.Payload) ([]*commonpb.Payload, e
 			return nil, temporal.NewNonRetryableApplicationError(
 				fmt.Sprintf("a payload of %d MiB is over the %d MiB Turgon stores", p.Size()>>20, MaxClaimBytes>>20), "PayloadTooLarge", nil)
 		}
-		key := claimKey(p)
+		key := c.claimKey(p)
 		stored := p
 		if c.Seal != nil {
 			sealed, err := c.Seal.Encode([]*commonpb.Payload{p})
@@ -149,9 +180,7 @@ func (c ClaimCodec) Decode(payloads []*commonpb.Payload) ([]*commonpb.Payload, e
 			}
 			plain = opened[0]
 		}
-		// Payloads stored by the first release hash the stored bytes.
-		sum := sha256.Sum256(data)
-		if claimKey(plain) != key && "sha256:"+hex.EncodeToString(sum[:]) != key {
+		if !c.matches(key, plain, data) {
 			return nil, fmt.Errorf("the large payload %s does not match its hash: it was changed in the database", key)
 		}
 		out[i] = plain
@@ -215,5 +244,6 @@ func ConfigurePayloads(enc *Codec, store PayloadStore) {
 
 // IsClaimed reports whether a payload is a reference to a stored one.
 func IsClaimed(p *commonpb.Payload) bool {
-	return string(p.GetMetadata()[metaEncoding]) == encodingClaim && strings.HasPrefix(string(p.GetData()), "sha256:")
+	d := string(p.GetData())
+	return string(p.GetMetadata()[metaEncoding]) == encodingClaim && (strings.HasPrefix(d, "sha256:") || strings.HasPrefix(d, "hmac:"))
 }

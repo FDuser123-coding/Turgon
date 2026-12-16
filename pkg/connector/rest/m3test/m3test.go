@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 )
 
 // Order is a confirmed customer order.
@@ -29,7 +30,15 @@ type Order struct {
 // Items are the item numbers the fake knows.
 var Items = map[string]bool{"A00001": true, "A00002": true, "BMSMN0001": true}
 
-var exportQuery = regexp.MustCompile(`^OAORNO from OOHEAD where OACUOR = '([^']*)'$`)
+// Invoice is a customer invoice header (OINVOH).
+type Invoice struct {
+	IVNO, CUNO, IVDT, CUAM, CUCD string
+	LMTS                         int64 // last changed, milliseconds
+}
+
+var invoiceQuery = regexp.MustCompile(`^UHIVNO, UHCUNO, UHIVDT, UHCUAM, UHCUCD, UHLMTS from OINVOH where UHCONO = 100 and UHLMTS > (\d+)$`)
+
+var exportQuery = regexp.MustCompile(`^OAORNO from OOHEAD where OACONO = 100 and OACUOR = '((?:[^']|'')*)'$`)
 
 // Tenant is the fake's tenant, in its URLs as in Infor CloudSuite's.
 const Tenant = "ACME_PRD"
@@ -46,8 +55,22 @@ type Server struct {
 	batches   map[string]*Order            // unconfirmed, by batch number
 	orders    map[string]*Order            // confirmed, by order number
 	next      int
+	invoices  map[string]*Invoice
+	lastLMTS  int64
 	// FailLine makes AddBatchLine refuse this item.
 	FailLine string
+}
+
+// PutInvoice posts or changes an invoice, stamping LMTS.
+func (s *Server) PutInvoice(inv Invoice) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.invoices == nil {
+		s.invoices = map[string]*Invoice{}
+	}
+	s.lastLMTS = max(s.lastLMTS+1, time.Now().UnixMilli())
+	inv.LMTS = s.lastLMTS
+	s.invoices[inv.IVNO] = &inv
 }
 
 // Orders returns copies of the confirmed orders.
@@ -178,6 +201,22 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			reply(w, name, []map[string]string{}, "", "")
 		}
 	case "EXPORTMI/Select":
+		if m := invoiceQuery.FindStringSubmatch(q.Get("QERY")); m != nil {
+			after, _ := strconv.ParseInt(m[1], 10, 64)
+			// EXPORTMI answers in no particular order, one string per
+			// row, padded; maxrecs=0 means all.
+			recs := []map[string]string{}
+			for _, inv := range s.invoices {
+				if inv.LMTS > after {
+					recs = append(recs, map[string]string{"REPL": strings.Join([]string{inv.IVNO + "   ", inv.CUNO, inv.IVDT, inv.CUAM, inv.CUCD, strconv.FormatInt(inv.LMTS, 10)}, q.Get("SEPC"))})
+				}
+			}
+			if n, _ := strconv.Atoi(q.Get("maxrecs")); n > 0 && n < len(recs) {
+				recs = recs[:n]
+			}
+			reply(w, name, recs, "", "")
+			return
+		}
 		m := exportQuery.FindStringSubmatch(q.Get("QERY"))
 		if m == nil {
 			reply(w, name, nil, "Query not supported by the fake: "+q.Get("QERY"), "QERY")
@@ -185,7 +224,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		recs := []map[string]string{}
 		for _, o := range s.orders {
-			if o.CUOR == m[1] {
+			if o.CUOR == strings.ReplaceAll(m[1], "''", "'") {
 				recs = append(recs, map[string]string{"REPL": o.ORNO})
 			}
 		}

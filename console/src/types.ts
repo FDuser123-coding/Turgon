@@ -116,6 +116,26 @@ export interface RunDetail extends RunSummary {
   failureType?: string;
   /** Fields a refused write's system said were missing. */
   missingFields?: string[];
+  /** Writes the run undid, or tried to, after a step failed. */
+  undos?: Undo[];
+}
+
+/** A write a failed run undid (its compensation). */
+export interface Undo {
+  target: string;
+  operation: string;
+  compensation: string;
+  key?: string;
+  /** undone; skipped (the record was there before); failed (the write stands); running. */
+  status: "undone" | "skipped" | "failed" | "running";
+  error?: string;
+  at: string;
+}
+
+export interface UndoneRun extends RunSummary {
+  failure?: string;
+  failureType?: string;
+  undos: Undo[];
 }
 
 export interface AuditEntry {

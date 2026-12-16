@@ -2,6 +2,8 @@ package engine
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/base64"
 	"errors"
 	"strings"
 	"sync"
@@ -108,4 +110,64 @@ func TestClaimCheck(t *testing.T) {
 		t.Fatalf("%v", err)
 	}
 	var _ converter.PayloadCodec = codec
+}
+
+// Like pgstore.PutPayload: ON CONFLICT (key) DO UPDATE SET used = now(),
+// the first stored bytes stay.
+type firstWins struct {
+	mu   sync.Mutex
+	data map[string][]byte
+}
+
+func (m *firstWins) PutPayload(_ context.Context, key string, data []byte) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.data[key]; !ok {
+		m.data[key] = append([]byte(nil), data...)
+	}
+	return nil
+}
+func (m *firstWins) GetPayload(_ context.Context, key string) ([]byte, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.data[key], nil
+}
+
+func newKey(id string) string {
+	b := make([]byte, 32)
+	rand.Read(b)
+	return id + ":" + base64.StdEncoding.EncodeToString(b)
+}
+
+// A run started after a key rotation stores a large payload whose content
+// was stored before under the old key: it gets its own copy, so retiring
+// the old key (once no run in retention uses it) leaves it readable. The
+// stored name is keyed, not a hash anyone could recompute from a guess.
+func TestClaimAfterKeyRotationNeedsOnlyTheNewKey(t *testing.T) {
+	old, cur := newKey("k1"), newKey("k2")
+	store := &firstWins{data: map[string][]byte{}}
+	c1, _ := NewCodec(old)
+	raw, _ := converter.GetDefaultDataConverter().ToPayload(map[string]any{"rows": strings.Repeat("x", 300<<10)})
+
+	// Before rotation: stored sealed with k1.
+	if _, err := (ClaimCodec{Store: store, Seal: c1}).Encode([]*commonpb.Payload{raw}); err != nil {
+		t.Fatal(err)
+	}
+	// After rotation (k2 first, k1 still listed): a new run, same content.
+	c21, _ := NewCodec(cur + "," + old)
+	ref, err := (ClaimCodec{Store: store, Seal: c21}).Encode([]*commonpb.Payload{raw})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// k1 retired: only k2 remains.
+	c2, _ := NewCodec(cur)
+	if _, err := (ClaimCodec{Store: store, Seal: c2}).Decode(ref); err != nil {
+		t.Fatalf("a run started after the rotation needs the retired key: %v", err)
+	}
+	plainName := (ClaimCodec{}).claimKey(raw)
+	for name := range store.data {
+		if name == plainName || !strings.HasPrefix(name, "hmac:") {
+			t.Fatalf("stored under %q", name)
+		}
+	}
 }

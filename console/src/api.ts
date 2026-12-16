@@ -1,5 +1,5 @@
 import { createDemoApi } from "./demo";
-import type { CheckResult, ConnectPlan, ConnectRequest, ConnectSystems, ConnectTurnedOn, OnboardingDraft, OnboardingTemplate, LegacyAnalyzeRequest, LegacyDrafts, LegacyModule, Alerts, AuditLog, CatalogReport, HeldRequest, LinkResult, MetaDetail, MetaOverview, RunDetail, RunSummary, StewardItem, Sweep, User, Integrations, LegacyInfo, LegacyTranslateRequest, AgentList, AgentCheck } from "./types";
+import type { CheckResult, ConnectPlan, ConnectRequest, ConnectSystems, ConnectTurnedOn, OnboardingDraft, OnboardingTemplate, LegacyAnalyzeRequest, LegacyDrafts, LegacyModule, Alerts, AuditLog, CatalogReport, HeldRequest, LinkResult, MetaDetail, MetaOverview, RunDetail, RunSummary, UndoneRun, StewardItem, Sweep, User, Integrations, LegacyInfo, LegacyTranslateRequest, AgentList, AgentCheck } from "./types";
 
 export class ApiError extends Error {
   constructor(
@@ -34,6 +34,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 const liveApi = {
   me: () => request<User>("/api/me"),
   runs: () => request<RunSummary[]>("/api/runs"),
+  undos: () => request<UndoneRun[]>("/api/undos"),
   run: (id: string) => request<RunDetail>(`/api/runs/${id.split("/").map(encodeURIComponent).join("/")}`),
   audit: () => request<AuditLog[]>("/api/audit"),
   catalog: () => request<CatalogReport>("/api/catalog"),

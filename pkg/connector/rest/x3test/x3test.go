@@ -1,6 +1,7 @@
 // Package x3test is a fake Sage X3 for tests: the SData 2.0 REST API of a
 // folder, with customers (BPCUSTOMER) and sales orders (SORDER), as
-// examples/connections/sage-x3.yaml expects them. Like X3 it takes basic
+// examples/connections/sage-x3.yaml expects them, and sales invoices
+// (SINVOICE) listed by their last update. Like X3 it takes basic
 // authentication and answers refusals with $diagnoses.
 package x3test
 
@@ -10,8 +11,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"regexp"
+	"sort"
+	"strconv"
 	"strings"
 	"sync"
+	"time"
 )
 
 // Folder is the fake's X3 folder (endpoint).
@@ -25,13 +29,15 @@ type Server struct {
 	mu        sync.Mutex
 	customers map[string]map[string]any
 	orders    map[string]map[string]any
+	invoices  map[string]map[string]any
+	lastMod   time.Time
 	next      int
 	Creates   int
 }
 
 // New starts a fake with two customers.
 func New(user, pass string) *Server {
-	s := &Server{user: user, pass: pass, next: 1, customers: map[string]map[string]any{}, orders: map[string]map[string]any{}}
+	s := &Server{user: user, pass: pass, next: 1, customers: map[string]map[string]any{}, orders: map[string]map[string]any{}, invoices: map[string]map[string]any{}}
 	s.customers["C-100"] = map[string]any{"BPCNUM": "C-100", "BPCNAM": "Lovelace GmbH", "CUR": "EUR"}
 	s.customers["C-200"] = map[string]any{"BPCNUM": "C-200", "BPCNAM": "Hopper Industries", "CUR": "EUR"}
 	s.srv = httptest.NewServer(s)
@@ -58,6 +64,19 @@ func (s *Server) Orders() []map[string]any {
 	return out
 }
 
+// PutInvoice posts or changes a sales invoice, stamping UPDDATTIM.
+func (s *Server) PutInvoice(num, customer, date string, amount float64, status int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	t := time.Now().UTC().Truncate(time.Second)
+	if !t.After(s.lastMod) {
+		t = s.lastMod.Add(time.Second)
+	}
+	s.lastMod = t
+	s.invoices[num] = map[string]any{"NUM": num, "BPR": customer, "ACCDAT": date, "AMTATI": amount, "CUR": "EUR",
+		"STA": status, "UPDDATTIM": t.Format(time.RFC3339)}
+}
+
 func diag(w http.ResponseWriter, status int, msg string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
@@ -82,6 +101,29 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer s.mu.Unlock()
 	w.Header().Set("Content-Type", "application/json")
 	switch {
+	case res == "SINVOICE" && r.Method == http.MethodGet && rep == "SINVOICE.$query":
+		// where=UPDDATTIM gt @2026-12-10T10:00:00Z@, orderBy=UPDDATTIM, count=N
+		var after time.Time
+		if w0 := r.URL.Query().Get("where"); w0 != "" {
+			v, ok := strings.CutPrefix(w0, "UPDDATTIM gt @")
+			t, err := time.Parse(time.RFC3339, strings.TrimSuffix(v, "@"))
+			if !ok || err != nil {
+				diag(w, http.StatusBadRequest, "unsupported where "+w0)
+				return
+			}
+			after = t
+		}
+		list := []map[string]any{}
+		for _, inv := range s.invoices {
+			if t, _ := time.Parse(time.RFC3339, inv["UPDDATTIM"].(string)); t.After(after) {
+				list = append(list, inv)
+			}
+		}
+		sort.Slice(list, func(i, j int) bool { return list[i]["UPDDATTIM"].(string) < list[j]["UPDDATTIM"].(string) })
+		if n, err := strconv.Atoi(r.URL.Query().Get("count")); err == nil && n < len(list) {
+			list = list[:n]
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"$resources": list})
 	case res == "SORDER" && r.Method == http.MethodGet && rep == "SORDER.$query":
 		// where=CUSORDREF eq 'X'
 		ref, _ := strings.CutPrefix(r.URL.Query().Get("where"), "CUSORDREF eq '")

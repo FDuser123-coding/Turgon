@@ -16,11 +16,15 @@
 # (errorField below makes that a refusal). A retried create finds the
 # customer by its number (GetBasicData) instead of adding it twice; a
 # saga's undo blocks the customer (status 90), as M3 customers are not
-# deleted once used. A customer found already there is never blocked.
+# deleted once used. A customer found already there is never blocked; nor
+# is one this write's own first attempt added if its answer was lost (the
+# safer of the two mistakes).
 #
 # Customer orders take several transactions (steps): OIS100MI/AddBatchHead
 # with the write's key as the customer's order reference (CUOR, at most 20
-# characters), AddBatchLine for each line, then Confirm. A retry first
+# characters: keep the recipe's idempotencyKey short, e.g. a Salesforce ID;
+# a retried run after an undo adds "~2"), AddBatchLine for each line, then
+# Confirm. A retry first
 # looks the order up by that reference (EXPORTMI on OOHEAD). A step that
 # fails leaves an unconfirmed batch order, which OIS275 lists for cleanup;
 # the retry enters a new one. The undo deletes the order (DltHead, to verify:
@@ -34,8 +38,10 @@ metadata:
 spec:
   connector: rest@^1
   secretRef: openbao://infor-m3/ionapi
-  entities: [Customer, SalesOrder]
+  entities: [Customer, SalesOrder, Invoice]
   limits: { maxConcurrentCalls: 4, requestsPerSecond: 10 }
+  events:
+    - { name: Invoice.Changed, entity: Invoice, interface: polling }
   operations:
     - { name: create-customer, entity: Customer, direction: write, interface: rest-api, risk: high, compensation: block-customer }
     - { name: block-customer, entity: Customer, direction: write, interface: rest-api, risk: high }
@@ -59,6 +65,25 @@ spec:
       tokenURL: https://mingle-sso.eu1.inforcloudsuite.com:443/ACME_PRD/as/token.oauth2
     query: { cono: "100" }
     checkPath: /CRS610MI/GetBasicData?CUNO=0
+    events:
+      # Customer invoices, read from the invoice header table OINVOH with
+      # EXPORTMI by their change timestamp (LMTS, milliseconds). EXPORTMI
+      # answers each row as one string, in no order, so the columns are
+      # named here and every row after the cursor is asked for
+      # (maxrecs=0); Turgon sorts them. Table and field names to verify
+      # against your M3 version; the company is the same as query.cono.
+      Invoice.Changed:
+        method: GET
+        path: /EXPORTMI/Select
+        params:
+          SEPC: ";"
+          HDRS: "0"
+          maxrecs: "0"
+          QERY: "UHIVNO, UHCUNO, UHIVDT, UHCUAM, UHCUCD, UHLMTS from OINVOH where UHCONO = 100 and UHLMTS > {{position}}"
+        items: results.0.records
+        columns: { field: REPL, separator: ";", names: [invoiceNumber, customerNumber, invoiceDate, amount, currency, changed] }
+        id: invoiceNumber
+        position: changed
     operations:
       create-customer:
         method: POST
@@ -113,7 +138,9 @@ spec:
         output: { orderNumber: steps.confirm.ORNO }
         existing:
           path: /EXPORTMI/Select
-          params: { SEPC: ";", HDRS: "0", QERY: "OAORNO from OOHEAD where OACUOR = '{{idempotencyKey}}'" }
+          # The same company as query.cono: an order of another company with
+          # the same reference is not this write's.
+          params: { SEPC: ";", HDRS: "0", QERY: "OAORNO from OOHEAD where OACONO = 100 and OACUOR = '{{idempotencyKey}}'" }
           items: results.0.records
           output: { orderNumber: REPL }
       delete-sales-order:

@@ -25,6 +25,7 @@ var cfg = Config{
 			Fields: map[string]string{"Name": "name", "BillingCity": "city"}},
 		"restore-account": {SObject: "Account", Action: "restore"},
 		"get-account":     {SObject: "Account", Action: "get", Fields: map[string]string{"Name": "name"}},
+		"restore-invoice": {SObject: "Invoice__c", Action: "restore"},
 		"upsert-invoice": {SObject: "Invoice__c", Action: "upsert", ExternalIDField: "ERP_Invoice_Number__c", KeyField: "invoiceNumber",
 			Fields: map[string]string{"Account__r.ERP_Customer_Number__c": "customerNumber", "Amount__c": "total", "Status__c": "status"}},
 	},
@@ -364,5 +365,30 @@ func TestUpsertSetsALookupByTheRelatedExternalID(t *testing.T) {
 	unknown := strings.Replace(strings.Replace(inv, "C0001", "C9999", 1), "0042", "0043", 1)
 	if _, err := c.Commit(ctx, "upsert-invoice", "k3", json.RawMessage(unknown)); !errors.Is(err, writeguard.ErrInvalid) || !strings.Contains(err.Error(), "not found") {
 		t.Fatalf("unknown account: %v", err)
+	}
+}
+
+// Undoing an upsert that moved a record to another account puts the
+// account back: the lookup's ID is what was captured.
+func TestRestoreAnUpsertPutsTheLookupBack(t *testing.T) {
+	c, sf := newConn(t)
+	ctx := context.Background()
+	sf.Put("Account", "001000000000041AAA", map[string]any{"ERP_Customer_Number__c": "C0001"}, time.Now())
+	sf.Put("Account", "001000000000042AAA", map[string]any{"ERP_Customer_Number__c": "C0002"}, time.Now())
+	first, err := c.Commit(ctx, "upsert-invoice", "k1", json.RawMessage(`{"invoiceNumber": "FV-1", "customerNumber": "C0001", "total": 10, "status": "Open"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var r UpdateResult
+	json.Unmarshal(first, &r)
+	moved, err := c.Commit(ctx, "upsert-invoice", "k2", json.RawMessage(`{"invoiceNumber": "FV-1", "customerNumber": "C0002", "total": 10, "status": "Open"}`))
+	if err != nil || sf.Get("Invoice__c", r.ID)["Account__c"] != "001000000000042AAA" {
+		t.Fatalf("move: %v %v", err, sf.Get("Invoice__c", r.ID))
+	}
+	if _, err := c.Commit(ctx, "restore-invoice", "k2#compensate", moved); err != nil {
+		t.Fatal(err)
+	}
+	if got := sf.Get("Invoice__c", r.ID)["Account__c"]; got != "001000000000041AAA" {
+		t.Fatalf("account after undo: %v", got)
 	}
 }

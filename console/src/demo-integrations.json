@@ -113,12 +113,14 @@
       "events": [],
       "operations": [
         "create-sales-order",
-        "upsert-customer"
+        "upsert-customer",
+        "upsert-invoice"
       ],
       "flows": [
         "hubspot-won-deals-to-dynamics",
         "s4-sales-orders-to-dynamics",
-        "teamsystem-customers-to-dynamics"
+        "teamsystem-customers-to-dynamics",
+        "teamsystem-invoices-to-dynamics"
       ]
     },
     {
@@ -248,12 +250,19 @@
       "description": "Infor M3, through the ION API and MI transactions (paths to verify against your tenant).",
       "connector": "rest",
       "product": "HTTP JSON APIs",
-      "role": "target",
-      "events": [],
+      "role": "both",
+      "events": [
+        {
+          "name": "Invoice.Changed",
+          "entity": "Invoice",
+          "delivery": "polling"
+        }
+      ],
       "operations": [
         "create-sales-order"
       ],
       "flows": [
+        "m3-invoices-to-salesforce",
         "salesforce-won-deals-to-m3"
       ]
     },
@@ -498,6 +507,7 @@
         "upsert-invoice"
       ],
       "flows": [
+        "m3-invoices-to-salesforce",
         "s4-customers-to-salesforce",
         "salesforce-won-deals-to-ecc",
         "salesforce-won-deals-to-erp",
@@ -673,6 +683,7 @@
       ],
       "flows": [
         "teamsystem-customers-to-dynamics",
+        "teamsystem-invoices-to-dynamics",
         "teamsystem-invoices-to-salesforce",
         "zucchetti-payroll-to-teamsystem-journal"
       ]
@@ -1505,6 +1516,41 @@
         "erp-db"
       ],
       "slo": "p95 2s"
+    },
+    {
+      "name": "m3-invoices-to-salesforce",
+      "version": "1.0.0",
+      "description": "A customer invoice posted or changed in Infor M3 becomes, or updates, its Invoice__c record on the customer's Salesforce account.",
+      "level": "L1",
+      "deployable": true,
+      "trigger": {
+        "system": "infor-m3",
+        "event": "Invoice.Changed",
+        "delivery": "polling"
+      },
+      "steps": [
+        {
+          "kind": "map",
+          "mapping": "m3-invoice-to-sf-invoice@1.0.0",
+          "from": "infor-m3.Invoice",
+          "to": "model.Invoice",
+          "fields": 7
+        },
+        {
+          "kind": "write",
+          "entity": "Invoice",
+          "system": "salesforce-prod",
+          "operation": "upsert-invoice",
+          "risk": "low",
+          "approval": "policy",
+          "simulation": "preview",
+          "compensation": "restore-invoice"
+        }
+      ],
+      "targets": [
+        "salesforce-prod"
+      ],
+      "slo": "p95 10s"
     },
     {
       "name": "magento-store-orders-to-business-central",
@@ -2393,6 +2439,34 @@
         "dynamics-crm"
       ],
       "slo": "p95 10s"
+    },
+    {
+      "name": "sage-x3-invoices-to-salesforce",
+      "version": "1.0.0",
+      "description": "A sales invoice posted or changed in Sage X3 becomes, or updates, its Invoice__c record on the customer's Salesforce account.",
+      "level": "L1",
+      "deployable": false,
+      "trigger": {
+        "system": "sage-x3",
+        "event": "Invoice.Changed",
+        "delivery": ""
+      },
+      "steps": [
+        {
+          "kind": "map",
+          "mapping": "sage-x3-invoice-to-sf-invoice@1",
+          "from": "sage-x3.Invoice",
+          "to": "model.Invoice"
+        },
+        {
+          "kind": "write",
+          "system": "salesforce-prod",
+          "operation": "upsert-invoice"
+        }
+      ],
+      "targets": [],
+      "slo": "p95 10s",
+      "problem": "Recipe/sage-x3-invoices-to-salesforce@1.0.0: not deployable: 1 field(s) awaiting review"
     },
     {
       "name": "salesforce-won-deals-to-ecc",
@@ -3961,6 +4035,41 @@
           "approval": "policy",
           "simulation": "preview",
           "compensation": "deactivate-customer"
+        }
+      ],
+      "targets": [
+        "dynamics-crm"
+      ],
+      "slo": "p95 10s"
+    },
+    {
+      "name": "teamsystem-invoices-to-dynamics",
+      "version": "1.0.0",
+      "description": "A sales invoice posted or paid in TeamSystem Enterprise becomes, or updates, its ERP invoice row on the customer's account in Dynamics 365.",
+      "level": "L1",
+      "deployable": true,
+      "trigger": {
+        "system": "teamsystem-enterprise",
+        "event": "Invoice.Changed",
+        "delivery": "polling"
+      },
+      "steps": [
+        {
+          "kind": "map",
+          "mapping": "teamsystem-invoice-to-dynamics-invoice@1.0.0",
+          "from": "teamsystem-enterprise.Invoice",
+          "to": "model.Invoice",
+          "fields": 8
+        },
+        {
+          "kind": "write",
+          "entity": "Invoice",
+          "system": "dynamics-crm",
+          "operation": "upsert-invoice",
+          "risk": "low",
+          "approval": "policy",
+          "simulation": "preview",
+          "compensation": "deactivate-invoice"
         }
       ],
       "targets": [

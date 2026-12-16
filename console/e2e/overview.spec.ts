@@ -14,7 +14,7 @@ test("the overview says what needs a person, and filters recipes", async ({ page
   const attention = await rows.count();
   expect(attention).toBeGreaterThan(0);
   expect(attention).toBeLessThan(all);
-  await expect(rows.first().locator(".pill")).not.toHaveText("Healthy");
+  await expect(rows.first().locator(".pill").first()).not.toHaveText("Healthy");
 
   // A recipe opens on its own page, which says what it does.
   await rows.first().locator("a.recipe-name").click();

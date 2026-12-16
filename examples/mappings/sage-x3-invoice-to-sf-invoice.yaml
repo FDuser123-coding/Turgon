@@ -1,0 +1,19 @@
+# A Sage X3 sales invoice (SINVOICE), as Salesforce's Invoice__c record. The
+# number is matched without "/" (see teamsystem-invoice-to-sf-invoice). X3's
+# invoice status STA 3 is taken as paid: check it against your folder.
+apiVersion: turgon.dev/v1alpha1
+kind: Mapping
+metadata:
+  name: sage-x3-invoice-to-sf-invoice
+  version: 1.0.0
+spec:
+  from: sage-x3.Invoice
+  to: model.Invoice
+  fields:
+    - { target: invoiceNumber,  expression: "$replace(NUM, '/', '-')", origin: human, confidence: 1.0 }
+    - { target: name,           expression: "NUM",            origin: human, confidence: 1.0 }
+    - { target: customerNumber, expression: "BPR",            origin: human, confidence: 1.0 }
+    - { target: invoiceDate,    expression: "ACCDAT",         origin: human, confidence: 1.0 }
+    - { target: total,          expression: "$number(AMTATI)", origin: human, confidence: 1.0 }
+    - { target: currency,       expression: "CUR",            origin: human, confidence: 1.0 }
+    - { target: status,         expression: "STA = 3 ? 'Paid' : 'Open'", origin: human, confidence: 0.9 }
