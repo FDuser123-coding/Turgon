@@ -50,6 +50,8 @@ type RunDetail struct {
 	// MissingFields are the fields a refused write's system said were
 	// missing (see meta.RequiredFields).
 	MissingFields []string `json:"missingFields,omitempty"`
+	// Undos are the writes the run undid, or tried to, after a step failed.
+	Undos []Undo `json:"undos,omitempty"`
 }
 
 // Runs is what the console needs from the workflow engine.
@@ -209,6 +211,9 @@ func (t TemporalRuns) Get(ctx context.Context, id string) (RunDetail, error) {
 	}
 	if d.FailureType == engine.ErrTypeInvalid {
 		d.MissingFields = meta.RequiredFields(d.Failure)
+	}
+	if d.Status != "completed" {
+		d.Undos = t.undos(ctx, id, d.RunID)
 	}
 	return d, nil
 }

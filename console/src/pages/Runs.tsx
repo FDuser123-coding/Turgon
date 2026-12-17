@@ -4,7 +4,7 @@ import { Empty, ErrorBanner, Json, Link, Pill, Status } from "../components";
 import { ago, display, duration, humanize, until } from "../format";
 import { refreshAll, usePoll, useSearch } from "../hooks";
 import { SweepChart, SweepLegend } from "../SweepChart";
-import type { User } from "../types";
+import type { Undo, User } from "../types";
 
 // Runs in these states can be started again (console.Retryable).
 export const retryable = (status: string) => ["failed", "timed_out", "terminated", "canceled"].includes(status);
@@ -105,8 +105,112 @@ export function Runs() {
           </table>
         </div>
       )}
+      <Undone flow={flow} />
       <Sweeps />
     </section>
+  );
+}
+
+const undoTone = { undone: "ok", skipped: "neutral", failed: "bad", running: "info" } as const;
+const undoWord = { undone: "undone", skipped: "left as it was", failed: "not undone", running: "undoing" } as const;
+
+// What a failed run undid: a saga takes back its earlier writes when a
+// later step fails. A write it could not undo stands: a person must act.
+function UndoTable({ undos }: { undos: Undo[] }) {
+  return (
+    <>
+      <h2>Undone writes</h2>
+      <p className="muted small">A later step failed, so the run took back the writes it had made.</p>
+      <div className="table-wrap">
+        <table className="list">
+          <thead>
+            <tr>
+              <th>Write</th>
+              <th>Undo</th>
+              <th>Status</th>
+            </tr>
+          </thead>
+          <tbody>
+            {undos.map((u, i) => (
+              <tr key={i}>
+                <td className="mono">
+                  {u.operation} on {u.target}
+                  {u.key && <div className="muted small">{u.key}</div>}
+                </td>
+                <td className="mono">{u.compensation}</td>
+                <td>
+                  <Pill tone={undoTone[u.status]}>{undoWord[u.status]}</Pill>
+                  {u.status === "skipped" && <div className="muted small">The record was there before the run; nothing of the run's to undo.</div>}
+                  {u.error && <div className="small undo-error">{u.error}</div>}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </>
+  );
+}
+
+// Runs that undid writes, newest first: why, and what happened to each.
+function Undone({ flow }: { flow: string | null }) {
+  const { data, error } = usePoll(api.undos);
+  const list = flow && data ? data.filter((r) => r.workflow === flow) : data;
+  if (!error && (!list || list.length === 0)) return null;
+  const failed = (list ?? []).filter((r) => r.undos.some((u) => u.status === "failed")).length;
+  return (
+    <>
+      <div className="section-head">
+        <h2>Undone runs</h2>
+        {failed > 0 && <Pill tone="bad">{failed} with a write not undone</Pill>}
+      </div>
+      <p className="muted small">
+        Runs that took back their writes because a later step failed. A write that could not be undone still stands in its
+        system: fix it there, or retry the run.
+      </p>
+      <ErrorBanner error={error} />
+      {list && list.length > 0 && (
+        <div className="card list-card">
+          <table>
+            <thead>
+              <tr>
+                <th>Run</th>
+                <th>Why</th>
+                <th>Undone</th>
+                <th className="hide-sm nowrap">When</th>
+              </tr>
+            </thead>
+            <tbody>
+              {list.map((r) => (
+                <tr key={r.id + r.runId}>
+                  <td>
+                    <Link to={`/runs/${r.id}`} className="recipe-name">
+                      {humanize(r.workflow)}
+                    </Link>
+                    <span className="mono muted small recipe-id">{r.id.startsWith(r.workflow + "/") ? r.id.slice(r.workflow.length + 1) : r.id}</span>
+                  </td>
+                  <td className="small undo-why" title={r.failure}>
+                    {r.failure ?? r.failureType ?? "a step failed"}
+                  </td>
+                  <td>
+                    <span className="pills">
+                      {r.undos.map((u, i) => (
+                        <Pill key={i} tone={undoTone[u.status]}>
+                          {u.compensation}: {undoWord[u.status]}
+                        </Pill>
+                      ))}
+                    </span>
+                  </td>
+                  <td className="hide-sm nowrap muted" title={r.closed ?? r.started}>
+                    {ago(r.closed ?? r.started)}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </>
   );
 }
 
@@ -241,6 +345,7 @@ export function RunDetail({ id, user }: { id: string; user: User }) {
               ) : null}
             </div>
           )}
+          {run.undos?.length ? <UndoTable undos={run.undos} /> : null}
           {retryable(run.status) && <Retry id={id} user={user} onDone={refresh} />}
           <h2>Writes</h2>
           {run.result?.writes?.length ? (

@@ -12,7 +12,7 @@ metadata:
 spec:
   connector: rest@^1
   secretRef: openbao://dynamics-crm/app-registration
-  entities: [SalesOrder, Customer]
+  entities: [SalesOrder, Customer, Invoice]
   # Service protection allows 6,000 requests per 5 minutes and 52
   # concurrent requests per user; stay well under both.
   limits: { maxConcurrentCalls: 8, requestsPerSecond: 15 }
@@ -23,6 +23,8 @@ spec:
     - { name: delete-sales-order, entity: SalesOrder, direction: write, interface: rest-api, risk: high }
     - { name: upsert-customer, entity: Customer, direction: write, interface: rest-api, risk: low, compensation: deactivate-customer }
     - { name: deactivate-customer, entity: Customer, direction: write, interface: rest-api, risk: low }
+    - { name: upsert-invoice, entity: Invoice, direction: write, interface: rest-api, risk: low, compensation: deactivate-invoice }
+    - { name: deactivate-invoice, entity: Invoice, direction: write, interface: rest-api, risk: low }
     - { name: get-customer, entity: Customer, direction: read, interface: rest-api, risk: read }
   config:
     baseURL: https://contoso.crm4.dynamics.com/api/data/v9.2
@@ -73,6 +75,26 @@ spec:
       deactivate-customer:
         method: PATCH
         path: "/accounts({{id}})"
+        constants: { statecode: 1, statuscode: 2 }
+      # An ERP invoice in a custom table, acme_erpinvoice (publisher prefix
+      # to match yours), upserted by its alternate key acme_invoicenumber
+      # and bound to the account by the account's own alternate key, its
+      # number: Dataverse finds the account. Undone by deactivating it.
+      upsert-invoice:
+        method: PATCH
+        path: "/acme_erpinvoices(acme_invoicenumber='{{invoiceNumber}}')"
+        fields:
+          acme_name: name
+          "acme_Account@odata\\.bind": accountBind
+          acme_invoicedate: invoiceDate
+          acme_duedate: dueDate
+          acme_amount: total
+          acme_currency: currency
+          acme_status: status
+        idFrom: OData-EntityId
+      deactivate-invoice:
+        method: PATCH
+        path: "/acme_erpinvoices({{id}})"
         constants: { statecode: 1, statuscode: 2 }
       get-customer:
         method: GET

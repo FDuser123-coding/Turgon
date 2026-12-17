@@ -1,0 +1,23 @@
+# An Infor M3 customer invoice (OINVOH, read with EXPORTMI), as Salesforce's
+# Invoice__c record. M3 dates are YYYYMMDD; amounts come as text.
+apiVersion: turgon.dev/v1alpha1
+kind: Mapping
+metadata:
+  name: m3-invoice-to-sf-invoice
+  version: 1.0.0
+spec:
+  from: infor-m3.Invoice
+  to: model.Invoice
+  fields:
+    - { target: invoiceNumber,  expression: "invoiceNumber",  origin: human, confidence: 1.0 }
+    - { target: name,           expression: "invoiceNumber",  origin: human, confidence: 1.0 }
+    - { target: customerNumber, expression: "customerNumber", origin: human, confidence: 1.0 }
+    - target: invoiceDate
+      expression: "$substring(invoiceDate, 0, 4) & '-' & $substring(invoiceDate, 4, 2) & '-' & $substring(invoiceDate, 6, 2)"
+      origin: human
+      confidence: 1.0
+    - { target: total,          expression: "$number(amount)", origin: human, confidence: 1.0 }
+    - { target: currency,       expression: "currency",        origin: human, confidence: 1.0 }
+    # Whether it is paid is in M3's customer ledger (FSLEDG), not in the
+    # invoice header: every invoice arrives as open.
+    - { target: status,         expression: "'Open'",          origin: human, confidence: 1.0 }

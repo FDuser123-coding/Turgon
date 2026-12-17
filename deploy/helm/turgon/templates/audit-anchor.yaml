@@ -30,10 +30,13 @@ spec:
             {{- include "turgon.selector" $ | nindent 12 }}
             app.kubernetes.io/component: audit-anchor
         spec:
-          {{- include "turgon.podSettings" $ | nindent 10 }}
+          {{- /* turgon.podSettings, with the service account this job may
+                 be given instead (bound to the bucket's cloud identity). */}}
+          {{- $pod := include "turgon.podSettings" $ | fromYaml }}
           {{- with .serviceAccountName }}
-          serviceAccountName: {{ . }}
+          {{- $_ := set $pod "serviceAccountName" . }}
           {{- end }}
+          {{- toYaml $pod | nindent 10 }}
           restartPolicy: Never
           containers:
             - name: anchor

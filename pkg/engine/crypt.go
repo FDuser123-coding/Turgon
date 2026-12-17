@@ -3,8 +3,11 @@ package engine
 import (
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"regexp"
@@ -34,13 +37,33 @@ const (
 type Codec struct {
 	current string
 	keys    map[string]cipher.AEAD
+	// macKeys are derived from each key, for naming large payloads (see
+	// ClaimCodec) without revealing a hash of their content.
+	macKeys map[string][]byte
+}
+
+// claimMAC names a large payload's canonical bytes under the current key:
+// "hmac:<key id>:<hex>". A payload stored after a key rotation gets a new
+// name, sealed with the new key.
+func (c *Codec) claimMAC(canonical []byte) string {
+	return c.claimMACWith(c.current, canonical)
+}
+
+func (c *Codec) claimMACWith(id string, canonical []byte) string {
+	k, ok := c.macKeys[id]
+	if !ok {
+		return ""
+	}
+	m := hmac.New(sha256.New, k)
+	m.Write(canonical)
+	return "hmac:" + id + ":" + hex.EncodeToString(m.Sum(nil))
 }
 
 var keyIDRE = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
 
 // NewCodec parses keys as "id:base64key,id:base64key", each key 32 bytes.
 func NewCodec(spec string) (*Codec, error) {
-	c := &Codec{keys: map[string]cipher.AEAD{}}
+	c := &Codec{keys: map[string]cipher.AEAD{}, macKeys: map[string][]byte{}}
 	for _, part := range strings.Split(spec, ",") {
 		id, b64, ok := strings.Cut(strings.TrimSpace(part), ":")
 		if !ok || !keyIDRE.MatchString(id) {
@@ -59,6 +82,11 @@ func NewCodec(spec string) (*Codec, error) {
 			return nil, err
 		}
 		c.keys[id] = aead
+		// A separate key for naming payloads, derived so the encryption
+		// key itself is never used for anything else.
+		d := hmac.New(sha256.New, key)
+		d.Write([]byte("turgon payload claim names"))
+		c.macKeys[id] = d.Sum(nil)
 		if c.current == "" {
 			c.current = id
 		}

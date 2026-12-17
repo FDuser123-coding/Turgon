@@ -133,10 +133,15 @@ spec:
       rules:
         # kube-state-metrics reports when the anchor CronJob last succeeded.
         - alert: TurgonAuditAnchorStale
+          # Stale, or never succeeded although the CronJob is older than
+          # that (a fresh install has not had its first run yet).
           expr: |
             (time() - max(kube_cronjob_status_last_successful_time{namespace="{{ .Release.Namespace }}", cronjob="{{ include "turgon.fullname" . }}-audit-anchor"}))
               > {{ .Values.audit.anchor.staleAfterMinutes }} * 60
-            or absent(kube_cronjob_status_last_successful_time{namespace="{{ .Release.Namespace }}", cronjob="{{ include "turgon.fullname" . }}-audit-anchor"})
+            or
+            ((time() - max(kube_cronjob_created{namespace="{{ .Release.Namespace }}", cronjob="{{ include "turgon.fullname" . }}-audit-anchor"}))
+              > {{ .Values.audit.anchor.staleAfterMinutes }} * 60
+              unless max(kube_cronjob_status_last_successful_time{namespace="{{ .Release.Namespace }}", cronjob="{{ include "turgon.fullname" . }}-audit-anchor"}))
           for: 15m
           labels: { severity: warning }
           annotations:

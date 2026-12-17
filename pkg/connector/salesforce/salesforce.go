@@ -470,9 +470,13 @@ func externalKey(v any) string {
 func (c *Conn) byExternal(ctx context.Context, plan UpdateResult) (id string, current map[string]any, err error) {
 	names := make([]string, 0, len(plan.Applied)+1)
 	for f := range plan.Applied {
-		if !strings.Contains(f, ".") { // a lookup set by a related external ID is not read back
-			names = append(names, f)
+		if rel, _, related := strings.Cut(f, "."); related {
+			// A lookup set through a related external ID: what restore
+			// puts back is the lookup field itself (the account's ID).
+			names = append(names, lookupField(rel))
+			continue
 		}
+		names = append(names, f)
 	}
 	sort.Strings(names)
 	var rec map[string]any
@@ -492,6 +496,15 @@ func (c *Conn) byExternal(ctx context.Context, plan UpdateResult) (id string, cu
 	}
 	id, _ = rec["Id"].(string)
 	return id, current, nil
+}
+
+// lookupField is the ID field behind a relationship: Account__r is
+// Account__c; a standard one such as Account is AccountId.
+func lookupField(rel string) string {
+	if base, ok := strings.CutSuffix(rel, "__r"); ok {
+		return base + "__c"
+	}
+	return rel + "Id"
 }
 
 // plan works out the record and field values a write will set.
@@ -608,6 +621,11 @@ func (c *Conn) Commit(ctx context.Context, name, _ string, payload json.RawMessa
 			return nil, err
 		}
 		return json.Marshal(UpdateResult{SObject: prior.SObject, ID: prior.ID})
+	}
+	if len(plan.Applied) == 0 {
+		// Nothing of the run's to put back (an upsert that found the
+		// record made by someone else just before).
+		return json.Marshal(UpdateResult{SObject: plan.SObject, ID: plan.ID})
 	}
 	plan.Previous, err = c.record(ctx, plan.SObject, plan.ID, plan.Applied)
 	if err != nil {

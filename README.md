@@ -353,7 +353,9 @@ configuration only: each Connection declares its events, reads and writes as HTT
   value inside a quoted literal is doubled). When it lists a record, the create is not sent and
   that record is the result, with `"existing": true`. `keyField` names the API field the create
   stores the key in, so the lookup and the record agree. An answer that lacks the list at its top
-  level is an error, not "no record".
+  level is an error, not "no record". A lookup that does not use the key (a customer found by
+  its tax code, a record that was there before Turgon) marks the result as found already there,
+  and its undo is then skipped: Turgon never deletes or blocks a record it did not create.
 - **Creates are previewed** as the request they would send, so approvers see the exact body, and a
   payload missing a field fails before anyone approves.
 - Client errors fail the step at once; rate limits and server errors are retried.
@@ -1985,7 +1987,10 @@ or over SFTP.
   Windows-1252 encoding are set per event. A file up to 32 MiB as an event (`maxEventBytes`, at
   most 64 MiB) is one run; a larger one is refused by name with what to do, rather than retried
   forever and blocking the files after it. With `split: N`, a file becomes one event per N rows
-  (`part`, `parts`, `totalRows` in each), up to 999 parts, each its own run.
+  (`part`, `parts`, `totalRows` in each), up to 999 parts, each its own run. A poll reads every
+file of the same millisecond together, even past its limit, so a part is never left behind
+between two polls; a file that shows up later with the same modification time as files already
+read is not read (give files distinct times, or put them in place with a rename).
 - **Writing**: one file per record, named after its key, written under a temporary name and
   then put in place, so a receiving system never reads half a file; a retry that finds the same
   file returns it, and other content under that name is refused.
@@ -2018,13 +2023,16 @@ one account, and a later change updated that same account.
 service account (the REST connector's new `oauth2-password` auth; the `.ionapi` file's ci, cs,
 saak and sask are the secret) and M3's MI transactions. Customers are added with `CRS610MI/Add`,
 fields sent as query parameters (`bodyFormat: query`); M3 answers a refused transaction with 200
-and an `errorMessage`, which `errorField` turns into a refusal. A retried add finds the customer
+and an `errorMessage`, which `errorField` turns into a refusal. Every query is for company 100
+(`OACONO`, `UHCONO`): change it to yours. A retried add finds the customer
 with `GetBasicData`; the undo blocks it (status 90), but never a customer it found already
 there. Customer orders take several transactions, which the REST connector's `steps` run in
 order, each able to use what the earlier ones returned (`{{steps.head.ORNO}}`), one call per
 line with `forEach`: `OIS100MI/AddBatchHead` with the write's key as the order's reference,
 `AddBatchLine` for each line, then `Confirm`. A retry finds a confirmed order by its reference
-(`EXPORTMI`); a step that fails leaves an unconfirmed batch order, listed in OIS275. The undo
+(`EXPORTMI`, which M3 limits to the reference's 20 characters: the connection keeps the key's
+last 18 and a `~2` suffix on a second attempt); a step that fails leaves an unconfirmed batch
+order, listed in OIS275. The undo
 deletes the order. `salesforce-won-deals-to-m3` is the won-deal saga with M3. **Sage X3** (`examples/connections/sage-x3.yaml`)
 goes through the SData REST API of a folder: sales orders carry the write's key in their customer
 reference, which a retry finds them by, and are deleted as the undo. `salesforce-won-deals-to-sage-x3`
@@ -2040,7 +2048,18 @@ record by its number (`ERP_Invoice_Number__c`), linked to the customer's account
 account's ERP number (`Account__r.ERP_Customer_Number__c`: Salesforce finds the account; an
 unknown number is refused). Salesforce cannot address an external ID containing "/", so
 `FV2026/0042` is matched as `FV2026-0042` and kept as printed in `Name`. Live: the invoice was
-created on the account, and paying it in TeamSystem updated the same record to Paid.
+created on the account, and paying it in TeamSystem updated the same record to Paid. The undo
+of such an upsert puts back the fields it changed, the account link included.
+
+Two more ERPs send their invoices to Salesforce the same way: `sage-x3-invoices-to-salesforce`
+reads X3's `SINVOICE` by its last update (`UPDDATTIM`), and `m3-invoices-to-salesforce` reads M3's
+invoice header (`OINVOH`) with `EXPORTMI`. EXPORTMI returns each row as one padded string in no
+order: the REST connector's `columns` option names its fields (`field`, `separator`, `names`),
+trims them, and the rows are then sorted by position. The X3 recipe is held for review on
+purpose: its paid/open rule (`STA = 3`) depends on how the folder is set up. And
+`teamsystem-invoices-to-dynamics` upserts TeamSystem's invoices into Dynamics 365 as an
+`acme_erpinvoice` row by its number, bound to the account by its account number
+(`acme_Account@odata.bind`); an unknown account is refused, and the undo deactivates the row.
 
 **Zucchetti** publishes no public REST API for HR or payroll, so Turgon reads what HR Infinity
 installations allow: a read-only view over its database for hires (`zucchetti-hr`, through
@@ -2523,6 +2542,13 @@ Each recipe has a page (`/recipes/<name>`): its alerts first, with their runbook
 operator, a silence; its last 24 hours; what it does, a plain sentence per step; its steps in
 detail (the event and how it arrives, the customer match, each write with its risk, dry run,
 approval and undo); and its recent runs.
+
+**Undone writes.** When a run fails after some of its writes, Turgon undoes them in reverse
+order. The run's page lists each undo: which write, how (delete, cancel, block, restore), and
+whether it was undone, left as it was (the record was there before Turgon), still running, or
+not undone, with the system's error. The Runs page lists the recent failed runs that undid
+writes, with the reason they failed and a mark on those with a write that could not be undone:
+those need a person, in the target system.
 
 **Recipes and systems** maps what is connected to what, drawn from `--catalog`: the systems that
 send events, linked through Turgon to those it writes to, every recipe's steps and live runs,
@@ -3107,8 +3133,12 @@ map and resolve steps never quote a record (what they would quote is in the encr
 **Large payloads stay out of Temporal.** Temporal refuses payloads over a few MiB, and a large
 event (a payroll export, a big webhook) would otherwise fail its run. Any payload over 256 KiB
 is stored in Turgon's database (`turgon_payloads`, encrypted when payload encryption is on) under
-the SHA-256 of its content, so the same payload encoded again is stored once; only that
-reference, itself encrypted, goes through Temporal, and reading it back checks the hash. These
+a name derived from its content, so the same payload encoded again is stored once; only that
+reference, itself encrypted, goes through Temporal, and reading it back checks the content. With
+payload encryption on, the name is an HMAC keyed per payload key (`hmac:<key id>:...`), so it
+does not reveal a payload someone could guess; after a key rotation, payloads are named with the
+new key, and those named with an old one are read as long as that key is listed. Without
+encryption the name is the plain SHA-256. These
 database calls run in workflow code, so Temporal's deadlock detector is paused around them.
 Workers, the console and the MCP servers need `--database-url` to read them. The worker prunes
 payloads no run has read for `--payload-retention` (60 days; keep it longer than Temporal's
@@ -3254,8 +3284,11 @@ the bucket's Object Lock in compliance mode, no one can remove an anchor during 
 not even with the key or the cluster. In the chart, `audit.anchor` runs it as a CronJob (every
 30 minutes by default), with the key from a Secret and the bucket's credentials from `envFrom`
 or a service account bound to a cloud identity; it refuses an `out` that is not a bucket. With
-`monitoring.rules`, `TurgonAuditAnchorStale` fires when no anchor job succeeded for two hours
-(from kube-state-metrics). Giving `turgon_audit` another owner
+`monitoring.rules`, `TurgonAuditAnchorStale` fires when no anchor job succeeded for two hours,
+including when one never did since the CronJob was created (from kube-state-metrics). The job's
+pod takes the chart's pod settings (security context, node selection, tolerations), and
+`audit.anchor.serviceAccountName` gives it its own service account, for a cloud identity that
+can write to the bucket while the workers cannot. Giving `turgon_audit` another owner
 than the role Turgon connects as stops that role from switching off the append-only triggers;
 the SQL is in `docs/security/threat-model.md`.
 

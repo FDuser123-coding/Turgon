@@ -222,6 +222,18 @@ export function createDemoApi() {
       status: "completed", started: at(17), closed: at(16.9), skipped: "02-resolve: a SalesOrder from exact-online without a cross-reference",
       result: { writes: [], skipped: "02-resolve: a SalesOrder from exact-online without a cross-reference" },
       event: { id: "0d9c8b7a-1111-4e3a-8b2c-6f1e0d9c8b7a", position: 1820, name: "SalesOrder.Deleted", payload: { EntityKey: "0d9c8b7a-1111-4e3a-8b2c-6f1e0d9c8b7a", EntityType: 32, DeletedDate: "/Date(1794322945192)/" } } },
+    // Sagas that undid their first write because the write-back failed.
+    { id: "salesforce-won-deals-to-m3/006000000000003AAA@1790262000000", runId: "r13", workflow: "salesforce-won-deals-to-m3", status: "failed",
+      started: at(36), closed: at(35.8), failureType: "TurgonRejected",
+      failure: "update-opportunity on salesforce-prod refused: salesforce 400 FIELD_CUSTOM_VALIDATION_EXCEPTION: Closed opportunities cannot be changed",
+      undos: [{ target: "infor-m3", operation: "create-sales-order", compensation: "delete-sales-order", key: "006000000000003AAA", status: "undone", at: at(35.8) }],
+      event: { id: "006000000000003AAA@1790262000000", position: 1790262000000, name: "Opportunity.ClosedWon", payload: { Id: "006000000000003AAA", AccountId: "001000000000001AAA", Amount: 2900 } } },
+    { id: "salesforce-won-deals-to-erp/006000000000004AAA@1790262500000", runId: "r14", workflow: "salesforce-won-deals-to-erp", status: "failed",
+      started: at(70), closed: at(69.5), failureType: "TurgonCompensationFailed",
+      failure: "step failed and 1 compensation(s) failed: update-opportunity on salesforce-prod: salesforce 503 SERVER_UNAVAILABLE",
+      undos: [{ target: "erp-db", operation: "create-sales-order", compensation: "cancel-sales-order", key: "006000000000004AAA", status: "failed",
+        error: "order 9 is shipped and can no longer be cancelled", at: at(69.5) }],
+      event: { id: "006000000000004AAA@1790262500000", position: 1790262500000, name: "Opportunity.ClosedWon", payload: { Id: "006000000000004AAA", AccountId: "001000000000001AAA", Amount: 5100 } } },
     { id: "shop-orders-to-erp/2", runId: "r2", workflow: "shop-orders-to-erp", status: "failed", started: at(95), closed: at(94.9),
       failure: "writeguard: simulation: write payload invalid: null value in column \"lines\" violates not-null constraint", failureType: "TurgonInvalid",
       result: undefined, event: { id: "2", position: 2, name: "Order.Created", payload: { order_number: 2002, total: "99000", items: [] } } },
@@ -629,6 +641,12 @@ export function createDemoApi() {
       return delay({ retried: r.id });
     },
     runs: () => delay(runs.map(summary)),
+    undos: () =>
+      delay(
+        runs
+          .filter((r) => r.undos?.length)
+          .map((r) => ({ ...summary(r), failure: r.failure, failureType: r.failureType, undos: r.undos ?? [] })),
+      ),
     run: (id: string) => {
       const r = runs.find((x) => x.id === id);
       return r ? delay(r) : Promise.reject(new Error("run not found"));

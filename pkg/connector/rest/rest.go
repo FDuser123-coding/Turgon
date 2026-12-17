@@ -99,6 +99,10 @@ type Event struct {
 	// that keeps them (Exact Online): a cursor cut to the second would
 	// re-read the rest of its second on every poll.
 	PositionFormat string `json:"positionFormat,omitempty"`
+	// Columns splits each item's delimited text into named fields before
+	// anything else reads it, for APIs that answer rows as one string:
+	// Infor M3's EXPORTMI/Select gives {"REPL": "C0001;FV42;1220.50"}.
+	Columns *Columns `json:"columns,omitempty"`
 	// Order is the API's list order: "asc" (default, oldest first) or
 	// "desc" (newest first, as Stripe lists). A descending list is paged
 	// back to the cursor, so a burst of new items is never skipped.
@@ -340,6 +344,11 @@ func (c Config) validate() error {
 		return err
 	}
 	for name, e := range c.Events {
+		if e.Columns != nil {
+			if err := e.Columns.validate(); err != nil {
+				return fmt.Errorf("event %s: %w", name, err)
+			}
+		}
 		// An event with a sweep and no path is swept only: for an API
 		// that lists no deletions at all (Business Central's).
 		if !strings.HasPrefix(e.Path, "/") && !(e.Path == "" && e.Sweep != nil) {
@@ -838,6 +847,7 @@ func (c *Conn) poll(ctx context.Context, event string, after int64, limit int) (
 		if !ok && !emptyList(resp, e.Items) {
 			return nil, fmt.Errorf("rest: %s: response has no item array at %q", e.Path, e.Items)
 		}
+		list = e.Columns.split(list)
 		if e.Unordered && len(list) >= e.MaxItems {
 			from, complete, err := c.narrow(ctx, e, event, after, limit)
 			if err != nil {
@@ -972,6 +982,7 @@ func (c *Conn) narrow(ctx context.Context, e Event, event string, after int64, l
 		if !ok && !emptyList(resp, e.Items) {
 			return nil, fmt.Errorf("rest: %s: response has no item array at %q", e.Path, e.Items)
 		}
+		list = e.Columns.split(list)
 		return list, nil
 	}
 	// lo's answer is full. Items newer than settle allows are not read
@@ -1556,9 +1567,12 @@ func (c *Conn) Commit(ctx context.Context, name, key string, payload json.RawMes
 	if err != nil {
 		return nil, err
 	}
-	if doc[preexistingKey] == true {
+	if doc[preexistingKey] == true && strings.Contains(key, "#compensate") {
 		// An undo given the result of a write that found its record
-		// already there: there is nothing of this run's to undo.
+		// already there: there is nothing of this run's to undo. (When
+		// the write's own first attempt made the record and its answer
+		// was lost, the record stays too: leaving a record of the run's
+		// is safer than blocking one that predates it.)
 		return json.Marshal(map[string]any{"skipped": "the record existed before the write; it is left as it is"})
 	}
 	vars, body := doc, any(nil)
@@ -1619,7 +1633,7 @@ func (c *Conn) Commit(ctx context.Context, name, key string, payload json.RawMes
 			// Found by a business key (a customer number), not by this
 			// write's own key: the record may well predate the write, so
 			// its undo must leave it alone.
-			preexisting := op.KeyField == "" && !op.Existing.usesKey()
+			preexisting := !op.Existing.usesKey()
 			if op.WithParams {
 				// The same shape as a fresh write's result, so its undo
 				// finds the params either way.
@@ -1787,4 +1801,46 @@ func or(v, def string) string {
 		return def
 	}
 	return v
+}
+
+// Columns names the parts of a delimited field.
+type Columns struct {
+	Field     string   `json:"field"`
+	Separator string   `json:"separator"`
+	Names     []string `json:"names"`
+}
+
+func (c *Columns) validate() error {
+	if c.Field == "" || c.Separator == "" || len(c.Names) == 0 {
+		return fmt.Errorf("columns needs field, separator and names")
+	}
+	return nil
+}
+
+// split replaces each item by its named columns (values trimmed, as M3 pads
+// them); an item without the field is left as it is.
+func (c *Columns) split(list []any) []any {
+	if c == nil {
+		return list
+	}
+	out := make([]any, len(list))
+	for i, it := range list {
+		item, ok := it.(map[string]any)
+		text, isText := lookup(item, c.Field).(string)
+		if !ok || !isText {
+			out[i] = it
+			continue
+		}
+		parts := strings.Split(text, c.Separator)
+		row := make(map[string]any, len(c.Names))
+		for j, name := range c.Names {
+			if j < len(parts) {
+				row[name] = strings.TrimSpace(parts[j])
+			} else {
+				row[name] = ""
+			}
+		}
+		out[i] = row
+	}
+	return out
 }

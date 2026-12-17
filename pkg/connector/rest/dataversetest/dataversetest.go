@@ -33,6 +33,7 @@ type Dataverse struct {
 	tokens   map[string]time.Time
 	orders   map[string]map[string]any // by salesorderid
 	accounts map[string]map[string]any
+	invoices map[string]map[string]any
 	now      func() time.Time
 	srv      *httptest.Server
 	// FailUpserts makes order upserts fail with 400, as a plug-in that
@@ -130,6 +131,11 @@ var (
 	byKey  = regexp.MustCompile(`^salesorders\(turgon_externalref='((?:[^']|'')+)'\)$`)
 	byID   = regexp.MustCompile(`^(salesorders|accounts)\(([0-9a-f-]{36})\)$`)
 	bindRE = regexp.MustCompile(`^/accounts\(([0-9a-f-]{36})\)$`)
+	// An ERP invoice (a custom table) upserted by its number.
+	invoiceKey = regexp.MustCompile(`^acme_erpinvoices\(acme_invoicenumber='((?:[^']|'')+)'\)$`)
+	// An account bound by its alternate key.
+	accountBindKey = regexp.MustCompile(`^/accounts\(accountnumber='((?:[^']|'')+)'\)$`)
+	invoiceByID    = regexp.MustCompile(`^acme_erpinvoices\(([0-9a-f-]{36})\)$`)
 	// An account upserted by the accountnumber alternate key.
 	accountKey = regexp.MustCompile(`^accounts\(accountnumber='((?:[^']|'')+)'\)$`)
 )
@@ -158,6 +164,20 @@ func (d *Dataverse) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		reply(w, http.StatusOK, map[string]any{"UserId": "11111111-2222-3333-4444-555555555555", "BusinessUnitId": "b", "OrganizationId": "o"})
 	case res == "salesorders" && r.Method == http.MethodGet:
 		d.list(w, r)
+	case invoiceKey.MatchString(res) && r.Method == http.MethodPatch:
+		d.upsertInvoice(w, r, strings.ReplaceAll(invoiceKey.FindStringSubmatch(res)[1], "''", "'"))
+	case invoiceByID.MatchString(res) && r.Method == http.MethodPatch:
+		inv := d.invoices[invoiceByID.FindStringSubmatch(res)[1]]
+		if inv == nil {
+			fail(w, http.StatusNotFound, "0x80040217", "acme_erpinvoice Does Not Exist")
+			return
+		}
+		var in map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&in)
+		for k, v := range in {
+			inv[k] = v
+		}
+		w.WriteHeader(http.StatusNoContent)
 	case accountKey.MatchString(res) && r.Method == http.MethodPatch:
 		d.upsertAccount(w, r, strings.ReplaceAll(accountKey.FindStringSubmatch(res)[1], "''", "'"))
 	case byKey.MatchString(res) && r.Method == http.MethodPatch:
@@ -417,6 +437,67 @@ func (d *Dataverse) Account(number string) map[string]any {
 		if a["accountnumber"] == number {
 			out := map[string]any{}
 			for k, v := range a {
+				out[k] = v
+			}
+			return out
+		}
+	}
+	return nil
+}
+
+// upsertInvoice creates or updates an ERP invoice row, binding its account
+// by the account's alternate key (accountnumber), as Dataverse does.
+func (d *Dataverse) upsertInvoice(w http.ResponseWriter, r *http.Request, number string) {
+	var in map[string]any
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+		fail(w, http.StatusBadRequest, "0x80048d19", "Error identified in Payload provided by the user for Entity :'acme_erpinvoices'")
+		return
+	}
+	if bind, ok := in["acme_Account@odata.bind"].(string); ok {
+		m := accountBindKey.FindStringSubmatch(bind)
+		var id string
+		if m != nil {
+			for aid, a := range d.accounts {
+				if a["accountnumber"] == strings.ReplaceAll(m[1], "''", "'") {
+					id = aid
+				}
+			}
+		}
+		if id == "" {
+			fail(w, http.StatusBadRequest, "0x80060891", "A record with the specified key values does not exist in account entity: "+bind)
+			return
+		}
+		delete(in, "acme_Account@odata.bind")
+		in["_acme_account_value"] = id
+	}
+	if d.invoices == nil {
+		d.invoices = map[string]map[string]any{}
+	}
+	var id string
+	for iid, inv := range d.invoices {
+		if inv["acme_invoicenumber"] == number {
+			id = iid
+		}
+	}
+	if id == "" {
+		id = guid()
+		d.invoices[id] = map[string]any{"acme_erpinvoiceid": id, "acme_invoicenumber": number, "statecode": 0}
+	}
+	for k, v := range in {
+		d.invoices[id][k] = v
+	}
+	w.Header().Set("OData-EntityId", fmt.Sprintf("https://%s%s/acme_erpinvoices(%s)", r.Host, API, id))
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// Invoice returns a copy of the ERP invoice row with the number.
+func (d *Dataverse) Invoice(number string) map[string]any {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for _, inv := range d.invoices {
+		if inv["acme_invoicenumber"] == number {
+			out := map[string]any{}
+			for k, v := range inv {
 				out[k] = v
 			}
 			return out

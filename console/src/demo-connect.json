@@ -1521,6 +1521,65 @@
    }
   },
   "infor-m3": {
+   "m3-invoices-to-salesforce": {
+    "recipe": "zzdemo-m3-invoices-to-salesforce",
+    "from": "m3-invoices-to-salesforce@1.0.0",
+    "description": "A customer invoice posted or changed in Infor M3 becomes, or updates, its Invoice__c record on the customer's Salesforce account.",
+    "deployable": true,
+    "level": "L1",
+    "fields": [
+     {
+      "mapping": "zzdemo-m3-invoice-to-sf-invoice",
+      "target": "invoiceNumber",
+      "expression": "invoiceNumber",
+      "status": "matched"
+     },
+     {
+      "mapping": "zzdemo-m3-invoice-to-sf-invoice",
+      "target": "name",
+      "expression": "invoiceNumber",
+      "status": "matched"
+     },
+     {
+      "mapping": "zzdemo-m3-invoice-to-sf-invoice",
+      "target": "customerNumber",
+      "expression": "customerNumber",
+      "status": "matched"
+     },
+     {
+      "mapping": "zzdemo-m3-invoice-to-sf-invoice",
+      "target": "invoiceDate",
+      "expression": "$substring(invoiceDate, 0, 4) \u0026 '-' \u0026 $substring(invoiceDate, 4, 2) \u0026 '-' \u0026 $substring(invoiceDate, 6, 2)",
+      "status": "matched"
+     },
+     {
+      "mapping": "zzdemo-m3-invoice-to-sf-invoice",
+      "target": "total",
+      "expression": "$number(amount)",
+      "status": "matched"
+     },
+     {
+      "mapping": "zzdemo-m3-invoice-to-sf-invoice",
+      "target": "currency",
+      "expression": "currency",
+      "status": "matched"
+     },
+     {
+      "mapping": "zzdemo-m3-invoice-to-sf-invoice",
+      "target": "status",
+      "expression": "'Open'",
+      "status": "matched"
+     }
+    ],
+    "findings": [],
+    "writes": [
+     {
+      "target": "salesforce-prod",
+      "operation": "upsert-invoice",
+      "approval": "required"
+     }
+    ]
+   },
    "salesforce-won-deals-to-m3": {
     "recipe": "zzdemo-salesforce-won-deals-to-m3",
     "from": "salesforce-won-deals-to-m3@1.0.0",
@@ -3811,6 +3870,70 @@
    }
   },
   "sage-x3": {
+   "sage-x3-invoices-to-salesforce": {
+    "recipe": "zzdemo-invoices-to-salesforce",
+    "from": "sage-x3-invoices-to-salesforce@1.0.0",
+    "description": "A sales invoice posted or changed in Sage X3 becomes, or updates, its Invoice__c record on the customer's Salesforce account.",
+    "deployable": false,
+    "level": "L1",
+    "fields": [
+     {
+      "mapping": "zzdemo-invoice-to-sf-invoice",
+      "target": "invoiceNumber",
+      "expression": "$replace(NUM, '/', '-')",
+      "status": "matched"
+     },
+     {
+      "mapping": "zzdemo-invoice-to-sf-invoice",
+      "target": "name",
+      "expression": "NUM",
+      "status": "matched"
+     },
+     {
+      "mapping": "zzdemo-invoice-to-sf-invoice",
+      "target": "customerNumber",
+      "expression": "BPR",
+      "status": "matched"
+     },
+     {
+      "mapping": "zzdemo-invoice-to-sf-invoice",
+      "target": "invoiceDate",
+      "expression": "ACCDAT",
+      "status": "matched"
+     },
+     {
+      "mapping": "zzdemo-invoice-to-sf-invoice",
+      "target": "total",
+      "expression": "$number(AMTATI)",
+      "status": "matched"
+     },
+     {
+      "mapping": "zzdemo-invoice-to-sf-invoice",
+      "target": "currency",
+      "expression": "CUR",
+      "status": "matched"
+     },
+     {
+      "mapping": "zzdemo-invoice-to-sf-invoice",
+      "target": "status",
+      "expression": "STA = 3 ? 'Paid' : 'Open'",
+      "status": "review"
+     }
+    ],
+    "findings": [
+     {
+      "severity": "review",
+      "message": "zzdemo-invoice-to-sf-invoice@0.1.0.status has confidence 0.90, below the 0.95 threshold; it needs review"
+     }
+    ],
+    "writes": [
+     {
+      "target": "salesforce-prod",
+      "operation": "upsert-invoice",
+      "approval": "required"
+     }
+    ]
+   },
    "salesforce-won-deals-to-sage-x3": {
     "recipe": "salesforce-won-deals-to-zzdemo",
     "from": "salesforce-won-deals-to-sage-x3@1.0.0",
@@ -6201,6 +6324,71 @@
      }
     ]
    },
+   "teamsystem-invoices-to-dynamics": {
+    "recipe": "zzdemo-teamsystem-invoices-to-dynamics",
+    "from": "teamsystem-invoices-to-dynamics@1.0.0",
+    "description": "A sales invoice posted or paid in TeamSystem Enterprise becomes, or updates, its ERP invoice row on the customer's account in Dynamics 365.",
+    "deployable": true,
+    "level": "L1",
+    "fields": [
+     {
+      "mapping": "zzdemo-teamsystem-invoice-to-dynamics-invoice",
+      "target": "invoiceNumber",
+      "expression": "$replace(number, '/', '-')",
+      "status": "matched"
+     },
+     {
+      "mapping": "zzdemo-teamsystem-invoice-to-dynamics-invoice",
+      "target": "name",
+      "expression": "number",
+      "status": "matched"
+     },
+     {
+      "mapping": "zzdemo-teamsystem-invoice-to-dynamics-invoice",
+      "target": "accountBind",
+      "expression": "\"/accounts(accountnumber='\" \u0026 $replace(customerCode, \"'\", \"''\") \u0026 \"')\"",
+      "status": "matched"
+     },
+     {
+      "mapping": "zzdemo-teamsystem-invoice-to-dynamics-invoice",
+      "target": "invoiceDate",
+      "expression": "date",
+      "status": "matched"
+     },
+     {
+      "mapping": "zzdemo-teamsystem-invoice-to-dynamics-invoice",
+      "target": "dueDate",
+      "expression": "dueDate",
+      "status": "matched"
+     },
+     {
+      "mapping": "zzdemo-teamsystem-invoice-to-dynamics-invoice",
+      "target": "total",
+      "expression": "$number(total)",
+      "status": "matched"
+     },
+     {
+      "mapping": "zzdemo-teamsystem-invoice-to-dynamics-invoice",
+      "target": "currency",
+      "expression": "currency",
+      "status": "matched"
+     },
+     {
+      "mapping": "zzdemo-teamsystem-invoice-to-dynamics-invoice",
+      "target": "status",
+      "expression": "status = 'paid' ? 'Paid' : 'Open'",
+      "status": "matched"
+     }
+    ],
+    "findings": [],
+    "writes": [
+     {
+      "target": "dynamics-crm",
+      "operation": "upsert-invoice",
+      "approval": "required"
+     }
+    ]
+   },
    "teamsystem-invoices-to-salesforce": {
     "recipe": "zzdemo-teamsystem-invoices-to-salesforce",
     "from": "teamsystem-invoices-to-salesforce@1.0.0",
@@ -6721,6 +6909,17 @@
    ],
    "checkable": false,
    "recipes": [
+    {
+     "name": "m3-invoices-to-salesforce",
+     "description": "A customer invoice posted or changed in Infor M3 becomes, or updates, its Invoice__c record on the customer's Salesforce account.",
+     "trigger": "infor-m3.Invoice.Changed",
+     "writes": [
+      "salesforce-prod.upsert-invoice"
+     ],
+     "others": [
+      "salesforce-prod"
+     ]
+    },
     {
      "name": "salesforce-won-deals-to-m3",
      "description": "An opportunity won in Salesforce becomes an Infor M3 customer order; the M3 number is written back, and the order is deleted if that fails.",
@@ -7368,7 +7567,7 @@
    "group": "erp",
    "description": "Sage X3, through the SData REST API (representations to verify against your folder).",
    "grants": [
-    "Read customers and sales orders",
+    "Read customers, sales orders and sales invoices",
     "Create sales orders (each waits for approval at first)"
    ],
    "fields": [
@@ -7405,6 +7604,17 @@
    ],
    "checkable": false,
    "recipes": [
+    {
+     "name": "sage-x3-invoices-to-salesforce",
+     "description": "A sales invoice posted or changed in Sage X3 becomes, or updates, its Invoice__c record on the customer's Salesforce account.",
+     "trigger": "sage-x3.Invoice.Changed",
+     "writes": [
+      "salesforce-prod.upsert-invoice"
+     ],
+     "others": [
+      "salesforce-prod"
+     ]
+    },
     {
      "name": "salesforce-won-deals-to-sage-x3",
      "description": "An opportunity won in Salesforce becomes a Sage X3 sales order; the X3 number is written back, and the order is deleted if that fails.",
@@ -7937,6 +8147,17 @@
      "trigger": "teamsystem-enterprise.Customer.Changed",
      "writes": [
       "dynamics-crm.upsert-customer"
+     ],
+     "others": [
+      "dynamics-crm"
+     ]
+    },
+    {
+     "name": "teamsystem-invoices-to-dynamics",
+     "description": "A sales invoice posted or paid in TeamSystem Enterprise becomes, or updates, its ERP invoice row on the customer's account in Dynamics 365.",
+     "trigger": "teamsystem-enterprise.Invoice.Changed",
+     "writes": [
+      "dynamics-crm.upsert-invoice"
      ],
      "others": [
       "dynamics-crm"

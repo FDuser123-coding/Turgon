@@ -4,12 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"github.com/fduser123-coding/turgon/pkg/connector/rest"
+	"github.com/fduser123-coding/turgon/pkg/connector/rest/dataversetest"
 	"github.com/fduser123-coding/turgon/pkg/connector/rest/m3test"
 	"github.com/fduser123-coding/turgon/pkg/connector/rest/tsetest"
 	"github.com/fduser123-coding/turgon/pkg/connector/rest/x3test"
@@ -302,5 +304,129 @@ func TestTeamSystemInvoiceChanges(t *testing.T) {
 	more, err := c.Poll(ctx, "Invoice.Changed", evs[0].Position, 10)
 	if err != nil || len(more) != 1 || !strings.Contains(string(more[0].Payload), `"status":"paid"`) || more[0].ID == evs[0].ID {
 		t.Fatalf("paid: %v %v", more, err)
+	}
+}
+
+// Only an undo skips a write whose input carries the pre-existing mark: a
+// mapped document that happens to hold the field is still written.
+func TestPreexistingMarkOnlySkipsUndos(t *testing.T) {
+	calls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		w.Write([]byte(`{}`))
+	}))
+	t.Cleanup(srv.Close)
+	cfg := rest.Config{BaseURL: srv.URL, Auth: rest.Auth{Type: "none"}, Operations: map[string]rest.Operation{
+		"add": {Method: http.MethodPost, Path: "/Add", Fields: map[string]string{"name": "name"}},
+	}}
+	c, err := rest.New(cfg, "", http.DefaultClient)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc := json.RawMessage(`{"name": "X", "turgonPreexisting": true}`)
+	if _, err := c.Commit(context.Background(), "add", "k1", doc); err != nil || calls != 1 {
+		t.Fatalf("write skipped: %v, %d calls", err, calls)
+	}
+	if out, err := c.Commit(context.Background(), "add", "k1#compensate", doc); err != nil || calls != 1 || !strings.Contains(string(out), "skipped") {
+		t.Fatalf("undo: %s %v, %d calls", out, err, calls)
+	}
+}
+
+// The catalog's Sage X3 connection reads sales invoices by last update.
+func TestSageX3InvoiceChanges(t *testing.T) {
+	x3 := x3test.New("TURGON", "s3cret")
+	t.Cleanup(x3.Close)
+	c, err := rest.New(exampleConfig(t, "sage-x3", func(s string) string {
+		return strings.ReplaceAll(s, "https://x3.acme.it:8124/sdata/x3/erp/SEED", x3.URL())
+	}), "TURGON:s3cret", http.DefaultClient)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	x3.PutInvoice("FAC/2026/0007", "C-100", "2026-12-14", 1220.5, 1)
+	evs, err := c.Poll(ctx, "Invoice.Changed", 0, 10)
+	if err != nil || len(evs) != 1 || !strings.Contains(string(evs[0].Payload), `"BPR":"C-100"`) {
+		t.Fatalf("%v %v", evs, err)
+	}
+	x3.PutInvoice("FAC/2026/0007", "C-100", "2026-12-14", 1220.5, 3)
+	more, err := c.Poll(ctx, "Invoice.Changed", evs[0].Position, 10)
+	if err != nil || len(more) != 1 || !strings.Contains(string(more[0].Payload), `"STA":3`) {
+		t.Fatalf("paid: %v %v", more, err)
+	}
+}
+
+// The catalog's Infor M3 connection reads invoices with EXPORTMI: rows as
+// one padded string each, in no order; named, trimmed and sorted.
+func TestInforM3InvoiceChanges(t *testing.T) {
+	m3 := m3test.New("ci", "cs", "saak", "sask")
+	t.Cleanup(m3.Close)
+	c, err := rest.New(exampleConfig(t, "infor-m3", func(s string) string {
+		s = strings.ReplaceAll(s, "https://mingle-ionapi.eu1.inforcloudsuite.com/ACME_PRD/M3/m3api-rest/v2/execute", m3.BaseURL())
+		return strings.ReplaceAll(s, "https://mingle-sso.eu1.inforcloudsuite.com:443/ACME_PRD/as/token.oauth2", m3.TokenURL())
+	}), `{"clientId": "ci", "clientSecret": "cs", "username": "saak", "password": "sask"}`, http.DefaultClient)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 1; i <= 5; i++ {
+		m3.PutInvoice(m3test.Invoice{IVNO: fmt.Sprintf("10000%d", i), CUNO: "C10001", IVDT: "20261214", CUAM: "100.50", CUCD: "EUR"})
+	}
+	ctx := context.Background()
+	evs, err := c.Poll(ctx, "Invoice.Changed", 0, 3)
+	if err != nil || len(evs) != 3 {
+		t.Fatalf("%v %v", evs, err)
+	}
+	var first map[string]any
+	json.Unmarshal(evs[0].Payload, &first)
+	if first["invoiceNumber"] != "100001" || first["customerNumber"] != "C10001" || first["amount"] != "100.50" {
+		t.Fatalf("first %v", first)
+	}
+	rest2, err := c.Poll(ctx, "Invoice.Changed", evs[2].Position, 10)
+	if err != nil || len(rest2) != 2 || rest2[0].Position <= evs[2].Position {
+		t.Fatalf("rest %v %v", rest2, err)
+	}
+}
+
+// The catalog's Dynamics connection upserts an ERP invoice by its number,
+// bound to the account by the account's number; an unknown account is
+// refused.
+func TestDataverseInvoiceUpsertBindsTheAccount(t *testing.T) {
+	dv, c := newDataverse(t)
+	ctx := context.Background()
+	inv := `{"invoiceNumber": "FV2026-0042", "name": "FV2026/0042", "accountBind": "/accounts(accountnumber='C-100')",
+		"invoiceDate": "2026-12-14", "dueDate": "2027-01-13", "total": 1220.5, "currency": "EUR", "status": "Open"}`
+	res, err := c.Commit(ctx, "upsert-invoice", "k1", json.RawMessage(inv))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := dv.Invoice("FV2026-0042")
+	if got == nil || got["_acme_account_value"] != dataversetest.LovelaceGmbH || got["acme_status"] != "Open" {
+		t.Fatalf("invoice %v", got)
+	}
+	if _, err := c.Commit(ctx, "upsert-invoice", "k2", json.RawMessage(strings.Replace(inv, `"Open"`, `"Paid"`, 1))); err != nil {
+		t.Fatal(err)
+	}
+	if dv.Invoice("FV2026-0042")["acme_status"] != "Paid" {
+		t.Fatal("not updated")
+	}
+	if _, err := c.Commit(ctx, "deactivate-invoice", "k1#compensate", res); err != nil || dv.Invoice("FV2026-0042")["statecode"] != float64(1) {
+		t.Fatalf("undo: %v %v", err, dv.Invoice("FV2026-0042"))
+	}
+	bad := strings.Replace(strings.Replace(inv, "C-100", "C-999", 1), "0042", "0043", 1)
+	if _, err := c.Commit(ctx, "upsert-invoice", "k3", json.RawMessage(bad)); !errors.Is(err, writeguard.ErrInvalid) {
+		t.Fatalf("unknown account: %v", err)
+	}
+}
+
+// An event's columns need a field, a separator and the names.
+func TestColumnsNeedFieldSeparatorAndNames(t *testing.T) {
+	cfg := exampleConfig(t, "infor-m3", func(s string) string { return s })
+	for name, e := range cfg.Events {
+		if e.Columns != nil {
+			e.Columns = &rest.Columns{Field: "REPL", Names: e.Columns.Names}
+			cfg.Events[name] = e
+		}
+	}
+	if _, err := rest.New(cfg, `{"clientId": "a", "clientSecret": "b", "username": "c", "password": "d"}`, http.DefaultClient); err == nil || !strings.Contains(err.Error(), "columns") {
+		t.Fatalf("got %v", err)
 	}
 }

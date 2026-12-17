@@ -66,15 +66,16 @@ const DefaultMaxEventBytes = 32 << 20
 // MaxParts is the most events Split makes of one file.
 const MaxParts = 999
 
-// With Split, a part's position is its file's modification time in
-// milliseconds times splitScale, plus the file's index among the files
-// modified in that millisecond (by name) times 1000, plus the part: every
-// part of every file has its own position, increasing in reading order.
+// With Split, a part's position is splitMark plus its file's modification
+// time in milliseconds times splitScale, plus its number among the parts of
+// all the files modified in that millisecond (in name order); the last of
+// them takes the millisecond's last position. splitMark
+// sets these apart from the positions the first release stored
+// (microseconds*1000+part, at or above splitFloor) and from whole-file
+// positions (microseconds, below splitFloor).
 const (
-	splitScale    = 1_000_000
-	maxSameMillis = 999 // files modified in one millisecond
-	// Positions at or above splitFloor are Split positions; below, a file's
-	// modification time in microseconds.
+	splitScale = 1_000_000
+	splitMark  = int64(1) << 62
 	splitFloor = int64(100_000_000_000_000_000)
 )
 
@@ -509,24 +510,12 @@ func (c *Conn) Poll(ctx context.Context, event string, after int64, limit int) (
 		}
 		return matching[i].Name() < matching[j].Name()
 	})
-	// With Split, each file's index among those modified in its millisecond.
-	index := map[string]int64{}
 	if e.Split > 0 {
-		var ms, n int64 = -1, 0
-		for _, fi := range matching {
-			if m := fi.ModTime().UnixMilli(); m != ms {
-				ms, n = m, 0
-			}
-			if n >= maxSameMillis {
-				return nil, fmt.Errorf("%w: more than %d files in %s were modified in the same millisecond", ErrBadFile, maxSameMillis, e.Dir)
-			}
-			index[fi.Name()] = n
-			n++
-		}
+		return c.pollSplit(st, e, event, matching, after, limit, cutoff)
 	}
 	var ready []fs.FileInfo
 	for _, fi := range matching {
-		if e.lastPosition(fi, index[fi.Name()]) <= after || fi.ModTime().After(cutoff) {
+		if fi.ModTime().UnixMicro() <= after || fi.ModTime().After(cutoff) {
 			continue
 		}
 		ready = append(ready, fi)
@@ -538,7 +527,7 @@ func (c *Conn) Poll(ctx context.Context, event string, after int64, limit int) (
 		if len(out) == limit {
 			break
 		}
-		if e.Split == 0 && i+1 < len(ready) && len(out)+1 == limit && ready[i+1].ModTime().Equal(fi.ModTime()) && len(out) > 0 {
+		if i+1 < len(ready) && len(out)+1 == limit && ready[i+1].ModTime().Equal(fi.ModTime()) && len(out) > 0 {
 			break
 		}
 		data, err := st.ReadFile(path.Join(e.Dir, fi.Name()))
@@ -549,14 +538,6 @@ func (c *Conn) Poll(ctx context.Context, event string, after int64, limit int) (
 		rows, err := e.Format.parse(data)
 		if err != nil {
 			return nil, fmt.Errorf("files: %s: %w", fi.Name(), err)
-		}
-		if e.Split > 0 {
-			parts, err := c.parts(e, event, fi, index[fi.Name()], rows, after, limit-len(out))
-			if err != nil {
-				return nil, err
-			}
-			out = append(out, parts...)
-			continue
 		}
 		pos := fi.ModTime().UnixMicro()
 		body, err := json.Marshal(map[string]any{"file": fi.Name(), "modified": fi.ModTime().UTC().Format(time.RFC3339Nano),
@@ -573,36 +554,92 @@ func (c *Conn) Poll(ctx context.Context, event string, after int64, limit int) (
 	return out, nil
 }
 
-// lastPosition is the position of a file's last event: its modification
-// time in microseconds, or with Split its last part's position (see
-// splitScale), so a poll cut short resumes mid-file.
-func (e Event) lastPosition(fi fs.FileInfo, index int64) int64 {
-	if e.Split > 0 {
-		return splitBase(fi, index) + MaxParts - 1
-	}
-	return fi.ModTime().UnixMicro()
-}
-
-func splitBase(fi fs.FileInfo, index int64) int64 {
-	return fi.ModTime().UnixMilli()*splitScale + index*1000
-}
-
-// convertCursor reads a position stored before Split was turned on or off
-// in the current scale, so files read then are not read again (on) nor
-// every later file skipped (off).
+// convertCursor reads a position stored before Split was turned on or off,
+// or by the release that numbered split parts differently, in the current
+// scale. When in doubt it reads again rather than skip: a part read again
+// has the same event ID, so it starts no second run.
 func (e Event) convertCursor(after int64) int64 {
 	switch {
-	case e.Split > 0 && after > 0 && after < splitFloor:
-		// Microseconds: everything in that millisecond counts as read.
-		return (after/1000)*splitScale + splitScale - 1
+	case e.Split > 0 && after >= splitMark:
+		return after
+	case e.Split > 0 && after >= splitFloor:
+		// The previous release's microseconds*1000+part: read that
+		// millisecond's files again.
+		return splitMark + (after/1_000_000)*splitScale - 1
+	case e.Split > 0 && after > 0:
+		// Microseconds, whole files: everything in that millisecond was read.
+		return splitMark + (after/1000)*splitScale + splitScale - 1
+	case e.Split == 0 && after >= splitMark:
+		return ((after-splitMark)/splitScale)*1000 + 999
 	case e.Split == 0 && after >= splitFloor:
-		return (after/splitScale)*1000 + 999
+		return after / 1000
 	}
 	return after
 }
 
-// parts makes the events of a split file past a position, up to limit.
-func (c *Conn) parts(e Event, event string, fi fs.FileInfo, index int64, rows []map[string]string, after int64, limit int) ([]connector.Event, error) {
+// pollSplit reads files as events of Split rows each. The files modified
+// in one millisecond are read together, in one poll (a limit is not cut
+// inside them), and their parts numbered in name order: the cursor then
+// never stops inside a millisecond, so no file arriving or leaving there
+// can move a part below it.
+func (c *Conn) pollSplit(st store, e Event, event string, files []fs.FileInfo, after int64, limit int, cutoff time.Time) ([]connector.Event, error) {
+	var out []connector.Event
+	for i := 0; i < len(files); {
+		ms := files[i].ModTime().UnixMilli()
+		j := i
+		for j < len(files) && files[j].ModTime().UnixMilli() == ms {
+			j++
+		}
+		group := files[i:j]
+		i = j
+		base := splitMark + ms*splitScale
+		if base+splitScale-1 <= after {
+			continue // read already
+		}
+		if group[len(group)-1].ModTime().After(cutoff) {
+			break // still being written: wait for the whole millisecond
+		}
+		if len(out) >= limit {
+			break
+		}
+		var offset int64
+		var events []connector.Event
+		for _, fi := range group {
+			data, err := st.ReadFile(path.Join(e.Dir, fi.Name()))
+			if err != nil {
+				c.drop(st)
+				return nil, fmt.Errorf("files: read %s: %w", fi.Name(), err)
+			}
+			rows, err := e.Format.parse(data)
+			if err != nil {
+				return nil, fmt.Errorf("files: %s: %w", fi.Name(), err)
+			}
+			parts, err := c.parts(e, event, fi, rows, base+offset)
+			if err != nil {
+				return nil, err
+			}
+			offset += int64(len(parts))
+			if offset >= splitScale {
+				return nil, fmt.Errorf("%w: the files modified at %s in %s make more than %d parts: raise split",
+					ErrBadFile, fi.ModTime().UTC().Format(time.RFC3339Nano), e.Dir, splitScale-1)
+			}
+			events = append(events, parts...)
+		}
+		// The millisecond's last part ends it: once it is read, the cursor
+		// is past the millisecond, and a file that turns up in it later
+		// cannot renumber what was read.
+		events[len(events)-1].Position = base + splitScale - 1
+		for _, ev := range events {
+			if ev.Position > after {
+				out = append(out, ev)
+			}
+		}
+	}
+	return out, nil
+}
+
+// parts makes the events of a split file whose first part is at base.
+func (c *Conn) parts(e Event, event string, fi fs.FileInfo, rows []map[string]string, base int64) ([]connector.Event, error) {
 	n := (len(rows) + e.Split - 1) / e.Split
 	if n == 0 {
 		n = 1 // an empty file is still one event: its sender said "nothing"
@@ -610,13 +647,9 @@ func (c *Conn) parts(e Event, event string, fi fs.FileInfo, index int64, rows []
 	if n > MaxParts {
 		return nil, fmt.Errorf("%w: %s has %d rows, %d parts of %d: at most %d parts; raise split", ErrBadFile, fi.Name(), len(rows), n, e.Split, MaxParts)
 	}
-	base := splitBase(fi, index)
 	var out []connector.Event
-	for k := 0; k < n && len(out) < limit; k++ {
+	for k := 0; k < n; k++ {
 		pos := base + int64(k)
-		if pos <= after {
-			continue
-		}
 		chunk := rows[min(k*e.Split, len(rows)):min((k+1)*e.Split, len(rows))]
 		body, err := json.Marshal(map[string]any{"file": fi.Name(), "modified": fi.ModTime().UTC().Format(time.RFC3339Nano),
 			"size": fi.Size(), "part": k + 1, "parts": n, "totalRows": len(rows), "count": len(chunk), "rows": chunk})
