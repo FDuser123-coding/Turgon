@@ -214,6 +214,7 @@ func (t TemporalRuns) Get(ctx context.Context, id string) (RunDetail, error) {
 	}
 	if d.Status != "completed" {
 		d.Undos = t.undos(ctx, id, d.RunID)
+		t.followUndos(ctx, id, d.RunID, d.Undos)
 	}
 	return d, nil
 }

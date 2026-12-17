@@ -1,0 +1,21 @@
+# An S/4HANA billing document (an invoice), as Salesforce's Invoice__c
+# record. Its amounts are net and tax, as decimal strings. A billing
+# document has no due date (that is in accounting): Salesforce keeps its own.
+apiVersion: turgon.dev/v1alpha1
+kind: Mapping
+metadata:
+  name: s4-invoice-to-sf-invoice
+  version: 1.0.0
+spec:
+  from: s4-prod.Invoice
+  to: model.Invoice
+  fields:
+    - { target: invoiceNumber,  expression: "BillingDocument", origin: human, confidence: 1.0 }
+    - { target: name,           expression: "BillingDocument", origin: human, confidence: 1.0 }
+    - { target: customerNumber, expression: "SoldToParty",     origin: human, confidence: 1.0 }
+    - { target: invoiceDate,    expression: "$substring(BillingDocumentDate, 0, 10)", origin: human, confidence: 1.0 }
+    - { target: total,          expression: "$number(TotalNetAmount) + $number(TotalTaxAmount)", origin: human, confidence: 1.0 }
+    - { target: currency,       expression: "TransactionCurrency", origin: human, confidence: 1.0 }
+    # Paid is in accounting (the clearing), not the billing document; a
+    # cancelled invoice says so. Status__c needs a Cancelled value.
+    - { target: status,         expression: "BillingDocumentIsCancelled = true ? 'Cancelled' : 'Open'", origin: human, confidence: 1.0 }

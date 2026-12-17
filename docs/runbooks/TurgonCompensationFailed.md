@@ -10,7 +10,9 @@ reached the shop.
 
 ## Impact
 
-The systems disagree until a person fixes it. Nothing retries a failed compensation on its own.
+The systems disagree until a person fixes it. Nothing retries a failed compensation on its own:
+an operator can undo it again from the console, or mark it fixed by hand. Until then,
+[TurgonUndosOpen](TurgonUndosOpen.md) keeps firing.
 
 ## Investigate
 
@@ -27,7 +29,9 @@ The systems disagree until a person fixes it. Nothing retries a failed compensat
 
 - **Undo by hand in the target system** what the compensation could not (delete or cancel the
   order, void the invoice), or complete the missing half instead (write the note).
-- **Record what you did** in the audit log. The run's own record says what Turgon did.
+- **If the cause is gone**, press **Undo again** on the run's page in the console.
+- **Record what you did**: **Mark fixed** on the run's page, with what you did. It goes in the
+  audit log, and the write stops counting as open.
 - **If the cause is structural**, raise it, for example orders delivered before a saga's last step.
   A different compensation, such as cancel instead of delete, or an earlier approval, may be
   needed.

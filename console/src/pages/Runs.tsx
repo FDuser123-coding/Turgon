@@ -111,12 +111,19 @@ export function Runs() {
   );
 }
 
-const undoTone = { undone: "ok", skipped: "neutral", failed: "bad", running: "info" } as const;
-const undoWord = { undone: "undone", skipped: "left as it was", failed: "not undone", running: "undoing" } as const;
+const undoTone = { undone: "ok", skipped: "neutral", failed: "bad", running: "info", retrying: "info", fixed: "ok" } as const;
+const undoWord = {
+  undone: "undone",
+  skipped: "left as it was",
+  failed: "not undone",
+  running: "undoing",
+  retrying: "undoing again",
+  fixed: "fixed by hand",
+} as const;
 
 // What a failed run undid: a saga takes back its earlier writes when a
 // later step fails. A write it could not undo stands: a person must act.
-function UndoTable({ undos }: { undos: Undo[] }) {
+function UndoTable({ id, undos, user, onDone }: { id: string; undos: Undo[]; user: User; onDone: () => void }) {
   return (
     <>
       <h2>Undone writes</h2>
@@ -140,8 +147,15 @@ function UndoTable({ undos }: { undos: Undo[] }) {
                 <td className="mono">{u.compensation}</td>
                 <td>
                   <Pill tone={undoTone[u.status]}>{undoWord[u.status]}</Pill>
+                  {u.retried && u.status === "undone" && <span className="muted small"> again, from the console</span>}
                   {u.status === "skipped" && <div className="muted small">The record was there before the run; nothing of the run's to undo.</div>}
-                  {u.error && <div className="small undo-error">{u.error}</div>}
+                  {u.status === "fixed" && (
+                    <div className="muted small">
+                      {u.fixedBy}: {u.note}
+                    </div>
+                  )}
+                  {u.error && u.status !== "undone" && u.status !== "fixed" && <div className="small undo-error">{u.error}</div>}
+                  {u.status === "failed" && u.key && <UndoActions id={id} undoKey={u.key} user={user} onDone={onDone} />}
                 </td>
               </tr>
             ))}
@@ -166,7 +180,7 @@ function Undone({ flow }: { flow: string | null }) {
       </div>
       <p className="muted small">
         Runs that took back their writes because a later step failed. A write that could not be undone still stands in its
-        system: fix it there, or retry the run.
+        system: open the run to undo it again, or fix it there and mark it fixed.
       </p>
       <ErrorBanner error={error} />
       {list && list.length > 0 && (
@@ -345,7 +359,7 @@ export function RunDetail({ id, user }: { id: string; user: User }) {
               ) : null}
             </div>
           )}
-          {run.undos?.length ? <UndoTable undos={run.undos} /> : null}
+          {run.undos?.length ? <UndoTable id={id} undos={run.undos} user={user} onDone={refresh} /> : null}
           {retryable(run.status) && <Retry id={id} user={user} onDone={refresh} />}
           <h2>Writes</h2>
           {run.result?.writes?.length ? (
@@ -419,6 +433,53 @@ export function RunDetail({ id, user }: { id: string; user: User }) {
 
 // Retry starts a failed run again from its event. Writes that already
 // happened are not repeated: the run reuses their idempotency keys.
+// A write the run could not undo: an operator undoes it again (the cause is
+// gone) or says how they fixed it by hand. Both are audited.
+function UndoActions({ id, undoKey, user, onDone }: { id: string; undoKey: string; user: User; onDone: () => void }) {
+  const [note, setNote] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  if (!user.roles.includes("operator")) {
+    return <p className="muted small">An operator can undo it again or mark it fixed.</p>;
+  }
+  async function act(kind: "retry" | "fix") {
+    setBusy(true);
+    setError(null);
+    try {
+      const r = { id, key: undoKey, note: note.trim() };
+      const out = kind === "retry" ? await api.retryUndo(r) : await api.fixUndo(r);
+      if (out.status === "failed") setError(out.error ?? "the undo failed again");
+      else setNote("");
+      onDone();
+      refreshAll();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+    setBusy(false);
+  }
+  const empty = note.trim() === "";
+  return (
+    <div className="undo-actions">
+      <ErrorBanner error={error} />
+      <input
+        aria-label="Why, or what you did"
+        placeholder="Why undo again, or what you fixed by hand"
+        value={note}
+        onChange={(e) => setNote(e.target.value)}
+        maxLength={500}
+      />
+      <span className="undo-buttons">
+        <button className="btn btn-ok" type="button" disabled={busy || empty} onClick={() => void act("retry")}>
+          Undo again
+        </button>
+        <button className="btn" type="button" disabled={busy || empty} onClick={() => void act("fix")}>
+          Mark fixed
+        </button>
+      </span>
+    </div>
+  );
+}
+
 function Retry({ id, user, onDone }: { id: string; user: User; onDone: () => void }) {
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);

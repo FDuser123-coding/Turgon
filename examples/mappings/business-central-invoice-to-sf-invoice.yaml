@@ -1,0 +1,20 @@
+# A Business Central posted sales invoice, as Salesforce's Invoice__c
+# record. Business Central's statuses are Draft, Open, Paid, Canceled and
+# Corrective; Salesforce keeps Open, Paid and Cancelled.
+apiVersion: turgon.dev/v1alpha1
+kind: Mapping
+metadata:
+  name: business-central-invoice-to-sf-invoice
+  version: 1.0.0
+spec:
+  from: business-central.Invoice
+  to: model.Invoice
+  fields:
+    - { target: invoiceNumber,  expression: "number",                  origin: human, confidence: 1.0 }
+    - { target: name,           expression: "number",                  origin: human, confidence: 1.0 }
+    - { target: customerNumber, expression: "customerNumber",          origin: human, confidence: 1.0 }
+    - { target: invoiceDate,    expression: "invoiceDate",             origin: human, confidence: 1.0 }
+    - { target: dueDate,        expression: "dueDate",                 origin: human, confidence: 1.0 }
+    - { target: total,          expression: "totalAmountIncludingTax", origin: human, confidence: 1.0 }
+    - { target: currency,       expression: "currencyCode",            origin: human, confidence: 1.0 }
+    - { target: status,         expression: "status = 'Paid' ? 'Paid' : status = 'Canceled' ? 'Cancelled' : 'Open'", origin: human, confidence: 1.0 }

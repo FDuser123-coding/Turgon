@@ -1,0 +1,27 @@
+# An invoice posted, paid or cancelled in Business Central becomes, or updates, its Invoice__c record on the customer's Salesforce account.
+apiVersion: turgon.dev/v1alpha1
+kind: Recipe
+metadata:
+  name: business-central-invoices-to-salesforce
+  version: 1.0.0
+  description: "An invoice posted, paid or cancelled in Business Central becomes, or updates, its Invoice__c record on the customer's Salesforce account."
+spec:
+  trigger:
+    source: business-central
+    event: Invoice.Changed
+  steps:
+    - map:
+        from: business-central.Invoice
+        to: model.Invoice
+        mapping: business-central-invoice-to-sf-invoice@1
+    - write:
+        target: salesforce-prod
+        operation: upsert-invoice
+        # Each change is applied once: the invoice and when it changed.
+        idempotencyKey: "BC-INV-{{ source.number }}@{{ source.lastModifiedDateTime }}"
+        simulate: true
+  policies: [writeback-default]
+  capacity:
+    peakPerSecond: 2
+  slo:
+    p95Latency: 10s

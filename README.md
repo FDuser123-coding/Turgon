@@ -1990,7 +1990,9 @@ or over SFTP.
   (`part`, `parts`, `totalRows` in each), up to 999 parts, each its own run. A poll reads every
 file of the same millisecond together, even past its limit, so a part is never left behind
 between two polls; a file that shows up later with the same modification time as files already
-read is not read (give files distinct times, or put them in place with a rename).
+read is not read (give files distinct times, or put them in place with a rename). If a run of
+a millisecond could not start, the next poll reads that millisecond's parts again (same IDs, so
+none starts twice), and a part is not lost if a file of it was rewritten meanwhile.
 - **Writing**: one file per record, named after its key, written under a temporary name and
   then put in place, so a receiving system never reads half a file; a retry that finds the same
   file returns it, and other content under that name is refused.
@@ -2055,11 +2057,32 @@ Two more ERPs send their invoices to Salesforce the same way: `sage-x3-invoices-
 reads X3's `SINVOICE` by its last update (`UPDDATTIM`), and `m3-invoices-to-salesforce` reads M3's
 invoice header (`OINVOH`) with `EXPORTMI`. EXPORTMI returns each row as one padded string in no
 order: the REST connector's `columns` option names its fields (`field`, `separator`, `names`),
-trims them, and the rows are then sorted by position. The X3 recipe is held for review on
+trims them, and the rows are then sorted by position. An invoicing batch stamps many invoices
+with the same change time (in milliseconds): a poll cut short by its limit stops before that
+time rather than inside it, as it does for timestamps (this holds for any number position that
+is not the item's own ID). The X3 recipe is held for review on
 purpose: its paid/open rule (`STA = 3`) depends on how the folder is set up. And
 `teamsystem-invoices-to-dynamics` upserts TeamSystem's invoices into Dynamics 365 as an
 `acme_erpinvoice` row by its number, bound to the account by its account number
 (`acme_Account@odata.bind`); an unknown account is refused, and the undo deactivates the row.
+Because that upsert cannot tell a new row from an updated one, undoing an update deactivates
+the invoice too.
+
+**SAP S/4HANA and Business Central invoices** go to both CRMs:
+- `s4-invoices-to-salesforce` and `s4-invoices-to-dynamics` read S/4HANA's billing documents
+  (`API_BILLING_DOCUMENT_SRV`, type F2, communication scenario SAP_COM_0120) by their last
+  change. The total is net plus tax, and a cancelled invoice (VF11) is marked Cancelled. A
+  billing document has no due date (that is in accounting), so the CRM keeps its own.
+- `business-central-invoices-to-salesforce` and `business-central-invoices-to-dynamics` read
+  Business Central's posted sales invoices (`salesInvoices`) by `lastModifiedDateTime`. Paying
+  or cancelling one is a change; their statuses map to Open, Paid and Cancelled.
+
+The CRM's status field needs a Cancelled value. All four are tested against fakes (`saptest`,
+`bctest`).
+
+**Fields a mapping leaves out are left alone.** A Salesforce write sets only the fields the
+mapped record has: a source without due dates no longer clears the one Salesforce keeps. A field
+mapped to null still clears it.
 
 **Zucchetti** publishes no public REST API for HR or payroll, so Turgon reads what HR Infinity
 installations allow: a read-only view over its database for hires (`zucchetti-hr`, through
@@ -2549,6 +2572,20 @@ whether it was undone, left as it was (the record was there before Turgon), stil
 not undone, with the system's error. The Runs page lists the recent failed runs that undid
 writes, with the reason they failed and a mark on those with a write that could not be undone:
 those need a person, in the target system.
+
+For each write not undone, an operator either:
+- presses **Undo again** once the cause is gone. Turgon runs the same undo, with the run's own
+  idempotency key, on the recipe's workers (workflow `turgon.undo-write`), removes the write's
+  cross-reference link once it is undone, and shows how it went. A target that had undone it
+  already answers as done. If it fails again, the write stays open with the new error.
+- presses **Mark fixed** after fixing it by hand in the system, saying what they did (kept in
+  `turgon_undo_fixes`).
+
+Both need a note, and are recorded in the audit log (`undo.retried`, `undo.undone`, `undo.fixed`)
+before they take effect. The console counts the writes still open per recipe in
+`turgon_undos_open`, every 5 minutes over the last 100 failed runs, and the chart's
+`TurgonUndosOpen` alert fires while any stays open for 30 minutes. `TurgonCompensationFailed`
+fires once, when it happens; its notification now names the writes not undone.
 
 **Recipes and systems** maps what is connected to what, drawn from `--catalog`: the systems that
 send events, linked through Turgon to those it writes to, every recipe's steps and live runs,
@@ -3174,6 +3211,7 @@ and the console and MCP servers use `--metrics-listen`.
 | `turgon_webhooks_total{endpoint,event,result}` | Deliveries: accepted, ignored, unauthenticated, invalid. Only configured endpoints become labels. |
 | `turgon_sweep_passes_total{workflow,result}`, `turgon_sweep_records_total{workflow,kind}` | Sweep passes (ok, error), and the linked records they asked about, found gone, started or skipped. |
 | `turgon_sweep_pending{workflow}`, `turgon_sweep_last_round_timestamp_seconds`, `turgon_sweep_every_seconds` | Records found gone once and waiting for the next round; when a sweep last finished a round, and how often it is due. |
+| `turgon_undos_open{workflow}` | From the console: writes recent runs could not undo that no one has undone again or marked fixed. |
 
 The Temporal SDK's own metrics (`temporal_*`: task latencies, pollers, workflow outcomes by task
 queue) go to the same endpoint.
@@ -3184,6 +3222,7 @@ the `slo.p95Latency` compiled into its spec, plus these alerts:
 
 - Runs failing above a ratio.
 - A saga that could not undo its writes (critical).
+- Writes not undone still waiting for a person, after 30 minutes.
 - Records waiting for a data steward.
 - Approvals timing out.
 - Stalled polling.

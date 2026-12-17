@@ -22,10 +22,19 @@ type Undo struct {
 	Key          string `json:"key,omitempty"`
 	// Status is undone, skipped (the record was there before the write,
 	// so nothing of the run's was undone), failed (the write stands: a
-	// person must act) or running.
+	// person must act), running, retrying (an operator asked to undo it
+	// again) or fixed (an operator fixed it by hand in the system).
 	Status string    `json:"status"`
 	Error  string    `json:"error,omitempty"`
 	At     time.Time `json:"at"`
+	// Retried says the undo was run again from the console; Status is how
+	// that went.
+	Retried bool `json:"retried,omitempty"`
+	// FixedBy and Note say who marked it fixed by hand, and what they did.
+	FixedBy string `json:"fixedBy,omitempty"`
+	Note    string `json:"note,omitempty"`
+
+	input *engine.UndoInput
 }
 
 // UndoneRun is a run that undid writes because a later step failed.
@@ -72,6 +81,7 @@ func undosFrom(events []*historypb.HistoryEvent) []Undo {
 			u := Undo{Status: "running", At: at}
 			if dc.FromPayloads(a.GetInput(), &in) == nil {
 				u.Target, u.Operation, u.Compensation, u.Key = in.Request.Target, in.Request.Operation, in.Request.Compensation, in.Request.IdempotencyKey
+				u.input = &engine.UndoInput{Compensate: in}
 				if preexisting(in.Result) {
 					u.Status = "skipped"
 				}
@@ -79,6 +89,15 @@ func undosFrom(events []*historypb.HistoryEvent) []Undo {
 			index[ev.GetEventId()] = len(out)
 			out = append(out, u)
 			continue
+		}
+		// A write whose undo failed is linked again right after: that link
+		// is what undoing it later must remove.
+		if a := ev.GetActivityTaskScheduledEventAttributes(); a != nil && a.GetActivityType().GetName() == "LinkWrite" && len(out) > 0 {
+			last := &out[len(out)-1]
+			var link engine.LinkInput
+			if last.Status == "failed" && last.input != nil && last.input.Link == nil && dc.FromPayloads(a.GetInput(), &link) == nil {
+				last.input.Link = &link
+			}
 		}
 		if a := ev.GetActivityTaskCompletedEventAttributes(); a != nil {
 			if i, ok := index[a.GetScheduledEventId()]; ok {
@@ -97,6 +116,21 @@ func undosFrom(events []*historypb.HistoryEvent) []Undo {
 		if a := ev.GetActivityTaskTimedOutEventAttributes(); a != nil {
 			if i, ok := index[a.GetScheduledEventId()]; ok {
 				out[i].Status, out[i].Error, out[i].At = "failed", "the undo timed out", at
+			}
+		}
+		if a := ev.GetActivityTaskCanceledEventAttributes(); a != nil {
+			if i, ok := index[a.GetScheduledEventId()]; ok {
+				out[i].Status, out[i].Error, out[i].At = "failed", "the undo was cancelled", at
+			}
+		}
+		// A run terminated, cancelled or timed out while undoing leaves the
+		// undo it was in without an end: the write stands.
+		if ev.GetWorkflowExecutionTerminatedEventAttributes() != nil || ev.GetWorkflowExecutionCanceledEventAttributes() != nil ||
+			ev.GetWorkflowExecutionTimedOutEventAttributes() != nil || ev.GetWorkflowExecutionFailedEventAttributes() != nil {
+			for i := range out {
+				if out[i].Status == "running" {
+					out[i].Status, out[i].Error, out[i].At = "failed", "the run ended before the undo finished", at
+				}
 			}
 		}
 	}
@@ -129,12 +163,22 @@ func undoneRuns(ctx context.Context, runs Runs, limit int) ([]UndoneRun, error) 
 	return out, nil
 }
 
+// undoneRuns are the recent runs that undid writes, with the writes
+// operators fixed by hand marked.
+func (s *Server) undoneRuns(ctx context.Context, limit int) ([]UndoneRun, error) {
+	out, err := undoneRuns(ctx, s.cfg.Runs, limit)
+	for i := range out {
+		s.withFixes(ctx, out[i].ID, out[i].RunID, out[i].Undos)
+	}
+	return out, err
+}
+
 func (s *Server) listUndos(w http.ResponseWriter, r *http.Request) {
 	limit := 50
 	if n, err := strconv.Atoi(r.URL.Query().Get("limit")); err == nil && n > 0 && n <= 100 {
 		limit = n
 	}
-	out, err := undoneRuns(r.Context(), s.cfg.Runs, limit)
+	out, err := s.undoneRuns(r.Context(), limit)
 	if err != nil {
 		writeError(w, http.StatusBadGateway, "workflow engine: "+err.Error())
 		return

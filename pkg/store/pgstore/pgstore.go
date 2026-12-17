@@ -206,6 +206,9 @@ func Migrate(ctx context.Context, pool *pgxpool.Pool) error {
 		if _, err := tx.Exec(ctx, tokenSchema); err != nil {
 			return err
 		}
+		if _, err := tx.Exec(ctx, undoSchema); err != nil {
+			return err
+		}
 		_, err = tx.Exec(ctx, approvalSchema)
 		return err
 	})

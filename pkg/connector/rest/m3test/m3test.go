@@ -68,8 +68,12 @@ func (s *Server) PutInvoice(inv Invoice) {
 	if s.invoices == nil {
 		s.invoices = map[string]*Invoice{}
 	}
-	s.lastLMTS = max(s.lastLMTS+1, time.Now().UnixMilli())
-	inv.LMTS = s.lastLMTS
+	// An invoice given its change time keeps it: a batch stamps many
+	// invoices with the same millisecond.
+	if inv.LMTS == 0 {
+		s.lastLMTS = max(s.lastLMTS+1, time.Now().UnixMilli())
+		inv.LMTS = s.lastLMTS
+	}
 	s.invoices[inv.IVNO] = &inv
 }
 

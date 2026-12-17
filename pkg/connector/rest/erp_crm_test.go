@@ -371,8 +371,10 @@ func TestInforM3InvoiceChanges(t *testing.T) {
 		m3.PutInvoice(m3test.Invoice{IVNO: fmt.Sprintf("10000%d", i), CUNO: "C10001", IVDT: "20261214", CUAM: "100.50", CUCD: "EUR"})
 	}
 	ctx := context.Background()
+	// A cut answer leaves out its last change time, which more invoices
+	// may share: 2 of the 3 asked for.
 	evs, err := c.Poll(ctx, "Invoice.Changed", 0, 3)
-	if err != nil || len(evs) != 3 {
+	if err != nil || len(evs) != 2 {
 		t.Fatalf("%v %v", evs, err)
 	}
 	var first map[string]any
@@ -380,8 +382,8 @@ func TestInforM3InvoiceChanges(t *testing.T) {
 	if first["invoiceNumber"] != "100001" || first["customerNumber"] != "C10001" || first["amount"] != "100.50" {
 		t.Fatalf("first %v", first)
 	}
-	rest2, err := c.Poll(ctx, "Invoice.Changed", evs[2].Position, 10)
-	if err != nil || len(rest2) != 2 || rest2[0].Position <= evs[2].Position {
+	rest2, err := c.Poll(ctx, "Invoice.Changed", evs[1].Position, 10)
+	if err != nil || len(rest2) != 3 || rest2[0].Position <= evs[1].Position {
 		t.Fatalf("rest %v %v", rest2, err)
 	}
 }
@@ -428,5 +430,40 @@ func TestColumnsNeedFieldSeparatorAndNames(t *testing.T) {
 	}
 	if _, err := rest.New(cfg, `{"clientId": "a", "clientSecret": "b", "username": "c", "password": "d"}`, http.DefaultClient); err == nil || !strings.Contains(err.Error(), "columns") {
 		t.Fatalf("got %v", err)
+	}
+}
+
+// An M3 invoicing batch stamps many invoices with the same change time: a
+// poll cut short by its limit must not move the cursor into that
+// millisecond, or the rest of the batch is never read.
+func TestInforM3InvoicesSharingAChangeTime(t *testing.T) {
+	m3 := m3test.New("ci", "cs", "saak", "sask")
+	t.Cleanup(m3.Close)
+	c, err := rest.New(exampleConfig(t, "infor-m3", func(s string) string {
+		s = strings.ReplaceAll(s, "https://mingle-ionapi.eu1.inforcloudsuite.com/ACME_PRD/M3/m3api-rest/v2/execute", m3.BaseURL())
+		return strings.ReplaceAll(s, "https://mingle-sso.eu1.inforcloudsuite.com:443/ACME_PRD/as/token.oauth2", m3.TokenURL())
+	}), `{"clientId": "ci", "clientSecret": "cs", "username": "saak", "password": "sask"}`, http.DefaultClient)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m3.PutInvoice(m3test.Invoice{IVNO: "100001", CUNO: "C1", IVDT: "20261214", CUAM: "1", CUCD: "EUR", LMTS: 1765700000000})
+	for i := 2; i <= 4; i++ {
+		m3.PutInvoice(m3test.Invoice{IVNO: fmt.Sprintf("10000%d", i), CUNO: "C1", IVDT: "20261214", CUAM: "1", CUCD: "EUR", LMTS: 1765700000500})
+	}
+	ctx := context.Background()
+	seen := map[string]bool{}
+	after := int64(0)
+	for range 5 {
+		evs, err := c.Poll(ctx, "Invoice.Changed", after, 2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range evs {
+			seen[e.ID] = true
+			after = e.Position
+		}
+	}
+	if len(seen) != 4 {
+		t.Fatalf("read %v", seen)
 	}
 }

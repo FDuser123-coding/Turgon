@@ -126,10 +126,18 @@ export interface Undo {
   operation: string;
   compensation: string;
   key?: string;
-  /** undone; skipped (the record was there before); failed (the write stands); running. */
-  status: "undone" | "skipped" | "failed" | "running";
+  /**
+   * undone; skipped (the record was there before); failed (the write stands);
+   * running; retrying (an operator asked to undo it again); fixed (an
+   * operator fixed it by hand).
+   */
+  status: "undone" | "skipped" | "failed" | "running" | "retrying" | "fixed";
   error?: string;
   at: string;
+  /** Undone again from the console; status is how that went. */
+  retried?: boolean;
+  fixedBy?: string;
+  note?: string;
 }
 
 export interface UndoneRun extends RunSummary {

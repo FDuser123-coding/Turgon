@@ -50,6 +50,10 @@ type Config struct {
 	Recorder audit.Recorder
 	// Retry lets operators start failed runs again (audited in Recorder).
 	Retry Retrier
+	// UndoRetry lets operators undo again a write a run could not undo,
+	// and UndoFixes keeps those they fixed by hand (both audited).
+	UndoRetry UndoRetrier
+	UndoFixes UndoFixes
 	// Reviews keeps stewards' decisions on the catalog's mapping review
 	// queue (audited in Recorder).
 	Reviews ReviewStore
@@ -117,6 +121,8 @@ func New(cfg Config) *Server {
 	s.mux.HandleFunc("GET /api/me", s.me)
 	s.mux.HandleFunc("GET /api/runs", s.listRuns)
 	s.mux.HandleFunc("GET /api/undos", s.listUndos)
+	s.mux.HandleFunc("POST /api/undos/retry", s.retryUndo)
+	s.mux.HandleFunc("POST /api/undos/fixed", s.fixUndo)
 	s.mux.HandleFunc("GET /api/runs/{id...}", s.getRun)
 	s.mux.HandleFunc("POST /api/decisions", s.decide)
 	s.mux.HandleFunc("POST /api/runs/retry", s.retryRun)
@@ -275,6 +281,7 @@ func (s *Server) getRun(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		writeError(w, http.StatusBadGateway, "workflow engine: "+err.Error())
 	default:
+		s.withFixes(r.Context(), d.ID, d.RunID, d.Undos)
 		writeJSON(w, http.StatusOK, d)
 	}
 }

@@ -1,6 +1,7 @@
 package console
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -13,6 +14,7 @@ import (
 	"go.temporal.io/sdk/temporal"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
+	"github.com/fduser123-coding/turgon/pkg/audit"
 	"github.com/fduser123-coding/turgon/pkg/engine"
 	"github.com/fduser123-coding/turgon/pkg/writeguard"
 )
@@ -88,5 +90,136 @@ func TestListUndos(t *testing.T) {
 	var out []UndoneRun
 	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil || len(out) != 1 || out[0].ID != "sf-to-m3/2" || out[0].Undos[0].Status != "undone" || out[0].Failure != "write-back refused" {
 		t.Fatalf("%s", rec.Body)
+	}
+}
+
+// A run terminated while it undid a write leaves that undo without an end:
+// it is a write not undone, not one still being undone. A write whose undo
+// failed is linked again, and undoing it later must remove that link.
+func TestUndosOfARunEndedMidUndo(t *testing.T) {
+	m3 := writeguard.Request{Target: "infor-m3", Operation: "create-sales-order", Compensation: "delete-sales-order", IdempotencyKey: "006A"}
+	sf := writeguard.Request{Target: "salesforce-prod", Operation: "upsert-customer", Compensation: "restore-customer", IdempotencyKey: "C1"}
+	failure := engine.FailureConverter().ErrorToFailure(temporal.NewApplicationError("delivered", "TurgonRejected"))
+	link, err := engine.DataConverter().ToPayloads(engine.LinkInput{System: "infor-m3", Result: json.RawMessage(`{"ORNO":"1"}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	events := []*historypb.HistoryEvent{
+		compensateScheduled(t, 10, m3, `{"ORNO":"1"}`),
+		{EventId: 12, EventTime: timestamppb.Now(), Attributes: &historypb.HistoryEvent_ActivityTaskFailedEventAttributes{
+			ActivityTaskFailedEventAttributes: &historypb.ActivityTaskFailedEventAttributes{ScheduledEventId: 10, Failure: failure}}},
+		{EventId: 13, EventTime: timestamppb.Now(), Attributes: &historypb.HistoryEvent_ActivityTaskScheduledEventAttributes{
+			ActivityTaskScheduledEventAttributes: &historypb.ActivityTaskScheduledEventAttributes{ActivityType: &commonpb.ActivityType{Name: "LinkWrite"}, Input: link}}},
+		compensateScheduled(t, 16, sf, `{"id":"001A"}`),
+		{EventId: 20, EventTime: timestamppb.Now(), Attributes: &historypb.HistoryEvent_WorkflowExecutionTerminatedEventAttributes{
+			WorkflowExecutionTerminatedEventAttributes: &historypb.WorkflowExecutionTerminatedEventAttributes{Reason: "stuck"}}},
+	}
+	got := undosFrom(events)
+	if len(got) != 2 || got[0].input == nil || got[0].input.Link == nil || got[0].input.Link.System != "infor-m3" {
+		t.Fatalf("the failed undo's link %+v", got)
+	}
+	if got[1].Status != "failed" || !strings.Contains(got[1].Error, "ended before") {
+		t.Fatalf("the cut-off undo %+v", got[1])
+	}
+}
+
+type fixRuns struct {
+	fakeRuns
+	retried []string
+}
+
+func (f *fixRuns) Get(_ context.Context, id string) (RunDetail, error) {
+	if id != "sf-to-m3/2" {
+		return RunDetail{}, ErrNotFound
+	}
+	return RunDetail{RunSummary: RunSummary{ID: id, RunID: "r1", Workflow: "sf-to-m3", Status: "failed"}, Undos: []Undo{
+		{Target: "infor-m3", Operation: "create-sales-order", Compensation: "delete-sales-order", Key: "006A", Status: "failed", Error: "delivered"},
+		{Target: "salesforce-prod", Operation: "upsert-customer", Compensation: "restore-customer", Key: "C1", Status: "undone"},
+	}}, nil
+}
+
+func (f *fixRuns) RetryUndo(_ context.Context, id, key string, _ time.Duration) (Undo, error) {
+	f.retried = append(f.retried, id+" "+key)
+	return Undo{Key: key, Status: "undone", Retried: true}, nil
+}
+
+type memFixes struct{ fixes []UndoFix }
+
+func (m *memFixes) FixUndo(_ context.Context, f UndoFix) (UndoFix, error) {
+	for _, g := range m.fixes {
+		if g.WorkflowID == f.WorkflowID && g.RunID == f.RunID && g.Key == f.Key {
+			return g, nil
+		}
+	}
+	f.At = time.Now()
+	m.fixes = append(m.fixes, f)
+	return f, nil
+}
+
+func (m *memFixes) UndoFixes(_ context.Context, wid, rid string) ([]UndoFix, error) {
+	var out []UndoFix
+	for _, f := range m.fixes {
+		if f.WorkflowID == wid && f.RunID == rid {
+			out = append(out, f)
+		}
+	}
+	return out, nil
+}
+
+// Operators undo again, or mark fixed by hand, a write a run could not
+// undo; each is audited, with the reason, before it happens. Only a write
+// still waiting for a person can be acted on.
+func TestOperatorsActOnWritesNotUndone(t *testing.T) {
+	var log bytes.Buffer
+	runs, fixes := &fixRuns{fakeRuns: *newRuns()}, &memFixes{}
+	s := New(Config{Runs: runs, Auth: operatorAuth(), Recorder: audit.New(&log), UndoRetry: runs, UndoFixes: fixes})
+	retry := `{"id":"sf-to-m3/2","key":"006A","note":"the delivery was reversed"}`
+	for name, c := range map[string]struct {
+		path, body, groups string
+		code               int
+	}{
+		"viewers are not operators": {"/api/undos/retry", retry, "", http.StatusForbidden},
+		"a note is required":        {"/api/undos/retry", strings.Replace(retry, "the delivery was reversed", " ", 1), "turgon-operators", http.StatusBadRequest},
+		"an undone write":           {"/api/undos/fixed", strings.Replace(retry, "006A", "C1", 1), "turgon-operators", http.StatusConflict},
+		"an unknown run":            {"/api/undos/retry", strings.Replace(retry, "sf-to-m3/2", "sf-to-m3/9", 1), "turgon-operators", http.StatusNotFound},
+	} {
+		if rec := do(t, s, "POST", c.path, c.body, as("olga@example.com", c.groups)); rec.Code != c.code {
+			t.Errorf("%s: %d %s", name, rec.Code, rec.Body)
+		}
+	}
+	if len(runs.retried) != 0 || len(fixes.fixes) != 0 || log.Len() != 0 {
+		t.Fatalf("refused requests changed state: %v %v\n%s", runs.retried, fixes.fixes, log.String())
+	}
+	rec := do(t, s, "POST", "/api/undos/retry", retry, as("olga@example.com", "turgon-operators"))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"status":"undone"`) || len(runs.retried) != 1 {
+		t.Fatalf("retry: %d %s", rec.Code, rec.Body)
+	}
+	if !strings.Contains(log.String(), "undo.retried") || !strings.Contains(log.String(), "the delivery was reversed") {
+		t.Fatalf("audit %s", log.String())
+	}
+	rec = do(t, s, "POST", "/api/undos/fixed", strings.Replace(retry, "the delivery was reversed", "deleted order 1 in M3 by hand", 1), as("olga@example.com", "turgon-operators"))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"status":"fixed"`) {
+		t.Fatalf("fixed: %d %s", rec.Code, rec.Body)
+	}
+	rec = do(t, s, "GET", "/api/runs/sf-to-m3/2", "", as("vera@example.com", ""))
+	if !strings.Contains(rec.Body.String(), `"fixedBy":"olga@example.com"`) || !strings.Contains(rec.Body.String(), "deleted order 1 in M3 by hand") {
+		t.Fatalf("run %s", rec.Body)
+	}
+	// Fixed: nothing left to act on.
+	if rec := do(t, s, "POST", "/api/undos/fixed", retry, as("olga@example.com", "turgon-operators")); rec.Code != http.StatusConflict {
+		t.Fatalf("fixed twice: %d", rec.Code)
+	}
+}
+
+// turgon_undos_open counts per recipe the writes still waiting for a
+// person.
+func TestOpenUndos(t *testing.T) {
+	got := openUndos([]UndoneRun{
+		{RunSummary: RunSummary{Workflow: "a"}, Undos: []Undo{{Status: "failed"}, {Status: "undone"}, {Status: "fixed"}}},
+		{RunSummary: RunSummary{Workflow: "a"}, Undos: []Undo{{Status: "failed"}, {Status: "retrying"}}},
+		{RunSummary: RunSummary{Workflow: "b"}, Undos: []Undo{{Status: "skipped"}}},
+	})
+	if got["a"] != 2 || got["b"] != 0 {
+		t.Fatalf("%v", got)
 	}
 }

@@ -162,6 +162,57 @@ func (b *BC) Post(id string) string {
 	return number
 }
 
+// PutInvoice posts or changes a sales invoice (status Open, Paid,
+// Canceled...), stamping lastModifiedDateTime; it returns its id.
+func (b *BC) PutInvoice(number, customer, date, due string, total float64, currency, status string) string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for id, inv := range b.invoices {
+		if inv["number"] == number {
+			inv["status"], inv["totalAmountIncludingTax"] = status, total
+			inv["lastModifiedDateTime"] = b.stamp()
+			return id
+		}
+	}
+	id := guid()
+	b.invoices[id] = map[string]any{"id": id, "number": number, "customerNumber": customer, "invoiceDate": date, "dueDate": due,
+		"totalAmountIncludingTax": total, "currencyCode": currency, "status": status, "lastModifiedDateTime": b.stamp()}
+	return id
+}
+
+// stamp is a change time later than any invoice's. The caller holds b.mu.
+func (b *BC) stamp() string {
+	t := b.now().UTC().Truncate(time.Millisecond)
+	for _, inv := range b.invoices {
+		if prev, err := time.Parse(time.RFC3339, fmt.Sprint(inv["lastModifiedDateTime"])); err == nil && !t.After(prev) {
+			t = prev.Add(time.Millisecond)
+		}
+	}
+	return t.Format("2006-01-02T15:04:05.000Z")
+}
+
+// changedInvoices answers the invoices changed after a time, oldest first.
+func (b *BC) changedInvoices(w http.ResponseWriter, r *http.Request, after string) {
+	t0, err := time.Parse(time.RFC3339, after)
+	if err != nil {
+		fail(w, http.StatusBadRequest, "BadRequest_InvalidToken", "Invalid DateTimeOffset: "+after)
+		return
+	}
+	list := []map[string]any{}
+	for _, inv := range b.invoices {
+		if t, err := time.Parse(time.RFC3339, fmt.Sprint(inv["lastModifiedDateTime"])); err == nil && t.After(t0) {
+			list = append(list, inv)
+		}
+	}
+	sort.Slice(list, func(i, j int) bool {
+		return fmt.Sprint(list[i]["lastModifiedDateTime"]) < fmt.Sprint(list[j]["lastModifiedDateTime"])
+	})
+	if n, err := strconv.Atoi(r.URL.Query().Get("$top")); err == nil && n < len(list) {
+		list = list[:n]
+	}
+	reply(w, http.StatusOK, map[string]any{"@odata.context": "$metadata#companies(" + Company + ")/salesInvoices", "value": list})
+}
+
 // OrderByExternal returns the order with an external document number, or nil.
 func (b *BC) OrderByExternal(ext string) map[string]any {
 	b.mu.Lock()
@@ -475,6 +526,10 @@ func idFilter(f, field string) (map[string]bool, bool) {
 // listInvoices answers the posted sales invoices, filtered by
 // "orderId eq <guid> or ...".
 func (b *BC) listInvoices(w http.ResponseWriter, r *http.Request) {
+	if f := r.URL.Query().Get("$filter"); gtRE.MatchString(f) {
+		b.changedInvoices(w, r, gtRE.FindStringSubmatch(f)[1])
+		return
+	}
 	want, ok := idFilter(r.URL.Query().Get("$filter"), "orderId")
 	if f := r.URL.Query().Get("$filter"); f != "" && !ok {
 		fail(w, http.StatusBadRequest, "BadRequest_InvalidToken", "The fake supports no filter "+f)

@@ -56,6 +56,9 @@ var (
 	SweepLastRound = gauge("turgon_sweep_last_round_timestamp_seconds", "When a sweep last finished a round over its linked records.", "workflow")
 	// SweepEvery is a sweep's period, for alerts on rounds overdue.
 	SweepEvery = gauge("turgon_sweep_every_seconds", "How often a sweep is due to go over its linked records.", "workflow")
+	// UndosOpen is how many writes recent runs could not undo that are
+	// still waiting for a person (the console counts them).
+	UndosOpen = gauge("turgon_undos_open", "Writes recent runs could not undo, not yet undone again or fixed by hand.", "workflow")
 )
 
 func init() {

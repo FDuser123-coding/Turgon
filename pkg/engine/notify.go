@@ -169,12 +169,17 @@ func stewardNeeded(err error) (notify.Notification, bool) {
 	}, true
 }
 
-func compensationFailed(step, stepErr string, undo []string) notify.Notification {
+func compensationFailed(step, stepErr string, undo, standing []string) notify.Notification {
+	facts := map[string]string{"Failed step": step, "Step error": clip(stepErr), "Undo errors": clip(strings.Join(undo, "; "))}
+	if len(standing) > 0 {
+		facts["Writes not undone"] = clip(strings.Join(standing, "; "))
+	}
 	return notify.Notification{
 		Kind: notify.CompensationFailed, Step: step,
 		Title: "Writes could not be undone",
-		Text:  "A step failed and undoing the writes before it failed too, so the systems disagree. An operator must reconcile them.",
-		Facts: notify.SortedFacts(map[string]string{"Failed step": step, "Step error": clip(stepErr), "Undo errors": clip(strings.Join(undo, "; "))}),
+		Text: "A step failed and undoing the writes before it failed too, so the systems disagree. " +
+			"On the run's page, an operator undoes each again once the cause is gone, or fixes it in the system and marks it fixed.",
+		Facts: notify.SortedFacts(facts),
 	}
 }
 
