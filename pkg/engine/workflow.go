@@ -201,7 +201,7 @@ func IntegrationWorkflow(ctx workflow.Context, in RunInput) (res RunResult, err 
 		}
 		logger.Warn("step failed; compensating committed writes", "error", err, "writes", len(done))
 		var errs []error
-		var causes []string
+		var causes, standing []string
 		for i := len(done) - 1; i >= 0; i-- {
 			w := done[i]
 			// The link goes before the undo, so that nothing (a sweep
@@ -223,6 +223,7 @@ func IntegrationWorkflow(ctx workflow.Context, in RunInput) (res RunResult, err 
 				}
 				errs = append(errs, fmt.Errorf("compensate %s: %w", w.step, cerr))
 				causes = append(causes, fmt.Sprintf("undo %s: %s", w.step, cause(cerr)))
+				standing = append(standing, w.request.Operation+" on "+w.request.Target)
 				continue
 			}
 			// Runs from before unlinkFirstVersion remove the link after.
@@ -238,7 +239,7 @@ func IntegrationWorkflow(ctx workflow.Context, in RunInput) (res RunResult, err 
 			return result, err
 		}
 		// Some writes could not be undone; an operator must act.
-		tell(ctx, in.Workflow.Name, compensationFailed(failedStep, cause(err), causes))
+		tell(ctx, in.Workflow.Name, compensationFailed(failedStep, cause(err), causes, standing))
 		return result, temporal.NewNonRetryableApplicationError(
 			fmt.Sprintf("step failed and %d compensation(s) failed: %v", len(errs), errors.Join(errs...)),
 			ErrTypeCompensationFailed, err)

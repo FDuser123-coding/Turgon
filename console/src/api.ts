@@ -1,5 +1,5 @@
 import { createDemoApi } from "./demo";
-import type { CheckResult, ConnectPlan, ConnectRequest, ConnectSystems, ConnectTurnedOn, OnboardingDraft, OnboardingTemplate, LegacyAnalyzeRequest, LegacyDrafts, LegacyModule, Alerts, AuditLog, CatalogReport, HeldRequest, LinkResult, MetaDetail, MetaOverview, RunDetail, RunSummary, UndoneRun, StewardItem, Sweep, User, Integrations, LegacyInfo, LegacyTranslateRequest, AgentList, AgentCheck } from "./types";
+import type { CheckResult, ConnectPlan, ConnectRequest, ConnectSystems, ConnectTurnedOn, OnboardingDraft, OnboardingTemplate, LegacyAnalyzeRequest, LegacyDrafts, LegacyModule, Alerts, AuditLog, CatalogReport, HeldRequest, LinkResult, MetaDetail, MetaOverview, RunDetail, RunSummary, Undo, UndoneRun, StewardItem, Sweep, User, Integrations, LegacyInfo, LegacyTranslateRequest, AgentList, AgentCheck } from "./types";
 
 export class ApiError extends Error {
   constructor(
@@ -52,6 +52,18 @@ const liveApi = {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(d),
+    }),
+  retryUndo: (r: { id: string; key: string; note: string }) =>
+    request<Undo>("/api/undos/retry", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(r),
+    }),
+  fixUndo: (r: { id: string; key: string; note: string }) =>
+    request<Undo>("/api/undos/fixed", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(r),
     }),
   retry: (r: { id: string; note: string }) =>
     request<{ retried: string }>("/api/runs/retry", {

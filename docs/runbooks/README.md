@@ -7,6 +7,7 @@ One page per alert in the chart's PrometheusRule (and the operator's SLO rules).
 | [TurgonRecipeLatencySLO](TurgonRecipeLatencySLO.md) | warning | A recipe's runs take longer than its SLO |
 | [TurgonRunsFailing](TurgonRunsFailing.md) | warning | Many of a workflow's runs fail |
 | [TurgonCompensationFailed](TurgonCompensationFailed.md) | critical | A saga could not undo its writes |
+| [TurgonUndosOpen](TurgonUndosOpen.md) | warning | Writes not undone still wait for a person |
 | [TurgonRecordsWaitForSteward](TurgonRecordsWaitForSteward.md) | info | Runs wait for a data steward |
 | [TurgonApprovalsTimingOut](TurgonApprovalsTimingOut.md) | warning | Writes rejected because nobody approved them in time |
 | [TurgonPollingStalled](TurgonPollingStalled.md) | warning | A source has not been polled successfully |

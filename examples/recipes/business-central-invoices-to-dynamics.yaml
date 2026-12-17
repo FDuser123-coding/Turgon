@@ -1,0 +1,27 @@
+# An invoice posted, paid or cancelled in Business Central becomes, or updates, its ERP invoice row on the customer's account in Dynamics 365.
+apiVersion: turgon.dev/v1alpha1
+kind: Recipe
+metadata:
+  name: business-central-invoices-to-dynamics
+  version: 1.0.0
+  description: "An invoice posted, paid or cancelled in Business Central becomes, or updates, its ERP invoice row on the customer's account in Dynamics 365."
+spec:
+  trigger:
+    source: business-central
+    event: Invoice.Changed
+  steps:
+    - map:
+        from: business-central.Invoice
+        to: model.Invoice
+        mapping: business-central-invoice-to-dynamics-invoice@1
+    - write:
+        target: dynamics-crm
+        operation: upsert-invoice
+        # Each change is applied once: the invoice and when it changed.
+        idempotencyKey: "BC-INV-{{ source.number }}@{{ source.lastModifiedDateTime }}"
+        simulate: true
+  policies: [writeback-default]
+  capacity:
+    peakPerSecond: 2
+  slo:
+    p95Latency: 10s

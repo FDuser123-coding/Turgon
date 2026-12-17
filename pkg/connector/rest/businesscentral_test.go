@@ -206,3 +206,26 @@ func TestSweptOnlyEventsAndUnlessAreValidated(t *testing.T) {
 		}
 	}
 }
+
+// The catalog's Business Central connection reads posted sales invoices by
+// their last change; paying one is a change read after it.
+func TestBusinessCentralInvoiceChanges(t *testing.T) {
+	bc, c := newBusinessCentral(t)
+	ctx := context.Background()
+	bc.PutInvoice("PS-INV103001", "10000", "2026-12-14", "2027-01-13", 1220.5, "EUR", "Open")
+	bc.PutInvoice("PS-INV103002", "20000", "2026-12-14", "2027-01-13", 99, "EUR", "Open")
+	evs, err := c.Poll(ctx, "Invoice.Changed", 0, 10)
+	if err != nil || len(evs) != 2 {
+		t.Fatalf("%v %v", evs, err)
+	}
+	var first map[string]any
+	_ = json.Unmarshal(evs[0].Payload, &first)
+	if first["number"] != "PS-INV103001" || first["dueDate"] != "2027-01-13" || first["totalAmountIncludingTax"] != 1220.5 {
+		t.Fatalf("first %v", first)
+	}
+	bc.PutInvoice("PS-INV103001", "10000", "2026-12-14", "2027-01-13", 1220.5, "EUR", "Paid")
+	more, err := c.Poll(ctx, "Invoice.Changed", evs[1].Position, 10)
+	if err != nil || len(more) != 1 || !strings.Contains(string(more[0].Payload), `"status":"Paid"`) {
+		t.Fatalf("paid: %v %v", more, err)
+	}
+}

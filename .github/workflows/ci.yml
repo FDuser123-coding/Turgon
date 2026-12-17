@@ -89,6 +89,10 @@ jobs:
           go run ./cmd/turgon verify -c examples teamsystem-invoices-to-salesforce
           go run ./cmd/turgon verify -c examples m3-invoices-to-salesforce
           go run ./cmd/turgon verify -c examples teamsystem-invoices-to-dynamics
+          go run ./cmd/turgon verify -c examples s4-invoices-to-salesforce
+          go run ./cmd/turgon verify -c examples s4-invoices-to-dynamics
+          go run ./cmd/turgon verify -c examples business-central-invoices-to-salesforce
+          go run ./cmd/turgon verify -c examples business-central-invoices-to-dynamics
           go run ./cmd/turgon compile -c examples eu-distributor-core -o /dev/null
           go run ./cmd/turgon compile -c examples shop-orders-to-erp -o /dev/null
           go run ./cmd/turgon compile -c examples salesforce-won-deals-to-erp -o /dev/null

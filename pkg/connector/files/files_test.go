@@ -461,3 +461,50 @@ func TestSplitFileArrivingLateInAMillisecondReadAlready(t *testing.T) {
 		t.Fatalf("%v %+v", err, more)
 	}
 }
+
+// A run that could not start leaves the cursor inside a millisecond. If a
+// file of that millisecond is then removed, the parts are numbered again:
+// the next poll reads them all, none before the cursor, with the same IDs,
+// so the part that never started is not lost.
+func TestSplitCursorStoppedInsideAMillisecond(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "in")
+	_ = os.Mkdir(dir, 0o755)
+	cfg := config(root)
+	ev := cfg.Events["Payroll.Exported"]
+	ev.Split = 1
+	cfg.Events["Payroll.Exported"] = ev
+	c := New(localStore{root: root}, cfg)
+	at := time.Now().Add(-time.Minute).Truncate(time.Second)
+	for _, name := range []string{"PAGHE_A.csv", "PAGHE_B.csv"} {
+		p := filepath.Join(dir, name)
+		os.WriteFile(p, []byte(export), 0o644)
+		os.Chtimes(p, at, at)
+	}
+	first, err := c.Poll(context.Background(), "Payroll.Exported", 0, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Every part of A started, then B's first could not.
+	var stop int
+	for i, e := range first {
+		if strings.HasPrefix(e.ID, "PAGHE_B") {
+			stop = i
+			break
+		}
+	}
+	cursor := first[stop-1].Position
+	os.Remove(filepath.Join(dir, "PAGHE_A.csv"))
+	more, err := c.Poll(context.Background(), "Payroll.Exported", cursor, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(more) == 0 || more[0].ID != first[stop].ID {
+		t.Fatalf("B's first part was lost: %+v", more)
+	}
+	for _, e := range more {
+		if e.Position < cursor {
+			t.Fatalf("%s placed before the cursor", e.ID)
+		}
+	}
+}

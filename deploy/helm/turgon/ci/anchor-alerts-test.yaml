@@ -10,6 +10,8 @@ tests:
     input_series:
       - series: 'kube_cronjob_status_last_successful_time{namespace="default", cronjob="turgon-audit-anchor"}'
         values: '0+0x200'
+      - series: 'kube_cronjob_created{namespace="default", cronjob="turgon-audit-anchor"}'
+        values: '0+0x200'
     alert_rule_test:
       - eval_time: 100m
         alertname: TurgonAuditAnchorStale
@@ -36,6 +38,24 @@ tests:
         alertname: TurgonAuditAnchorStale
         exp_alerts:
           - exp_labels: { severity: warning }
+            exp_annotations:
+              runbook_url: "https://github.com/FDuser123-coding/Turgon/blob/main/docs/runbooks/TurgonAuditAnchorStale.md"
+              summary: "No audit anchor written for over 120 minutes"
+              description: "Entries added since the last anchor are not yet pinned outside the database: a rewrite of them would go unnoticed. Check the turgon-audit-anchor jobs' logs: the bucket's credentials, its endpoint, or the database."
+  # No CronJob metrics at all (kube-state-metrics not scraped, the CronJob
+  # deleted): anchoring cannot be checked, which fires after 15 minutes.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="other"}'
+        values: '1+0x60'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: TurgonAuditAnchorStale
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: TurgonAuditAnchorStale
+        exp_alerts:
+          - exp_labels: { severity: warning, namespace: default, cronjob: turgon-audit-anchor }
             exp_annotations:
               runbook_url: "https://github.com/FDuser123-coding/Turgon/blob/main/docs/runbooks/TurgonAuditAnchorStale.md"
               summary: "No audit anchor written for over 120 minutes"

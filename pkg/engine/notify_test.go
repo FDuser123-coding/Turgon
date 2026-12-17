@@ -138,7 +138,8 @@ func TestOperatorsAreToldWhenWritesCannotBeUndone(t *testing.T) {
 	}
 	n := rec.sent[len(rec.sent)-1]
 	if fact(n, "Failed step") != "05-write" || !strings.Contains(fact(n, "Step error"), "check constraint") ||
-		!strings.HasPrefix(fact(n, "Undo errors"), "undo 03-write: ") || strings.Contains(fact(n, "Undo errors"), "scheduledEventID") {
+		!strings.HasPrefix(fact(n, "Undo errors"), "undo 03-write: ") || strings.Contains(fact(n, "Undo errors"), "scheduledEventID") ||
+		fact(n, "Writes not undone") != first.Operation+" on "+first.Endpoint {
 		t.Fatalf("%+v", n)
 	}
 }

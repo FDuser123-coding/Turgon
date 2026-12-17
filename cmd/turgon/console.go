@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/netip"
@@ -107,6 +108,9 @@ func consoleCmd() *cobra.Command {
 				cfg.Ledger, cfg.Waker = pgstore.New(pool), runs
 				cfg.Sweeps = pgstore.New(pool)
 				cfg.AgentStates = pgstore.New(pool).Agents()
+				// Writes a run could not undo: undone again, or marked
+				// fixed by hand, from the console (audited).
+				cfg.UndoRetry, cfg.UndoFixes = runs, undoFixes{pgstore.New(pool)}
 				if oidcAuth != nil {
 					// Sign-out and 'turgon console revoke-sessions' revoke
 					// sessions server-side, on every replica.
@@ -199,6 +203,8 @@ func consoleCmd() *cobra.Command {
 			fmt.Fprintf(cmd.ErrOrStderr(), "turgon console on http://%s (auth: %s)\n", listen, authMode)
 			if metricsAddr != "" {
 				go serveMetrics(cmd.Context(), metricsAddr, cmd.ErrOrStderr())
+				// turgon_undos_open, for the TurgonUndosOpen alert.
+				go s.WatchUndos(cmd.Context(), 5*time.Minute)
 			}
 			return s.Serve(listen)
 		},
@@ -281,4 +287,21 @@ there as well. Recorded in the shared audit log.`,
 	c.Flags().StringVar(&user, "user", "", "the user's ID as the console shows it: the ID token's email, else preferred_username, else its subject")
 	c.Flags().StringVar(&by, "by", "", "who is revoking, for the audit log")
 	return c
+}
+
+// undoFixes adapts the state database to the console.
+type undoFixes struct{ s *pgstore.Store }
+
+func (u undoFixes) FixUndo(ctx context.Context, f console.UndoFix) (console.UndoFix, error) {
+	got, err := u.s.FixUndo(ctx, pgstore.UndoFix{WorkflowID: f.WorkflowID, RunID: f.RunID, Key: f.Key, By: f.By, Note: f.Note})
+	return console.UndoFix{WorkflowID: got.WorkflowID, RunID: got.RunID, Key: got.Key, By: got.By, Note: got.Note, At: got.At}, err
+}
+
+func (u undoFixes) UndoFixes(ctx context.Context, workflowID, runID string) ([]console.UndoFix, error) {
+	got, err := u.s.UndoFixes(ctx, workflowID, runID)
+	out := make([]console.UndoFix, len(got))
+	for i, f := range got {
+		out[i] = console.UndoFix{WorkflowID: f.WorkflowID, RunID: f.RunID, Key: f.Key, By: f.By, Note: f.Note, At: f.At}
+	}
+	return out, err
 }

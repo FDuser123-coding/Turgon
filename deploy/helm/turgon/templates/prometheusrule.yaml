@@ -56,6 +56,17 @@ spec:
             runbook_url: "{{ $r.runbookBaseURL }}/TurgonCompensationFailed.md"
             summary: "{{ "{{ $labels.workflow }}" }}: a saga could not undo its writes"
             description: "A run failed and at least one compensation failed too, so a target system holds a partial result. An operator must act; the run's notification lists the writes."
+        # The console counts the writes recent runs could not undo that no
+        # one has undone again or marked fixed by hand: this keeps firing
+        # until someone does, unlike TurgonCompensationFailed.
+        - alert: TurgonUndosOpen
+          expr: max by (namespace, workflow) (turgon_undos_open) > 0
+          for: 30m
+          labels: { severity: warning }
+          annotations:
+            runbook_url: "{{ $r.runbookBaseURL }}/TurgonUndosOpen.md"
+            summary: "{{ "{{ $labels.workflow }}" }}: {{ "{{ $value }}" }} write(s) not undone wait for a person"
+            description: "Runs failed and could not undo some of their writes. On the console's Runs page, undo each again or mark it fixed by hand."
         - alert: TurgonRecordsWaitForSteward
           expr: sum by (namespace, workflow) (increase(turgon_runs_finished_total{reason="TurgonUnresolved"}[1h])) > 0
           labels: { severity: info }
@@ -134,7 +145,8 @@ spec:
         # kube-state-metrics reports when the anchor CronJob last succeeded.
         - alert: TurgonAuditAnchorStale
           # Stale, or never succeeded although the CronJob is older than
-          # that (a fresh install has not had its first run yet).
+          # that (a fresh install has not had its first run yet), or not
+          # seen at all.
           expr: |
             (time() - max(kube_cronjob_status_last_successful_time{namespace="{{ .Release.Namespace }}", cronjob="{{ include "turgon.fullname" . }}-audit-anchor"}))
               > {{ .Values.audit.anchor.staleAfterMinutes }} * 60
@@ -142,6 +154,10 @@ spec:
             ((time() - max(kube_cronjob_created{namespace="{{ .Release.Namespace }}", cronjob="{{ include "turgon.fullname" . }}-audit-anchor"}))
               > {{ .Values.audit.anchor.staleAfterMinutes }} * 60
               unless max(kube_cronjob_status_last_successful_time{namespace="{{ .Release.Namespace }}", cronjob="{{ include "turgon.fullname" . }}-audit-anchor"}))
+            or
+            # No CronJob at all as kube-state-metrics sees it: deleted, or
+            # its metrics not scraped. Anchoring cannot be checked.
+            absent(kube_cronjob_created{namespace="{{ .Release.Namespace }}", cronjob="{{ include "turgon.fullname" . }}-audit-anchor"})
           for: 15m
           labels: { severity: warning }
           annotations:

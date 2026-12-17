@@ -38,10 +38,12 @@ type S4 struct {
 	mu        sync.Mutex
 	orders    map[string]map[string]any
 	customers map[string]map[string]any
-	prices    map[string]float64
-	next      int
-	sessions  map[string]string // session cookie -> CSRF token
-	now       func() time.Time
+	// billing are the billing documents (invoices), API_BILLING_DOCUMENT_SRV.
+	billing  map[string]map[string]any
+	prices   map[string]float64
+	next     int
+	sessions map[string]string // session cookie -> CSRF token
+	now      func() time.Time
 	// LoseNextCreate saves the next order but answers 504, as when a
 	// gateway times out after the backend committed.
 	LoseNextCreate bool
@@ -123,6 +125,41 @@ func New(user, password, client string) *S4 {
 		s.customers[id] = map[string]any{"Customer": id, "CustomerName": name, "CustomerAccountGroup": "CUST", "DeletionIndicator": false}
 	}
 	return s
+}
+
+// PutBillingDocument posts or changes a billing document (an invoice, as
+// VF01 or VF02 would), stamping LastChangeDateTime. Amounts are strings,
+// as OData v2 gives Edm.Decimal.
+func (s *S4) PutBillingDocument(id string, fields map[string]any) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.billing == nil {
+		s.billing = map[string]map[string]any{}
+	}
+	b := s.billing[id]
+	if b == nil {
+		b = map[string]any{"BillingDocument": id, "BillingDocumentType": "F2", "BillingDocumentIsCancelled": false}
+		s.billing[id] = b
+	}
+	for k, v := range fields {
+		b[k] = v
+	}
+	t := s.now().UTC().Truncate(time.Millisecond)
+	if prev, ok := s.lastBilling(); ok && !t.After(prev) {
+		t = prev.Add(time.Millisecond)
+	}
+	b["LastChangeDateTime"] = t
+}
+
+// lastBilling is the latest billing document change. The caller holds s.mu.
+func (s *S4) lastBilling() (time.Time, bool) {
+	var last time.Time
+	for _, b := range s.billing {
+		if t, ok := b["LastChangeDateTime"].(time.Time); ok && t.After(last) {
+			last = t
+		}
+	}
+	return last, !last.IsZero()
 }
 
 // PutCustomer creates or changes a customer, as a person would in the SAP
@@ -333,6 +370,19 @@ func (s *S4) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		reply(w, http.StatusCreated, s.render(o, true))
+	case service == "API_BILLING_DOCUMENT_SRV" && resource == "A_BillingDocument" && r.Method == http.MethodGet:
+		list, e := s.queryOf(r, s.billing)
+		if e != nil {
+			fail(w, *e)
+			return
+		}
+		out := make([]any, len(list))
+		for i, b := range list {
+			rb := s.render(b, false)
+			rb["__metadata"] = map[string]any{"type": "API_BILLING_DOCUMENT_SRV.A_BillingDocumentType"}
+			out[i] = rb
+		}
+		reply(w, http.StatusOK, map[string]any{"results": out})
 	case service == "API_BUSINESS_PARTNER":
 		m := keyPath.FindStringSubmatch(resource)
 		if m == nil || m[1] != "A_Customer" || r.Method != http.MethodGet {
@@ -355,6 +405,7 @@ func setsOf(service string) []string {
 		"API_SALES_ORDER_SRV":            {"A_SalesOrder", "A_SalesOrderItem"},
 		"API_SALES_ORDER_SIMULATION_SRV": {"A_SalesOrderSimulation"},
 		"API_BUSINESS_PARTNER":           {"A_Customer"},
+		"API_BILLING_DOCUMENT_SRV":       {"A_BillingDocument"},
 	}[service]
 }
 
@@ -536,9 +587,14 @@ var clause = regexp.MustCompile(`^(\w+) (eq|ne|gt|le) (datetimeoffset|datetime)?
 // 'value'" or a datetimeoffset literal, parentheses allowed), $orderby
 // (ascending), $top and $skip.
 func (s *S4) query(r *http.Request) ([]map[string]any, *odataError) {
+	return s.queryOf(r, s.orders)
+}
+
+// queryOf answers the query over one entity set's entities.
+func (s *S4) queryOf(r *http.Request, set map[string]map[string]any) ([]map[string]any, *odataError) {
 	q := r.URL.Query()
 	var list []map[string]any
-	for _, o := range s.orders {
+	for _, o := range set {
 		list = append(list, o)
 	}
 	if f := strings.TrimSpace(q.Get("$filter")); f != "" {

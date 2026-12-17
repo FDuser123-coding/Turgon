@@ -392,3 +392,16 @@ func TestRestoreAnUpsertPutsTheLookupBack(t *testing.T) {
 		t.Fatalf("account after undo: %v", got)
 	}
 }
+
+// A field the mapping leaves out keeps its value in Salesforce (an ERP
+// without due dates must not clear one kept there); null clears it.
+func TestWritesSetOnlyTheFieldsTheRecordHas(t *testing.T) {
+	op := Operation{Fields: map[string]string{"Name": "name", "Due_Date__c": "dueDate", "Status__c": "status"}}
+	got := fieldsOf(op, map[string]any{"name": "FV1", "status": nil})
+	if len(got) != 2 || got["Name"] != "FV1" || got["Status__c"] != nil {
+		t.Fatalf("%v", got)
+	}
+	if _, ok := got["Due_Date__c"]; ok {
+		t.Fatalf("a field the record lacks is set: %v", got)
+	}
+}

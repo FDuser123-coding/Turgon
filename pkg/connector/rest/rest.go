@@ -911,7 +911,9 @@ func (c *Conn) poll(ctx context.Context, event string, after int64, limit int) (
 	if len(events) > limit {
 		events, truncated = events[:limit], true
 	}
-	if truncated && e.PositionFormat != "" && e.PositionFormat != "number" {
+	// Timestamps can repeat; so can a number that is not the item's own ID
+	// (M3's change time in milliseconds). Then a cut must not split them.
+	if truncated && (e.PositionFormat != "" && e.PositionFormat != "number" || posField != idField) {
 		cut := len(events)
 		for cut > 0 && events[cut-1].Position == events[len(events)-1].Position {
 			cut--

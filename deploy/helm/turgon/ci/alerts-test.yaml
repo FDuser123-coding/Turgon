@@ -175,3 +175,24 @@ tests:
               runbook_url: "https://github.com/FDuser123-coding/Turgon/blob/main/docs/runbooks/TurgonSweepManyPending.md"
               summary: "w: its sweep found more than 50 linked records gone"
               description: "They start their deletion recipe if the next round still finds them gone. So many at once may mean the source stopped answering them (a permission or filter change) rather than real deletions: check before the next round, and stop the recipe if need be."
+  # Writes not undone keep the alert firing until a person undoes them again
+  # or marks them fixed, and then it resolves.
+  - interval: 1m
+    input_series:
+      - series: 'turgon_undos_open{workflow="w"}'
+        values: '1x40 0x20'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: TurgonUndosOpen
+        exp_alerts: []
+      - eval_time: 35m
+        alertname: TurgonUndosOpen
+        exp_alerts:
+          - exp_labels: { severity: warning, workflow: w }
+            exp_annotations:
+              runbook_url: "https://github.com/FDuser123-coding/Turgon/blob/main/docs/runbooks/TurgonUndosOpen.md"
+              summary: "w: 1 write(s) not undone wait for a person"
+              description: "Runs failed and could not undo some of their writes. On the console's Runs page, undo each again or mark it fixed by hand."
+      - eval_time: 50m
+        alertname: TurgonUndosOpen
+        exp_alerts: []

@@ -660,3 +660,18 @@ ul.cx-checks li { display: flex; gap: 12px; align-items: flex-start; padding: 12
 
 .undo-why { max-width: 28rem; overflow-wrap: anywhere; }
 .undo-error { color: var(--bad); overflow-wrap: anywhere; margin-top: 4px; }
+
+.undo-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+.undo-actions input {
+  flex: 1 1 220px;
+  min-width: 0;
+}
+.undo-buttons {
+  display: flex;
+  gap: 8px;
+}

@@ -507,6 +507,19 @@ func lookupField(rel string) string {
 	return rel + "Id"
 }
 
+// fieldsOf are the Salesforce fields a write sets: those the record has. A
+// field the mapping leaves out (an ERP without due dates) keeps its value
+// in Salesforce; one the mapping sets to null is cleared.
+func fieldsOf(op Operation, doc map[string]any) map[string]any {
+	applied := map[string]any{}
+	for sf, field := range op.Fields {
+		if v, ok := doc[field]; ok {
+			applied[sf] = v
+		}
+	}
+	return applied
+}
+
 // plan works out the record and field values a write will set.
 func (c *Conn) plan(op Operation, payload json.RawMessage) (UpdateResult, error) {
 	var doc map[string]any
@@ -519,20 +532,14 @@ func (c *Conn) plan(op Operation, payload json.RawMessage) (UpdateResult, error)
 		if !idRE.MatchString(id) {
 			return UpdateResult{}, fmt.Errorf("%w: %s is not a Salesforce ID: %q", writeguard.ErrInvalid, op.IDField, id)
 		}
-		applied := map[string]any{}
-		for sf, field := range op.Fields {
-			applied[sf] = doc[field]
-		}
+		applied := fieldsOf(op, doc)
 		return UpdateResult{SObject: op.SObject, ID: id, Applied: applied}, nil
 	case "upsert":
 		key := externalKey(doc[op.KeyField])
 		if key == "" || strings.ContainsAny(key, "/?#%") || len(key) > 255 {
 			return UpdateResult{}, fmt.Errorf("%w: %s must be a plain external ID, got %v", writeguard.ErrInvalid, op.KeyField, doc[op.KeyField])
 		}
-		applied := map[string]any{}
-		for sf, field := range op.Fields {
-			applied[sf] = doc[field]
-		}
+		applied := fieldsOf(op, doc)
 		return UpdateResult{SObject: op.SObject, Applied: applied, ExternalIDField: op.ExternalIDField, ExternalID: key}, nil
 	case "restore":
 		var prior UpdateResult

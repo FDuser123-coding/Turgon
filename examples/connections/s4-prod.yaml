@@ -9,6 +9,7 @@
 # Mesh (communication scenario SAP_COM_0092), taken from a queue. Orders
 # rejected (S/4HANA's way to cancel one) are polled too; deleted ones
 # arrive as business events on a queue of their own, with a sweep behind.
+# Invoices (billing documents, SAP_COM_0120) are polled by their last change.
 apiVersion: turgon.dev/v1alpha1
 kind: Connection
 metadata:
@@ -17,7 +18,7 @@ metadata:
 spec:
   connector: sap-odata@^1
   secretRef: openbao://s4-prod/comm-user
-  entities: [SalesOrder, Customer]
+  entities: [SalesOrder, Customer, Invoice]
   limits: { maxConcurrentCalls: 4, requestsPerSecond: 10 }
   events:
     - { name: SalesOrder.Changed, entity: SalesOrder, interface: odata-poll }
@@ -26,6 +27,7 @@ spec:
     - { name: SalesOrder.Overdue, entity: SalesOrder, interface: odata-poll }
     - { name: SalesOrder.Deleted, entity: SalesOrder, interface: event-mesh }
     - { name: Customer.Changed, entity: Customer, interface: event-mesh }
+    - { name: Invoice.Changed, entity: Invoice, interface: odata-poll }
   operations:
     - { name: create-sales-order, entity: SalesOrder, direction: write, interface: odata, risk: high, compensation: delete-sales-order }
     - { name: delete-sales-order, entity: SalesOrder, direction: write, interface: odata, risk: high }
@@ -39,7 +41,7 @@ spec:
       - { path: user, label: Communication user }
       - { path: password, label: Password, hidden: true }
     secretJoin: ":"
-    grants: ["Read sales orders and business partners", "Create sales orders"]
+    grants: ["Read sales orders, billing documents and business partners", "Create sales orders"]
   config:
     baseURL: https://my300000-api.s4hana.cloud.sap
     auth: { type: basic }
@@ -54,6 +56,15 @@ spec:
       # how a person cancels an order in S/4HANA. The first poll reads from
       # the time the event is deployed (start: now), not every order ever
       # rejected.
+      # Invoices (billing document type F2) by their last change: posting,
+      # cancelling (BillingDocumentIsCancelled) and the accounting release
+      # are changes. Amounts come net and tax, as decimal strings.
+      Invoice.Changed:
+        service: API_BILLING_DOCUMENT_SRV
+        entitySet: A_BillingDocument
+        key: BillingDocument
+        filter: "BillingDocumentType eq 'F2'"
+        select: [BillingDocument, SoldToParty, BillingDocumentDate, TotalNetAmount, TotalTaxAmount, TransactionCurrency, BillingDocumentIsCancelled, LastChangeDateTime]
       SalesOrder.Rejected:
         service: API_SALES_ORDER_SRV
         entitySet: A_SalesOrder

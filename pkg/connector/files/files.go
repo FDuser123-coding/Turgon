@@ -585,9 +585,11 @@ func (e Event) convertCursor(after int64) int64 {
 func (c *Conn) pollSplit(st store, e Event, event string, files []fs.FileInfo, after int64, limit int, cutoff time.Time) ([]connector.Event, error) {
 	var out []connector.Event
 	for i := 0; i < len(files); {
-		ms := files[i].ModTime().UnixMilli()
+		// A time before 1970 counts as 1970: below it, a position would
+		// read as the first release's format.
+		ms := max(files[i].ModTime().UnixMilli(), 0)
 		j := i
-		for j < len(files) && files[j].ModTime().UnixMilli() == ms {
+		for j < len(files) && max(files[j].ModTime().UnixMilli(), 0) == ms {
 			j++
 		}
 		group := files[i:j]
@@ -629,6 +631,18 @@ func (c *Conn) pollSplit(st store, e Event, event string, files []fs.FileInfo, a
 		// is past the millisecond, and a file that turns up in it later
 		// cannot renumber what was read.
 		events[len(events)-1].Position = base + splitScale - 1
+		if after >= base && after < base+splitScale-1 {
+			// The cursor stopped inside this millisecond (a run that could
+			// not start): its parts may be numbered differently now, so
+			// all of them are read again, none placed before the cursor.
+			// Their IDs are the same, so those already started are not
+			// started twice.
+			for _, ev := range events {
+				ev.Position = max(ev.Position, after)
+				out = append(out, ev)
+			}
+			continue
+		}
 		for _, ev := range events {
 			if ev.Position > after {
 				out = append(out, ev)

@@ -48,6 +48,136 @@
      }
     ]
    },
+   "business-central-invoices-to-dynamics": {
+    "recipe": "zzdemo-invoices-to-dynamics",
+    "from": "business-central-invoices-to-dynamics@1.0.0",
+    "description": "An invoice posted, paid or cancelled in Business Central becomes, or updates, its ERP invoice row on the customer's account in Dynamics 365.",
+    "deployable": true,
+    "level": "L1",
+    "fields": [
+     {
+      "mapping": "zzdemo-invoice-to-dynamics-invoice",
+      "target": "invoiceNumber",
+      "expression": "number",
+      "status": "matched"
+     },
+     {
+      "mapping": "zzdemo-invoice-to-dynamics-invoice",
+      "target": "name",
+      "expression": "number",
+      "status": "matched"
+     },
+     {
+      "mapping": "zzdemo-invoice-to-dynamics-invoice",
+      "target": "accountBind",
+      "expression": "\"/accounts(accountnumber='\" \u0026 $replace(customerNumber, \"'\", \"''\") \u0026 \"')\"",
+      "status": "matched"
+     },
+     {
+      "mapping": "zzdemo-invoice-to-dynamics-invoice",
+      "target": "invoiceDate",
+      "expression": "invoiceDate",
+      "status": "matched"
+     },
+     {
+      "mapping": "zzdemo-invoice-to-dynamics-invoice",
+      "target": "dueDate",
+      "expression": "dueDate",
+      "status": "matched"
+     },
+     {
+      "mapping": "zzdemo-invoice-to-dynamics-invoice",
+      "target": "total",
+      "expression": "totalAmountIncludingTax",
+      "status": "matched"
+     },
+     {
+      "mapping": "zzdemo-invoice-to-dynamics-invoice",
+      "target": "currency",
+      "expression": "currencyCode",
+      "status": "matched"
+     },
+     {
+      "mapping": "zzdemo-invoice-to-dynamics-invoice",
+      "target": "status",
+      "expression": "status = 'Paid' ? 'Paid' : status = 'Canceled' ? 'Cancelled' : 'Open'",
+      "status": "matched"
+     }
+    ],
+    "findings": [],
+    "writes": [
+     {
+      "target": "dynamics-crm",
+      "operation": "upsert-invoice",
+      "approval": "required"
+     }
+    ]
+   },
+   "business-central-invoices-to-salesforce": {
+    "recipe": "zzdemo-invoices-to-salesforce",
+    "from": "business-central-invoices-to-salesforce@1.0.0",
+    "description": "An invoice posted, paid or cancelled in Business Central becomes, or updates, its Invoice__c record on the customer's Salesforce account.",
+    "deployable": true,
+    "level": "L1",
+    "fields": [
+     {
+      "mapping": "zzdemo-invoice-to-sf-invoice",
+      "target": "invoiceNumber",
+      "expression": "number",
+      "status": "matched"
+     },
+     {
+      "mapping": "zzdemo-invoice-to-sf-invoice",
+      "target": "name",
+      "expression": "number",
+      "status": "matched"
+     },
+     {
+      "mapping": "zzdemo-invoice-to-sf-invoice",
+      "target": "customerNumber",
+      "expression": "customerNumber",
+      "status": "matched"
+     },
+     {
+      "mapping": "zzdemo-invoice-to-sf-invoice",
+      "target": "invoiceDate",
+      "expression": "invoiceDate",
+      "status": "matched"
+     },
+     {
+      "mapping": "zzdemo-invoice-to-sf-invoice",
+      "target": "dueDate",
+      "expression": "dueDate",
+      "status": "matched"
+     },
+     {
+      "mapping": "zzdemo-invoice-to-sf-invoice",
+      "target": "total",
+      "expression": "totalAmountIncludingTax",
+      "status": "matched"
+     },
+     {
+      "mapping": "zzdemo-invoice-to-sf-invoice",
+      "target": "currency",
+      "expression": "currencyCode",
+      "status": "matched"
+     },
+     {
+      "mapping": "zzdemo-invoice-to-sf-invoice",
+      "target": "status",
+      "expression": "status = 'Paid' ? 'Paid' : status = 'Canceled' ? 'Cancelled' : 'Open'",
+      "status": "matched"
+     }
+    ],
+    "findings": [],
+    "writes": [
+     {
+      "target": "salesforce-prod",
+      "operation": "upsert-invoice",
+      "approval": "required"
+     }
+    ]
+   },
    "commerce-cloud-orders-to-business-central": {
     "recipe": "commerce-cloud-orders-to-zzdemo",
     "from": "commerce-cloud-orders-to-business-central@1.0.0",
@@ -3528,6 +3658,124 @@
      {
       "target": "salesforce-prod",
       "operation": "upsert-customer",
+      "approval": "required"
+     }
+    ]
+   },
+   "s4-invoices-to-dynamics": {
+    "recipe": "zzdemo-s4-invoices-to-dynamics",
+    "from": "s4-invoices-to-dynamics@1.0.0",
+    "description": "An invoice posted or cancelled in SAP S/4HANA becomes, or updates, its ERP invoice row on the customer's account in Dynamics 365.",
+    "deployable": true,
+    "level": "L1",
+    "fields": [
+     {
+      "mapping": "zzdemo-s4-invoice-to-dynamics-invoice",
+      "target": "invoiceNumber",
+      "expression": "BillingDocument",
+      "status": "matched"
+     },
+     {
+      "mapping": "zzdemo-s4-invoice-to-dynamics-invoice",
+      "target": "name",
+      "expression": "BillingDocument",
+      "status": "matched"
+     },
+     {
+      "mapping": "zzdemo-s4-invoice-to-dynamics-invoice",
+      "target": "accountBind",
+      "expression": "\"/accounts(accountnumber='\" \u0026 $replace(SoldToParty, \"'\", \"''\") \u0026 \"')\"",
+      "status": "matched"
+     },
+     {
+      "mapping": "zzdemo-s4-invoice-to-dynamics-invoice",
+      "target": "invoiceDate",
+      "expression": "$substring(BillingDocumentDate, 0, 10)",
+      "status": "matched"
+     },
+     {
+      "mapping": "zzdemo-s4-invoice-to-dynamics-invoice",
+      "target": "total",
+      "expression": "$number(TotalNetAmount) + $number(TotalTaxAmount)",
+      "status": "matched"
+     },
+     {
+      "mapping": "zzdemo-s4-invoice-to-dynamics-invoice",
+      "target": "currency",
+      "expression": "TransactionCurrency",
+      "status": "matched"
+     },
+     {
+      "mapping": "zzdemo-s4-invoice-to-dynamics-invoice",
+      "target": "status",
+      "expression": "BillingDocumentIsCancelled = true ? 'Cancelled' : 'Open'",
+      "status": "matched"
+     }
+    ],
+    "findings": [],
+    "writes": [
+     {
+      "target": "dynamics-crm",
+      "operation": "upsert-invoice",
+      "approval": "required"
+     }
+    ]
+   },
+   "s4-invoices-to-salesforce": {
+    "recipe": "zzdemo-s4-invoices-to-salesforce",
+    "from": "s4-invoices-to-salesforce@1.0.0",
+    "description": "An invoice posted or cancelled in SAP S/4HANA becomes, or updates, its Invoice__c record on the customer's Salesforce account.",
+    "deployable": true,
+    "level": "L1",
+    "fields": [
+     {
+      "mapping": "zzdemo-s4-invoice-to-sf-invoice",
+      "target": "invoiceNumber",
+      "expression": "BillingDocument",
+      "status": "matched"
+     },
+     {
+      "mapping": "zzdemo-s4-invoice-to-sf-invoice",
+      "target": "name",
+      "expression": "BillingDocument",
+      "status": "matched"
+     },
+     {
+      "mapping": "zzdemo-s4-invoice-to-sf-invoice",
+      "target": "customerNumber",
+      "expression": "SoldToParty",
+      "status": "matched"
+     },
+     {
+      "mapping": "zzdemo-s4-invoice-to-sf-invoice",
+      "target": "invoiceDate",
+      "expression": "$substring(BillingDocumentDate, 0, 10)",
+      "status": "matched"
+     },
+     {
+      "mapping": "zzdemo-s4-invoice-to-sf-invoice",
+      "target": "total",
+      "expression": "$number(TotalNetAmount) + $number(TotalTaxAmount)",
+      "status": "matched"
+     },
+     {
+      "mapping": "zzdemo-s4-invoice-to-sf-invoice",
+      "target": "currency",
+      "expression": "TransactionCurrency",
+      "status": "matched"
+     },
+     {
+      "mapping": "zzdemo-s4-invoice-to-sf-invoice",
+      "target": "status",
+      "expression": "BillingDocumentIsCancelled = true ? 'Cancelled' : 'Open'",
+      "status": "matched"
+     }
+    ],
+    "findings": [],
+    "writes": [
+     {
+      "target": "salesforce-prod",
+      "operation": "upsert-invoice",
       "approval": "required"
      }
     ]
@@ -7041,7 +7289,7 @@
    "group": "erp",
    "description": "Dynamics 365 Business Central, through its API v2.0 (Entra client credentials).",
    "grants": [
-    "Read sales orders and customers",
+    "Read sales orders, invoices and customers",
     "Create sales orders"
    ],
    "fields": [
@@ -7080,6 +7328,28 @@
      ],
      "others": [
       "shopify-store"
+     ]
+    },
+    {
+     "name": "business-central-invoices-to-dynamics",
+     "description": "An invoice posted, paid or cancelled in Business Central becomes, or updates, its ERP invoice row on the customer's account in Dynamics 365.",
+     "trigger": "business-central.Invoice.Changed",
+     "writes": [
+      "dynamics-crm.upsert-invoice"
+     ],
+     "others": [
+      "dynamics-crm"
+     ]
+    },
+    {
+     "name": "business-central-invoices-to-salesforce",
+     "description": "An invoice posted, paid or cancelled in Business Central becomes, or updates, its Invoice__c record on the customer's Salesforce account.",
+     "trigger": "business-central.Invoice.Changed",
+     "writes": [
+      "salesforce-prod.upsert-invoice"
+     ],
+     "others": [
+      "salesforce-prod"
      ]
     },
     {
@@ -7444,7 +7714,7 @@
    "group": "erp",
    "description": "SAP S/4HANA, through the released Sales Order OData API.",
    "grants": [
-    "Read sales orders and business partners",
+    "Read sales orders, billing documents and business partners",
     "Create sales orders"
    ],
    "fields": [
@@ -7498,6 +7768,28 @@
      "trigger": "s4-prod.Customer.Changed",
      "writes": [
       "salesforce-prod.upsert-customer"
+     ],
+     "others": [
+      "salesforce-prod"
+     ]
+    },
+    {
+     "name": "s4-invoices-to-dynamics",
+     "description": "An invoice posted or cancelled in SAP S/4HANA becomes, or updates, its ERP invoice row on the customer's account in Dynamics 365.",
+     "trigger": "s4-prod.Invoice.Changed",
+     "writes": [
+      "dynamics-crm.upsert-invoice"
+     ],
+     "others": [
+      "dynamics-crm"
+     ]
+    },
+    {
+     "name": "s4-invoices-to-salesforce",
+     "description": "An invoice posted or cancelled in SAP S/4HANA becomes, or updates, its Invoice__c record on the customer's Salesforce account.",
+     "trigger": "s4-prod.Invoice.Changed",
+     "writes": [
+      "salesforce-prod.upsert-invoice"
      ],
      "others": [
       "salesforce-prod"

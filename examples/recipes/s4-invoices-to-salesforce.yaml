@@ -1,0 +1,27 @@
+# An invoice posted or cancelled in SAP S/4HANA becomes, or updates, its Invoice__c record on the customer's Salesforce account.
+apiVersion: turgon.dev/v1alpha1
+kind: Recipe
+metadata:
+  name: s4-invoices-to-salesforce
+  version: 1.0.0
+  description: "An invoice posted or cancelled in SAP S/4HANA becomes, or updates, its Invoice__c record on the customer's Salesforce account."
+spec:
+  trigger:
+    source: s4-prod
+    event: Invoice.Changed
+  steps:
+    - map:
+        from: s4-prod.Invoice
+        to: model.Invoice
+        mapping: s4-invoice-to-sf-invoice@1
+    - write:
+        target: salesforce-prod
+        operation: upsert-invoice
+        # Each change is applied once: the invoice and when it changed.
+        idempotencyKey: "S4-INV-{{ source.BillingDocument }}@{{ source.LastChangeDateTime }}"
+        simulate: true
+  policies: [writeback-default]
+  capacity:
+    peakPerSecond: 2
+  slo:
+    p95Latency: 10s

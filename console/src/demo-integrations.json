@@ -8,6 +8,11 @@
       "role": "both",
       "events": [
         {
+          "name": "Invoice.Changed",
+          "entity": "Invoice",
+          "delivery": "polling"
+        },
+        {
           "name": "SalesOrder.Deleted",
           "entity": "SalesOrder",
           "delivery": "polling"
@@ -18,6 +23,8 @@
       ],
       "flows": [
         "business-central-deleted-orders-to-shopify-note",
+        "business-central-invoices-to-dynamics",
+        "business-central-invoices-to-salesforce",
         "commerce-cloud-orders-to-business-central",
         "magento-store-orders-to-business-central",
         "shopify-store-orders-to-business-central"
@@ -117,7 +124,9 @@
         "upsert-invoice"
       ],
       "flows": [
+        "business-central-invoices-to-dynamics",
         "hubspot-won-deals-to-dynamics",
+        "s4-invoices-to-dynamics",
         "s4-sales-orders-to-dynamics",
         "teamsystem-customers-to-dynamics",
         "teamsystem-invoices-to-dynamics"
@@ -421,6 +430,11 @@
           "delivery": "subscription"
         },
         {
+          "name": "Invoice.Changed",
+          "entity": "Invoice",
+          "delivery": "polling"
+        },
+        {
           "name": "SalesOrder.Created",
           "entity": "SalesOrder",
           "delivery": "subscription"
@@ -448,6 +462,8 @@
         "commerce-cloud-orders-to-s4",
         "magento-store-orders-to-s4",
         "s4-customers-to-salesforce",
+        "s4-invoices-to-dynamics",
+        "s4-invoices-to-salesforce",
         "s4-prod-deleted-orders-to-shopify-note",
         "s4-prod-overdue-orders-to-shopify-note",
         "s4-prod-rejected-orders-to-shopify-note",
@@ -507,8 +523,10 @@
         "upsert-invoice"
       ],
       "flows": [
+        "business-central-invoices-to-salesforce",
         "m3-invoices-to-salesforce",
         "s4-customers-to-salesforce",
+        "s4-invoices-to-salesforce",
         "salesforce-won-deals-to-ecc",
         "salesforce-won-deals-to-erp",
         "salesforce-won-deals-to-erp-cdc",
@@ -805,6 +823,76 @@
       ],
       "targets": [
         "shopify-store"
+      ],
+      "slo": "p95 10s"
+    },
+    {
+      "name": "business-central-invoices-to-dynamics",
+      "version": "1.0.0",
+      "description": "An invoice posted, paid or cancelled in Business Central becomes, or updates, its ERP invoice row on the customer's account in Dynamics 365.",
+      "level": "L1",
+      "deployable": true,
+      "trigger": {
+        "system": "business-central",
+        "event": "Invoice.Changed",
+        "delivery": "polling"
+      },
+      "steps": [
+        {
+          "kind": "map",
+          "mapping": "business-central-invoice-to-dynamics-invoice@1.0.0",
+          "from": "business-central.Invoice",
+          "to": "model.Invoice",
+          "fields": 8
+        },
+        {
+          "kind": "write",
+          "entity": "Invoice",
+          "system": "dynamics-crm",
+          "operation": "upsert-invoice",
+          "risk": "low",
+          "approval": "policy",
+          "simulation": "preview",
+          "compensation": "deactivate-invoice"
+        }
+      ],
+      "targets": [
+        "dynamics-crm"
+      ],
+      "slo": "p95 10s"
+    },
+    {
+      "name": "business-central-invoices-to-salesforce",
+      "version": "1.0.0",
+      "description": "An invoice posted, paid or cancelled in Business Central becomes, or updates, its Invoice__c record on the customer's Salesforce account.",
+      "level": "L1",
+      "deployable": true,
+      "trigger": {
+        "system": "business-central",
+        "event": "Invoice.Changed",
+        "delivery": "polling"
+      },
+      "steps": [
+        {
+          "kind": "map",
+          "mapping": "business-central-invoice-to-sf-invoice@1.0.0",
+          "from": "business-central.Invoice",
+          "to": "model.Invoice",
+          "fields": 8
+        },
+        {
+          "kind": "write",
+          "entity": "Invoice",
+          "system": "salesforce-prod",
+          "operation": "upsert-invoice",
+          "risk": "low",
+          "approval": "policy",
+          "simulation": "preview",
+          "compensation": "restore-invoice"
+        }
+      ],
+      "targets": [
+        "salesforce-prod"
       ],
       "slo": "p95 10s"
     },
@@ -2245,6 +2333,76 @@
           "approval": "policy",
           "simulation": "preview",
           "compensation": "restore-customer"
+        }
+      ],
+      "targets": [
+        "salesforce-prod"
+      ],
+      "slo": "p95 10s"
+    },
+    {
+      "name": "s4-invoices-to-dynamics",
+      "version": "1.0.0",
+      "description": "An invoice posted or cancelled in SAP S/4HANA becomes, or updates, its ERP invoice row on the customer's account in Dynamics 365.",
+      "level": "L1",
+      "deployable": true,
+      "trigger": {
+        "system": "s4-prod",
+        "event": "Invoice.Changed",
+        "delivery": "polling"
+      },
+      "steps": [
+        {
+          "kind": "map",
+          "mapping": "s4-invoice-to-dynamics-invoice@1.0.0",
+          "from": "s4-prod.Invoice",
+          "to": "model.Invoice",
+          "fields": 7
+        },
+        {
+          "kind": "write",
+          "entity": "Invoice",
+          "system": "dynamics-crm",
+          "operation": "upsert-invoice",
+          "risk": "low",
+          "approval": "policy",
+          "simulation": "preview",
+          "compensation": "deactivate-invoice"
+        }
+      ],
+      "targets": [
+        "dynamics-crm"
+      ],
+      "slo": "p95 10s"
+    },
+    {
+      "name": "s4-invoices-to-salesforce",
+      "version": "1.0.0",
+      "description": "An invoice posted or cancelled in SAP S/4HANA becomes, or updates, its Invoice__c record on the customer's Salesforce account.",
+      "level": "L1",
+      "deployable": true,
+      "trigger": {
+        "system": "s4-prod",
+        "event": "Invoice.Changed",
+        "delivery": "polling"
+      },
+      "steps": [
+        {
+          "kind": "map",
+          "mapping": "s4-invoice-to-sf-invoice@1.0.0",
+          "from": "s4-prod.Invoice",
+          "to": "model.Invoice",
+          "fields": 7
+        },
+        {
+          "kind": "write",
+          "entity": "Invoice",
+          "system": "salesforce-prod",
+          "operation": "upsert-invoice",
+          "risk": "low",
+          "approval": "policy",
+          "simulation": "preview",
+          "compensation": "restore-invoice"
         }
       ],
       "targets": [

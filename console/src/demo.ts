@@ -23,7 +23,7 @@ import demoMeta from "./demo-meta.json";
 
 // Sample data for the demo build (Vercel). It mirrors what the real API
 // returns for the example recipes, and keeps decisions in memory only.
-import type { Alerts, Integrations, MetaDetail, MetaOverview, AuditEntry, AuditLog, CatalogReport, HeldRequest, Link, LinkResult, PendingApproval, RunDetail, RunSummary, StewardItem, Sweep, SweepDay, User } from "./types";
+import type { Alerts, Integrations, MetaDetail, MetaOverview, AuditEntry, AuditLog, CatalogReport, HeldRequest, Link, LinkResult, PendingApproval, RunDetail, RunSummary, StewardItem, Sweep, SweepDay, Undo, User } from "./types";
 
 // createDemoApi builds the sample state. Only the demo build calls it, so
 // production bundles drop it entirely.
@@ -288,6 +288,19 @@ export function createDemoApi() {
   };
 
   const user: User = { id: "you@example.com (demo)", roles: ["viewer", "approver", "steward", "operator"] };
+  const undoAction = (q: { id: string; key: string; note: string }, action: "undo.retried" | "undo.fixed") => {
+    const r = runs.find((x) => x.id === q.id);
+    const u = r?.undos?.find((x) => x.key === q.key && x.status === "failed");
+    if (!r || !u) return Promise.reject(new Error("no write with this key is waiting to be undone in this run"));
+    audit(user.id, action, { runs: [r.id], key: q.key, target: u.target, operation: u.compensation, reason: q.note }, 0);
+    const now = new Date().toISOString();
+    const next: Undo =
+      action === "undo.fixed"
+        ? { ...u, status: "fixed", fixedBy: user.id, note: q.note, at: now }
+        : { ...u, retried: true, at: now };
+    runs = runs.map((x) => (x.id === r.id ? { ...x, undos: x.undos?.map((y) => (y === u ? next : y)) } : x));
+    return delay(next);
+  };
   // Approvals a person rejected, so a retry can ask again.
   const rejected = new Map<string, NonNullable<RunDetail["pending"]>>();
   const delay = <T,>(v: T) => new Promise<T>((r) => setTimeout(() => r(structuredClone(v)), 120));
@@ -640,6 +653,10 @@ export function createDemoApi() {
       runs = runs.map((x) => (x.id === r.id ? next : x));
       return delay({ retried: r.id });
     },
+    // In the demo the shipped order's cancel still fails when undone again,
+    // as it would until a person acts; marking it fixed records the note.
+    retryUndo: (q: { id: string; key: string; note: string }) => undoAction(q, "undo.retried"),
+    fixUndo: (q: { id: string; key: string; note: string }) => undoAction(q, "undo.fixed"),
     runs: () => delay(runs.map(summary)),
     undos: () =>
       delay(
