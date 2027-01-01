@@ -4,7 +4,7 @@
 # the result runs on a distroless base as a non-root user with a read-only
 # root filesystem.
 
-FROM node:25-bookworm-slim AS console
+FROM node:26-bookworm-slim AS console
 WORKDIR /src/console
 COPY console/package.json console/package-lock.json ./
 RUN npm ci --no-audit --no-fund
@@ -12,7 +12,7 @@ COPY console/ ./
 COPY pkg/console/dist/robots.txt /src/pkg/console/dist/robots.txt
 RUN npm test && npm run build
 
-FROM golang:1.26-bookworm AS build
+FROM golang:1.27-bookworm AS build
 WORKDIR /src
 COPY go.mod go.sum ./
 COPY third_party/ third_party/
